@@ -151,8 +151,8 @@ jobs:
           TAR_NAME="perfusion-v${VERSION}-aarch64-apple-darwin.tar.gz"
           DMG_NAME="Perfusion-${VERSION}-arm64.dmg"
 
-          # Self-update bundle archive (tar.gz without macOS AppleDouble files)
-          COPYFILE_DISABLE=1 tar -czf "dist/${TAR_NAME}" -C dist Perfusion.app
+          # Self-update bundle archive (tar.gz without macOS xattrs or AppleDouble files)
+          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "dist/${TAR_NAME}" -C dist Perfusion.app
 
           # Drag-to-Applications DMG
           mkdir -p dist/dmg-root

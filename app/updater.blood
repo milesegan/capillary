@@ -211,6 +211,7 @@ priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
             s.updater.phase = "up-to-date"
             s.updater.available_version = ""
             s.updater.release_notes = ""
+            s.updater.release_url = ""
             s.updater.error = ""
             if manual { toast(mut s, "Perfusion v$APP_VERSION is up to date.") }
         }
@@ -326,4 +327,224 @@ test "updater config and state transitions handle automatic and manual flows" {
     assert s.updater.phase == "available" && s.updater.available_version == "0.2.0"
     apply_update_event(mut s, .Installed { version: "0.2.0", app_path: "/Applications/Perfusion.app" })
     assert s.updater.relaunch_app == "/Applications/Perfusion.app"
+}
+
+priv layer MockReleaseHttp(move json: str, move archive: Vec<u8>, move sums: str): self_update.Http {
+    fn get(url: str, _binary: bool, _limit: u64) -> self_update.Response fails { self_update.Error } {
+        if url.ends_with("/releases") || url.contains("/releases?") {
+            return self_update.Response { data: std.bytes.of_str(json) }
+        }
+        if url.ends_with("SHA256SUMS.txt") {
+            return self_update.Response { data: std.bytes.of_str(sums) }
+        }
+        if url.ends_with(".tar.gz") {
+            return self_update.Response { data: archive.clone() }
+        }
+        fail self_update.Error.Http { status: 404 }
+    }
+}
+
+priv fn make_ustar_entry(path: str, payload: [u8], mode_octal: str) -> Vec<u8> {
+    let hdr = Vec.filled<u8>(512, 0)
+    let pb = std.bytes.of_str(path)
+    for i in 0..pb.len() { hdr[i] = pb[i] }
+    let mb = std.bytes.of_str(mode_octal)
+    for i in 0..mb.len() { hdr[100 + i] = mb[i] }
+    for i in 0..7u64 { hdr[108 + i] = 48; hdr[116 + i] = 48 }
+    let sz = payload.len
+    let pos: u64 = 134
+    for _ in 0..11u64 {
+        hdr[pos] = (48 + sz % 8).to_u8()
+        sz /= 8
+        if pos > 124 { pos -= 1 }
+    }
+    for i in 0..11u64 { hdr[136 + i] = 48 }
+    for i in 0..8u64 { hdr[148 + i] = 32 }
+    hdr[156] = 48 // regular file '0'
+    let magic = std.bytes.of_str("ustar")
+    for i in 0..magic.len() { hdr[257 + i] = magic[i] }
+    hdr[263] = 48
+    hdr[264] = 48
+    let sum: u64 = 0
+    for b in hdr { sum += b.to_u64() }
+    let cpos: u64 = 153
+    for _ in 0..6u64 {
+        hdr[cpos] = (48 + sum % 8).to_u8()
+        sum /= 8
+        if cpos > 148 { cpos -= 1 }
+    }
+    hdr[154] = 0
+    hdr[155] = 32
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(hdr)
+    out.push_bytes(payload)
+    let rem = payload.len % 512
+    if rem != 0 { out.push_bytes(Vec.filled<u8>(512 - rem, 0)) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn make_test_bundle_targz(marker: str) -> Vec<u8> {
+    let raw = std.bytes.Bytes.new()
+    raw.push_bytes(make_ustar_entry("Perfusion.app/Contents/Info.plist", std.bytes.of_str("<plist/>"), "0000644"))
+    raw.push_bytes(make_ustar_entry("Perfusion.app/Contents/MacOS/Perfusion", std.bytes.of_str(marker), "0000755"))
+    raw.push_bytes(make_ustar_entry("Perfusion.app/Contents/_CodeSignature/CodeResources", std.bytes.of_str("<sig/>"), "0000644"))
+    raw.push_bytes(Vec.filled<u8>(1024, 0))
+    std.compress.gzip.compress(raw)
+}
+
+test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and codesign gate" {
+    provide { std.sys.Host } {
+        let tar_name = "perfusion-v0.2.0-aarch64-apple-darwin.tar.gz"
+        let archive = make_test_bundle_targz("v0.2.0-binary")
+        let sha = std.enc.hex_str(std.crypto.sha256(archive))
+        let sums = "$sha  $tar_name\n0000000000000000000000000000000000000000000000000000000000000000  Perfusion-0.2.0-arm64.dmg\n"
+        let json = r#"[{"tag_name":"v0.2.0","name":"Perfusion v0.2.0","body":"Release notes","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/perfusion/releases/tag/v0.2.0","assets":[{"name":"Perfusion-0.2.0-arm64.dmg","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/1/Perfusion-0.2.0-arm64.dmg"},{"name":"perfusion-v0.2.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/2/perfusion-v0.2.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/3/SHA256SUMS.txt"}]}]"#
+
+        let cfg = update_config()
+        let dir = std.r#test.TempDir.with_prefix("perfusion-upd-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let app_dir = std.path.join(std.r#test.TempDir.path(dir), "Perfusion.app")
+        let exe_path = std.path.join(app_dir, "Contents/MacOS/Perfusion")
+        std.sys.Fs.make_dir_all(std.path.join(app_dir, "Contents/MacOS"))?
+        std.sys.write_text(exe_path, "v0.1.0-original")?
+
+        provide { MockReleaseHttp(json.clone(), archive.clone(), sums.clone()) } {
+            let maybe = self_update.check(cfg)?
+            let .Some(rel) = move maybe else { assert false; return }
+            assert rel.version == "0.2.0"
+            let asset = self_update.selected_asset(rel, cfg.selection)?
+            assert asset.name == tar_name
+            let data = self_update.verified_download(cfg, rel, asset)?
+            assert data.len() == archive.len()
+
+            // install_bundle_release MUST reject an unsigned bundle and preserve original app untouched
+            let rejected_sig = try {
+                let _ = install_bundle_release(cfg, rel, exe_path)?
+                false
+            } catch {
+                std.sys.IoError { .. } => false,
+                e => e is .VerificationFailed,
+            }
+            assert rejected_sig
+            assert std.sys.Fs.read_text(exe_path)? == "v0.1.0-original"
+
+            // Stage + commit succeeds atomically once verified
+            let staged = self_update.stage_bundle(app_dir, asset.name, data, BUNDLE_NAME, cfg.max_unpacked_size)?
+            self_update.StagedBundle.commit(move staged)?
+            assert std.sys.Fs.read_text(exe_path)? == "v0.2.0-binary"
+        }
+
+        // Tampered archive MUST fail SHA256SUMS.txt check
+        let bad = archive.clone()
+        bad[bad.len() - 1] = bad[bad.len() - 1] ^ 1u8
+        provide { MockReleaseHttp(json, bad, sums) } {
+            let .Some(rel) = self_update.check(cfg)? else { assert false; return }
+            let asset = self_update.selected_asset(rel, cfg.selection)?
+            let tampered = try self_update.verified_download(cfg, rel, asset)
+            assert tampered is .Err(.ChecksumMismatch)
+        }
+    }
+}
+
+test "update_worker checks releases, throttles automatic checks, and lets manual checks bypass" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("perfusion-worker-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let support = std.r#test.TempDir.path(dir)
+        let archive = make_test_bundle_targz("v0.2.0-binary")
+        let sha = std.enc.hex_str(std.crypto.sha256(archive))
+        let sums = "$sha  perfusion-v0.2.0-aarch64-apple-darwin.tar.gz\n"
+        let json = r#"[{"tag_name":"v0.2.0","name":"Perfusion v0.2.0","body":"Faster peers","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/perfusion/releases/tag/v0.2.0","assets":[{"name":"perfusion-v0.2.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/2/perfusion-v0.2.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/3/SHA256SUMS.txt"}]}]"#
+
+        let reqs = std.sync.Channel.new<UpdateReq>(0)
+        defer std.sync.Channel.release(move reqs)
+        let events = std.sync.Channel.new<UpdateEvent>(0)
+        defer std.sync.Channel.release(move events)
+
+        scope {
+            let worker = fork {
+                provide { MockReleaseHttp(json.clone(), archive.clone(), sums.clone()) } {
+                    update_worker(reqs, events, support)
+                }
+            }
+            // First automatic check runs and writes the check-interval stamp
+            assert reqs.try_send(.Check { manual: false }).is_ok()
+            let first = events.recv_timeout(2_000_000_000)
+            assert first is .Ok(.Checking)
+            let second = events.recv_timeout(2_000_000_000)
+            assert second is .Ok(.Available { version: "0.2.0", .. })
+            let has_stamp = std.sys.Fs.exists(std.path.join(support, "update-check.stamp")) catch { std.sys.IoError { .. } => false }
+            assert has_stamp
+
+            // Immediate second automatic check is throttled by CheckInterval
+            assert reqs.try_send(.Check { manual: false }).is_ok()
+            let throttled = events.recv_timeout(400_000_000)
+            assert throttled.is_err()
+
+            // Manual check bypasses CheckInterval
+            assert reqs.try_send(.Check { manual: true }).is_ok()
+            let third = events.recv_timeout(2_000_000_000)
+            assert third is .Ok(.Checking)
+            let fourth = events.recv_timeout(2_000_000_000)
+            assert fourth is .Ok(.Available { version: "0.2.0", .. })
+
+            reqs.close()
+            std.tasks.Task.cancel(move worker)
+        }
+    }
+}
+
+test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("perfusion-bsdtar-")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let src = std.path.join(root, "src")
+        let src_app = std.path.join(src, "Perfusion.app")
+        std.sys.Fs.make_dir_all(std.path.join(src_app, "Contents/MacOS"))?
+        std.sys.Fs.make_dir_all(std.path.join(src_app, "Contents/Resources"))?
+        std.sys.write_text(std.path.join(src_app, "Contents/Info.plist"), "<plist/>")?
+        std.sys.write_text(std.path.join(src_app, "Contents/MacOS/Perfusion"), "#!/bin/sh\necho v0.2.0\n")?
+        let chmod = std.sys.Command {
+            program: "/bin/chmod",
+            args: ["755", std.path.join(src_app, "Contents/MacOS/Perfusion")],
+            cwd: "",
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 15_000_000_000,
+        }
+        assert std.sys.Process.run_status(chmod)?.status == .Code(0)
+
+        let tgz = std.path.join(root, "perfusion-v0.2.0-aarch64-apple-darwin.tar.gz")
+        let pack = std.sys.Command {
+            program: "/usr/bin/tar",
+            args: ["--no-xattrs", "--no-mac-metadata", "-czf", tgz.clone(), "-C", src, "Perfusion.app"],
+            cwd: "",
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 30_000_000_000,
+        }
+        assert std.sys.Process.run_status(pack)?.status == .Code(0)
+
+        let data = std.sys.Fs.read(tgz)?
+        let dst_app = std.path.join(root, "Perfusion.app")
+        let dst_exe = std.path.join(dst_app, "Contents/MacOS/Perfusion")
+        std.sys.Fs.make_dir_all(std.path.join(dst_app, "Contents/MacOS"))?
+        std.sys.write_text(dst_exe, "v0.1.0")?
+
+        let cfg = update_config()
+        let staged = self_update.stage_bundle(dst_app, "perfusion-v0.2.0-aarch64-apple-darwin.tar.gz", data, BUNDLE_NAME, cfg.max_unpacked_size)?
+        self_update.StagedBundle.commit(move staged)?
+        assert std.sys.Fs.read_text(dst_exe)? == "#!/bin/sh\necho v0.2.0\n"
+        // Executable bit preserved so the relaunched bundle runs cleanly
+        let exec_check = std.sys.Command {
+            program: dst_exe,
+            args: [],
+            cwd: "",
+            stdout: .Null,
+            stderr: .Null,
+            timeout_ns: 15_000_000_000,
+        }
+        assert std.sys.Process.run_status(exec_check)?.status == .Code(0)
+    }
 }

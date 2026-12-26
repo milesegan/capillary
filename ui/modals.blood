@@ -102,10 +102,10 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     v.text("upd-ver", "Perfusion v$APP_VERSION", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
                     v.text_box("upd-st", upd_sub, .Fill, .Fixed(15.0), v.style(font(11.0, ui.FACE_REGULAR, if s.updater.phase == "available" { BLUE } else if s.updater.phase == "error" { AMBER } else { INK3 })))
                 }
-                if s.updater.phase == "available" {
+                if !s.updater.available_version.is_empty() && s.updater.phase != "checking" && s.updater.phase != "installing" {
                     pill_btn(mut v, "upd-view", "View Update…", .Hug, 26.0, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
                 } else {
-                    pill_btn(mut v, "upd-chk", if s.updater.phase == "checking" { "Checking…" } else { "Check Now" }, .Hug, 26.0, SURFACE, INK1, 0, .Command("check-update"))
+                    pill_btn(mut v, "upd-chk", if s.updater.phase == "checking" { "Checking…" } else if s.updater.phase == "installing" { "Installing…" } else { "Check Now" }, .Hug, 26.0, SURFACE, INK1, 0, .Command("check-update"))
                 }
             }
         } else if s.settings_tab == 1 {

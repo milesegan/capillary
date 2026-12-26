@@ -356,7 +356,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
             s.updater.error = ""
             s.updater.request_check = true
             s.updater.request_manual = true
-            s.hint = "Checking for updates…"
+            toast(mut s, "Checking for updates…")
         }
         return
     }
