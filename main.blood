@@ -1,6 +1,6 @@
 namespace perfusion
 
-priv fn run() -> u8 needs { ui.WindowHost, self_update.Http, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
+priv fn run() -> u8 needs { ui.WindowHost, self_update.Fetch, self_update.Verifier, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
         std.sys.Stdio.write_out("Perfusion $APP_VERSION\n")?
@@ -54,8 +54,10 @@ pub fn main() -> u8 {
                 let updater = fork {
                     provide { std.sys.Env.Empty, http.DnsLookup } {
                         provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
-                            provide { self_update.Native("") } {
-                                update_worker(update_reqs, update_events, support)
+                            provide { self_update.Fetch.Anonymous } {
+                                provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                                    update_worker(update_reqs, update_events, support)
+                                }
                             }
                         }
                     }
@@ -72,16 +74,18 @@ pub fn main() -> u8 {
         }
         provide { TransferControl.Unrestricted, Traffic.Unlimited, http.DnsLookup } {
             provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
-                provide { self_update.Native("") } {
-                    run() catch {
-                        std.sys.IoError { path, .. } => {
-                            std.sys.Stdio.eprintln("  I/O error $path")
-                            1
-                        },
-                        std.os.Errno { .. } => {
-                            std.sys.Stdio.eprintln("  Could not initialize random ID")
-                            1
-                        },
+                provide { self_update.Fetch.Anonymous } {
+                    provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                        run() catch {
+                            std.sys.IoError { path, .. } => {
+                                std.sys.Stdio.eprintln("  I/O error $path")
+                                1
+                            },
+                            std.os.Errno { .. } => {
+                                std.sys.Stdio.eprintln("  Could not initialize random ID")
+                                1
+                            },
+                        }
                     }
                 }
             }

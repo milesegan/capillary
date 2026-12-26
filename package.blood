@@ -18,7 +18,7 @@ Package {
             name: "self_update"
             source: .Git {
                 url: "https://github.com/milesegan/blood-self-update.git"
-                rev: "a470973d5ff486481597bf1832d97b361b272942"
+                rev: "980ee077c625b548c049b0a1b1540965e44fd036"
                 path: "self_update"
             }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

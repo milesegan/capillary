@@ -43,7 +43,7 @@ codesign --force --sign - Perfusion.app
 open Perfusion.app
 ```
 
-You can drop `.torrent` files or magnet links directly onto the window, or open them via `⌘O` / `⌘N`. The app bundle registers as an alternate handler without overriding your system defaults.
+You can drop `.torrent` files or magnet links directly onto the window, double-click `.torrent` files in Finder, click `magnet:` links in your browser, or open them via `⌘O` / `⌘N`.
 
 ## Keyboard Shortcuts
 
@@ -85,7 +85,7 @@ Signed and notarized releases are built automatically by [`.github/workflows/rel
 | Secret | Description |
 | --- | --- |
 | `APPLE_CERT_P12_BASE64` | Base64-encoded `Developer ID Application` `.p12` certificate |
-| `APPLE_CERT_PASSWORD` | Export password for the `.p12` certificate |
+| `APPLE_CERT_PASSWORD` | Export password for the `.p12` certificate (optional if empty) |
 | `APPLE_SIGNING_IDENTITY` | Signing identity name (e.g. `Developer ID Application: Miles Egan (6E78X6CEHB)`) |
 | `APPLE_TEAM_ID` | Apple Developer Team ID (`6E78X6CEHB`) |
 | `APPLE_NOTARY_KEY_BASE64` | Base64-encoded App Store Connect API `.p8` key |
@@ -114,7 +114,7 @@ rm docs/screenshot.png
 ./perfusion --screenshot-all [dir]
 ```
 
-Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peers`, `bw`, `tracker`, `bulk`, `settings`, `review`, `empty`.
+Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peers`, `bw`, `tracker`, `bulk`, `settings`, `update`, `review`, `empty`.
 
 ## Persistence & Storage
 

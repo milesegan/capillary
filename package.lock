@@ -50,9 +50,9 @@ Lock {
     LockedDep {
       name: "self_update"
       url: "https://github.com/milesegan/blood-self-update.git"
-      version: "0.1.0"
-      commit: "a470973d5ff486481597bf1832d97b361b272942"
-      hash: "blake3:d2784dde5d68900bfd2acc575bae34c3fa3f1a37b4554b42a27cd1489174faac"
+      version: "0.2.0"
+      commit: "980ee077c625b548c049b0a1b1540965e44fd036"
+      hash: "blake3:d37bfc924bc85d6628a4b2fce7185a092a58d5322a9b758201a41f7492f10f0a"
       path: "self_update"
       deps: ["http", "semver", "tar", "xml", "xz", "zip"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]

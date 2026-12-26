@@ -5,6 +5,7 @@ priv const UPDATE_OWNER: str = "milesegan"
 priv const UPDATE_REPO: str = "perfusion"
 priv const APPLE_TEAM_ID: str = "6E78X6CEHB"
 priv const BUNDLE_NAME: str = "Perfusion.app"
+priv const DEFAULT_APP_PATH: str = "/Applications/Perfusion.app"
 priv const CHECK_INTERVAL_SECS: u64 = 86400
 
 @derive(Copy)
@@ -34,23 +35,27 @@ priv struct UpdaterState {
     request_install: bool = false
 }
 
-priv fn update_config() -> self_update.Config {
+priv fn bundle_destination(app_path: str) -> self_update.Destination {
+    .Bundle { path: app_path.clone(), member: BUNDLE_NAME }
+}
+
+priv fn update_config(app_path: str) -> self_update.Config {
     self_update.Config {
-        source: self_update.github(UPDATE_OWNER, UPDATE_REPO),
-        selection: self_update.Selection {
-            current_version: APP_VERSION,
-            target: "aarch64-apple-darwin",
-            identifier: ".tar.gz",
-            strategy: .Latest,
-            include_prereleases: false,
-        },
-        bin_name: "perfusion",
-        install_path: "",
-        sums_asset: "SHA256SUMS.txt",
-        require_digest: false,
-        no_confirm: true,
-        show_output: false,
+        name: "perfusion",
+        current_version: APP_VERSION,
+        source: .Github { owner: UPDATE_OWNER, repo: UPDATE_REPO },
+        platform: self_update.Platform { os: .MacOs, arch: .Aarch64 },
+        destination: bundle_destination(app_path),
+        upgrade: .Major,
+        prereleases: false,
+        asset: .Auto,
+        keep_previous: true,
     }
+}
+
+priv fn running_app_path() -> Option<str> needs { std.sys.Process } {
+    let .Ok(exe) = try std.sys.Process.self_path() else { return .None }
+    self_update.enclosing_app(exe)
 }
 
 priv fn codesign_requirement() -> str {
@@ -86,47 +91,48 @@ priv fn launch_app(app: str) -> bool needs { std.sys.Process } {
 
 priv fn format_update_error(e: self_update.Error) -> str {
     match e {
-        .Transport => "Could not reach GitHub Releases.",
-        .RateLimited => "GitHub API rate limit reached. Try again later.",
-        .Http { status } => "GitHub returned HTTP $status.",
-        .AssetMissing => "Release is missing the macOS arm64 bundle archive.",
-        .ChecksumMissing => "Release is missing SHA256SUMS.txt verification data.",
-        .ChecksumMismatch => "Downloaded update failed SHA-256 verification.",
-        .VerificationFailed => "Update failed Apple Developer ID code signature verification.",
-        .InvalidArchive => "Downloaded update archive is invalid.",
-        .TooLarge => "Update archive exceeds size limit.",
+        .Network { .. } => "Could not reach GitHub Releases.",
+        .RateLimited { .. } => "GitHub API rate limit reached. Try again later.",
+        .HttpStatus { status, .. } => "GitHub returned HTTP $status.",
+        .AssetMissing { .. } => "Release is missing the macOS arm64 bundle archive.",
+        .Untrusted { why: .Missing, .. } => "Release is missing SHA256SUMS.txt verification data.",
+        .Untrusted { why: .Mismatch, .. } => "Downloaded update failed SHA-256 verification.",
+        .Untrusted { why: .Rejected { reason }, .. } => "Update verification failed: $reason.",
+        .BadArchive { .. } => "Downloaded update archive is invalid.",
+        .TooLarge { .. } => "Update archive exceeds size limit.",
+        .Io { .. } => "Could not replace Perfusion.app on disk.",
         _ => "Update failed (${std.text.show(e)}).",
     }
 }
 
-priv fn install_bundle_release(cfg: self_update.Config, release: self_update.Release, executable: str) -> str
-    needs { self_update.Http, std.sys.Fs, std.sys.Process } fails { self_update.Error, std.sys.IoError } {
-    let .Some(app) = self_update.enclosing_app(executable) else { fail self_update.Error.InvalidConfig }
-    if !self_update.can_replace(app) { fail self_update.Error.Declined }
-    let asset = self_update.selected_asset(release, cfg.selection)?
-    let data = self_update.verified_download(cfg, release, asset)?
-    let staged = self_update.stage_bundle(app, asset.name, data, BUNDLE_NAME, cfg.max_unpacked_size)?
+priv fn install_plan(move plan: self_update.Plan) -> self_update.Installed
+    needs { self_update.Fetch, self_update.Verifier, std.sys.Fs, std.sys.Process }
+    fails { self_update.Error } {
+    let asset_name = plan.asset.name.clone()
+    let verified = plan.download()?
+    let staged = verified.stage()?
     if !signed_by_us(staged.path()) {
-        self_update.StagedBundle.discard(move staged)
-        fail self_update.Error.VerificationFailed
+        self_update.Staged.discard(move staged)
+        fail .Untrusted {
+            asset: asset_name,
+            why: .Rejected("Apple Developer ID code signature check failed"),
+        }
     }
-    self_update.StagedBundle.commit(move staged)?
-    app
+    self_update.Staged.commit(move staged)?
 }
 
 priv fn update_worker(
     reqs: std.sync.Channel<UpdateReq>,
     events: std.sync.Channel<UpdateEvent>,
     support: str,
-) needs { self_update.Http, std.sys.Fs, std.sys.Clock, std.sys.Process } {
-    let cached_release: Option<self_update.Release> = .None
+) needs { self_update.Fetch, self_update.Verifier, std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    let cached_plan: Option<self_update.Plan> = .None
     let interval = self_update.CheckInterval {
         stamp_path: std.path.join(support, "update-check.stamp"),
         seconds: CHECK_INTERVAL_SECS,
     }
     while !reqs.is_closed() {
         let .Ok(req) = reqs.recv_timeout(250_000_000) else { continue }
-        let cfg = update_config()
         match req {
             .Check { manual } => {
                 if !manual {
@@ -134,21 +140,23 @@ priv fn update_worker(
                     if !due { continue }
                 }
                 let _ = events.try_send(.Checking)
+                let app_path = running_app_path() ?? DEFAULT_APP_PATH
+                let cfg = update_config(app_path)
                 let res = try self_update.check(cfg)
                 match move res {
-                    .Ok(maybe) => {
+                    .Ok(found) => {
                         let stamped = try { interval.record_check()?; true } catch { std.sys.IoError { .. } => false }
                         let _ = stamped
-                        match move maybe {
-                            .Some(rel) => {
-                                let ver = rel.version.clone()
-                                let notes = rel.body.clone()
-                                let url = rel.release_notes_url.clone()
-                                cached_release = .Some(move rel)
+                        match move found.update {
+                            .Some(plan) => {
+                                let ver = plan.release.version.clone()
+                                let notes = plan.release.notes.clone()
+                                let url = plan.release.notes_url.clone()
+                                cached_plan = .Some(move plan)
                                 let _ = events.try_send(.Available { version: move ver, notes: move notes, url: move url })
                             }
                             .None => {
-                                cached_release = .None
+                                cached_plan = .None
                                 let _ = events.try_send(.UpToDate { manual })
                             }
                         }
@@ -159,41 +167,38 @@ priv fn update_worker(
                 }
             }
             .Install => {
-                let .Ok(exe) = try std.sys.Process.self_path() else {
-                    let _ = events.try_send(.Failed { manual: true, message: "Could not locate running executable." })
-                    continue
-                }
-                let .Some(app_dir) = self_update.enclosing_app(exe) else {
+                let .Some(app_dir) = running_app_path() else {
                     let _ = events.try_send(.Failed { manual: true, message: "In-app updates require running from Perfusion.app." })
                     continue
                 }
-                if !self_update.can_replace(app_dir) {
+                if !self_update.can_replace(bundle_destination(app_dir)) {
                     let _ = events.try_send(.Failed { manual: true, message: "Perfusion.app is not writable. Move it to /Applications first." })
                     continue
                 }
-                let rel_opt: Option<self_update.Release> = if cached_release is .Some(r) {
-                    .Some(r.clone())
+                let plan_opt: Option<self_update.Plan> = if cached_plan is .Some(p) {
+                    .Some(p.clone())
                 } else {
-                    (try self_update.check(cfg)).ok() ?? .None
+                    match try self_update.check(update_config(app_dir)) {
+                        .Ok(found) => move found.update,
+                        .Err(e) => {
+                            let _ = events.try_send(.Failed { manual: true, message: format_update_error(e) })
+                            continue
+                        }
+                    }
                 }
-                let .Some(rel) = move rel_opt else {
+                let .Some(plan) = move plan_opt else {
                     let _ = events.try_send(.UpToDate { manual: true })
                     continue
                 }
-                let ver = rel.version.clone()
-                let _ = events.try_send(.Installing { version: ver.clone() })
-                let outcome: Result<str, str> = try {
-                    .Ok(install_bundle_release(cfg, rel, exe)?)
-                } catch {
-                    std.sys.IoError { .. } => .Err("Could not replace Perfusion.app on disk."),
-                    e => .Err(format_update_error(e)),
-                }
-                match move outcome {
-                    .Ok(app_path) => {
-                        let _ = events.try_send(.Installed { version: move ver, app_path: move app_path })
+                let ver = plan.release.version.clone()
+                let _ = events.try_send(.Installing { version: move ver })
+                match try install_plan(move plan) {
+                    .Ok(installed) => {
+                        cached_plan = .None
+                        let _ = events.try_send(.Installed { version: move installed.version, app_path: move installed.path })
                     }
-                    .Err(message) => {
-                        let _ = events.try_send(.Failed { manual: true, message: move message })
+                    .Err(e) => {
+                        let _ = events.try_send(.Failed { manual: true, message: format_update_error(e) })
                     }
                 }
             }
@@ -257,59 +262,49 @@ priv fn drain_updates(mut s: Desktop, events: std.sync.Channel<UpdateEvent>) -> 
 }
 
 priv fn update_cli(install: bool) -> u8
-    needs { self_update.Http, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { self_update.Fetch, self_update.Verifier, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError } {
-    let cfg = update_config()
-    let res = try self_update.check(cfg)
-    let maybe = match move res {
-        .Ok(m) => move m,
+    let app_opt = running_app_path()
+    let cfg = update_config(app_opt ?? DEFAULT_APP_PATH)
+    let found = match try self_update.check(cfg) {
+        .Ok(c) => move c,
         .Err(e) => {
             std.sys.Stdio.eprintln("  ${format_update_error(e)}")
             return 1
         }
     }
-    let .Some(rel) = move maybe else {
+    let .Some(plan) = move found.update else {
         std.sys.Stdio.write_out("  Perfusion v$APP_VERSION is up to date.\n")?
         return 0
     }
-    std.sys.Stdio.write_out("  Update available: v${rel.version} (current: v$APP_VERSION)\n")?
+    std.sys.Stdio.write_out("  Update available: v${plan.release.version} (current: v$APP_VERSION)\n")?
     if !install { return 0 }
-    let .Ok(exe) = try std.sys.Process.self_path() else {
-        std.sys.Stdio.eprintln("  Could not locate running executable.")
-        return 1
-    }
-    let .Some(app) = self_update.enclosing_app(exe) else {
+    let .Some(app) = app_opt else {
         std.sys.Stdio.eprintln("  Self-update installs macOS app bundles; run from Perfusion.app or download from https://github.com/$UPDATE_OWNER/$UPDATE_REPO/releases.")
         return 1
     }
-    if !self_update.can_replace(app) {
+    if !self_update.can_replace(bundle_destination(app)) {
         std.sys.Stdio.eprintln("  $app is not writable. Move Perfusion.app to /Applications first.")
         return 1
     }
-    std.sys.Stdio.write_out("  Downloading and verifying v${rel.version}…\n")?
-    let installed: Result<str, str> = try {
-        .Ok(install_bundle_release(cfg, rel, exe)?)
-    } catch {
-        std.sys.IoError { .. } => .Err("Could not replace $app."),
-        e => .Err(format_update_error(e)),
-    }
-    match move installed {
-        .Ok(path) => {
-            std.sys.Stdio.write_out("  Updated $path to v${rel.version}.\n")?
+    std.sys.Stdio.write_out("  Downloading and verifying v${plan.release.version}…\n")?
+    match try install_plan(move plan) {
+        .Ok(installed) => {
+            std.sys.Stdio.write_out("  Updated ${installed.path} to v${installed.version}.\n")?
             0
         }
-        .Err(msg) => {
-            std.sys.Stdio.eprintln("  $msg")
+        .Err(e) => {
+            std.sys.Stdio.eprintln("  ${format_update_error(e)}")
             1
         }
     }
 }
 
 test "updater config and state transitions handle automatic and manual flows" {
-    let cfg = update_config()
-    assert cfg.selection.current_version == APP_VERSION
-    assert cfg.selection.target == "aarch64-apple-darwin"
-    assert cfg.sums_asset == "SHA256SUMS.txt"
+    let cfg = update_config(DEFAULT_APP_PATH)
+    assert cfg.current_version == APP_VERSION
+    assert cfg.platform.triple() == "aarch64-apple-darwin"
+    assert cfg.destination.path() == DEFAULT_APP_PATH
     assert codesign_requirement().contains(APPLE_TEAM_ID)
     assert self_update.enclosing_app("/Applications/Perfusion.app/Contents/MacOS/Perfusion") == .Some("/Applications/Perfusion.app")
     assert self_update.enclosing_app("/usr/local/bin/perfusion").is_none()
@@ -329,8 +324,8 @@ test "updater config and state transitions handle automatic and manual flows" {
     assert s.updater.relaunch_app == "/Applications/Perfusion.app"
 }
 
-priv layer MockReleaseHttp(move json: str, move archive: Vec<u8>, move sums: str): self_update.Http {
-    fn get(url: str, _binary: bool, _limit: u64) -> self_update.Response fails { self_update.Error } {
+priv layer MockReleaseFetch(move json: str, move archive: Vec<u8>, move sums: str): self_update.Fetch {
+    fn get(url: str, _accept: self_update.Accept, _limit: std.NonZeroU64) -> self_update.Response fails { self_update.Error } {
         if url.ends_with("/releases") || url.contains("/releases?") {
             return self_update.Response { data: std.bytes.of_str(json) }
         }
@@ -340,7 +335,7 @@ priv layer MockReleaseHttp(move json: str, move archive: Vec<u8>, move sums: str
         if url.ends_with(".tar.gz") {
             return self_update.Response { data: archive.clone() }
         }
-        fail self_update.Error.Http { status: 404 }
+        fail .HttpStatus { host: "api.github.com", status: 404 }
     }
 }
 
@@ -400,48 +395,46 @@ test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and
         let sums = "$sha  $tar_name\n0000000000000000000000000000000000000000000000000000000000000000  Perfusion-0.2.0-arm64.dmg\n"
         let json = r#"[{"tag_name":"v0.2.0","name":"Perfusion v0.2.0","body":"Release notes","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/perfusion/releases/tag/v0.2.0","assets":[{"name":"Perfusion-0.2.0-arm64.dmg","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/1/Perfusion-0.2.0-arm64.dmg"},{"name":"perfusion-v0.2.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/2/perfusion-v0.2.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/3/SHA256SUMS.txt"}]}]"#
 
-        let cfg = update_config()
         let dir = std.r#test.TempDir.with_prefix("perfusion-upd-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let app_dir = std.path.join(std.r#test.TempDir.path(dir), "Perfusion.app")
         let exe_path = std.path.join(app_dir, "Contents/MacOS/Perfusion")
         std.sys.Fs.make_dir_all(std.path.join(app_dir, "Contents/MacOS"))?
         std.sys.write_text(exe_path, "v0.1.0-original")?
+        let cfg = update_config(app_dir)
 
-        provide { MockReleaseHttp(json.clone(), archive.clone(), sums.clone()) } {
-            let maybe = self_update.check(cfg)?
-            let .Some(rel) = move maybe else { assert false; return }
-            assert rel.version == "0.2.0"
-            let asset = self_update.selected_asset(rel, cfg.selection)?
-            assert asset.name == tar_name
-            let data = self_update.verified_download(cfg, rel, asset)?
-            assert data.len() == archive.len()
+        provide { MockReleaseFetch(json.clone(), archive.clone(), sums.clone()) } {
+            provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                let found = self_update.check(cfg)?
+                let .Some(plan) = move found.update else { assert false; return }
+                assert plan.release.version == "0.2.0"
+                assert plan.asset.name == tar_name
 
-            // install_bundle_release MUST reject an unsigned bundle and preserve original app untouched
-            let rejected_sig = try {
-                let _ = install_bundle_release(cfg, rel, exe_path)?
-                false
-            } catch {
-                std.sys.IoError { .. } => false,
-                e => e is .VerificationFailed,
+                // install_plan MUST reject an unsigned bundle and preserve original app untouched
+                let rejected = try install_plan(plan.clone())
+                assert rejected is .Err(.Untrusted { why: .Rejected { .. }, .. })
+                assert std.sys.Fs.read_text(exe_path)? == "v0.1.0-original"
+
+                // Download + verify + stage + commit replaces atomically and keeps previous backup
+                let verified = plan.download()?
+                let staged = verified.stage()?
+                let installed = self_update.Staged.commit(move staged)?
+                assert installed.version == "0.2.0"
+                assert installed.previous.is_some()
+                assert std.sys.Fs.read_text(exe_path)? == "v0.2.0-binary"
             }
-            assert rejected_sig
-            assert std.sys.Fs.read_text(exe_path)? == "v0.1.0-original"
-
-            // Stage + commit succeeds atomically once verified
-            let staged = self_update.stage_bundle(app_dir, asset.name, data, BUNDLE_NAME, cfg.max_unpacked_size)?
-            self_update.StagedBundle.commit(move staged)?
-            assert std.sys.Fs.read_text(exe_path)? == "v0.2.0-binary"
         }
 
-        // Tampered archive MUST fail SHA256SUMS.txt check
+        // Tampered archive MUST fail SHA256SUMS.txt verification
         let bad = archive.clone()
         bad[bad.len() - 1] = bad[bad.len() - 1] ^ 1u8
-        provide { MockReleaseHttp(json, bad, sums) } {
-            let .Some(rel) = self_update.check(cfg)? else { assert false; return }
-            let asset = self_update.selected_asset(rel, cfg.selection)?
-            let tampered = try self_update.verified_download(cfg, rel, asset)
-            assert tampered is .Err(.ChecksumMismatch)
+        provide { MockReleaseFetch(json, bad, sums) } {
+            provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                let found = self_update.check(cfg)?
+                let .Some(plan) = move found.update else { assert false; return }
+                let tampered = try plan.download()
+                assert tampered is .Err(.Untrusted { why: .Mismatch, .. })
+            }
         }
     }
 }
@@ -463,8 +456,10 @@ test "update_worker checks releases, throttles automatic checks, and lets manual
 
         scope {
             let worker = fork {
-                provide { MockReleaseHttp(json.clone(), archive.clone(), sums.clone()) } {
-                    update_worker(reqs, events, support)
+                provide { MockReleaseFetch(json.clone(), archive.clone(), sums.clone()) } {
+                    provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                        update_worker(reqs, events, support)
+                    }
                 }
             }
             // First automatic check runs and writes the check-interval stamp
@@ -526,15 +521,24 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
         }
         assert std.sys.Process.run_status(pack)?.status == .Code(0)
 
-        let data = std.sys.Fs.read(tgz)?
+        let archive = std.sys.Fs.read(tgz)?
+        let sha = std.enc.hex_str(std.crypto.sha256(archive))
+        let sums = "$sha  perfusion-v0.2.0-aarch64-apple-darwin.tar.gz\n"
+        let json = r#"[{"tag_name":"v0.2.0","name":"Perfusion v0.2.0","body":"","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/perfusion/releases/tag/v0.2.0","assets":[{"name":"perfusion-v0.2.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/2/perfusion-v0.2.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/3/SHA256SUMS.txt"}]}]"#
+
         let dst_app = std.path.join(root, "Perfusion.app")
         let dst_exe = std.path.join(dst_app, "Contents/MacOS/Perfusion")
         std.sys.Fs.make_dir_all(std.path.join(dst_app, "Contents/MacOS"))?
         std.sys.write_text(dst_exe, "v0.1.0")?
 
-        let cfg = update_config()
-        let staged = self_update.stage_bundle(dst_app, "perfusion-v0.2.0-aarch64-apple-darwin.tar.gz", data, BUNDLE_NAME, cfg.max_unpacked_size)?
-        self_update.StagedBundle.commit(move staged)?
+        provide { MockReleaseFetch(json, archive, sums) } {
+            provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                let found = self_update.check(update_config(dst_app))?
+                let .Some(plan) = move found.update else { assert false; return }
+                let installed = plan.download()?.install()?
+                assert installed.version == "0.2.0"
+            }
+        }
         assert std.sys.Fs.read_text(dst_exe)? == "#!/bin/sh\necho v0.2.0\n"
         // Executable bit preserved so the relaunched bundle runs cleanly
         let exec_check = std.sys.Command {
