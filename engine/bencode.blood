@@ -85,8 +85,12 @@ priv struct Magnet {
     dht: bool = true
 }
 
+priv fn is_magnet_uri(s: str) -> bool {
+    std.text.ascii_lower_str(s).starts_with("magnet:?")
+}
+
 priv fn parse(link: str) -> Magnet fails { std.Malformed } {
-    if !link.starts_with("magnet:?") { fail std.Malformed { at: 0 } }
+    if !is_magnet_uri(link) { fail std.Malformed { at: 0 } }
     let m = Magnet { hash: [], trackers: [] }
     for part in link[8..].clone().split("&") {
         let s = ""
@@ -113,7 +117,7 @@ priv fn parse(link: str) -> Magnet fails { std.Malformed } {
         m.hash = full.slice(0,20)
     }
     else { m.v2 = "" }
-    m.uri = link.clone()
+    m.uri = "magnet:?${link[8..]}"
     if m.hash.len() != 20 { fail std.Malformed { at: 0 } }
     m
 }

@@ -416,9 +416,14 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     runner.invalidate_all()
                 }
                 if !s.pending.is_empty() && s.panel.is_empty() {
-                    s.input = s.pending.try_remove(0) ?? ""
-                    s.panel = if s.input.starts_with("/") { "open" } else { "new" }
-                    s.target = s.prefs.folder.clone()
+                    let next = s.pending.try_remove(0) ?? ""
+                    if next.starts_with("/") {
+                        open_torrent_path(mut s, move next)
+                    } else {
+                        s.input = move next
+                        s.panel = "new"
+                        s.target = s.prefs.folder.clone()
+                    }
                     runner.invalidate_all()
                 }
                 let now = std.sys.Clock.wall().ns.to_u64() / 1000000000

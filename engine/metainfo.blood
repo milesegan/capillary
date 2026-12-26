@@ -42,7 +42,7 @@ priv fn torrent(bytes: Vec<u8>) -> Magnet fails { std.Malformed } {
 }
 
 priv fn read_source(source: str) -> Magnet needs { std.sys.Fs } fails { std.Malformed } {
-    if source.starts_with("magnet:?") { return parse(source)? }
+    if is_magnet_uri(source) { return parse(source)? }
     let .Ok(stat) = try std.sys.Fs.stat(source) else { fail std.Malformed { at: 0 } }
     if stat.kind != .File || stat.len > 33554432 { fail std.Malformed { at: 0 } }
     let .Ok(bytes) = try std.sys.Fs.read(source) else { fail std.Malformed { at: 0 } }

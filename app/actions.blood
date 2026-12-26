@@ -1,5 +1,23 @@
 namespace perfusion
 
+priv fn open_torrent_path(mut s: Desktop, move path: str) needs { std.sys.Fs } {
+    s.panel = "open"
+    s.target = s.prefs.folder.clone()
+    s.input = move path
+    if (try read_source(s.input)) is .Ok(m) {
+        if !m.info.is_empty() {
+            if (try describe(m.info, m.layers)) is .Ok(plan) {
+                s.metadata = move plan.members
+                if s.metadata.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
+                    s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
+                }
+                s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
+                s.panel = "review"
+            }
+        }
+    }
+}
+
 priv fn toast(mut s: Desktop, msg: str) {
     s.hint = msg.clone()
     s.toast_until = std.num.max(1, s.now_sec) + 4
@@ -306,23 +324,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     }
     if op == "open" {
         let path = choose(false)
-        if !path.is_empty() {
-            s.panel = "open"
-            s.target = s.prefs.folder.clone()
-            s.input = move path
-            if (try read_source(s.input)) is .Ok(m) {
-                if !m.info.is_empty() {
-                    if (try describe(m.info, m.layers)) is .Ok(plan) {
-                        s.metadata = move plan.members
-                        if s.metadata.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
-                            s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
-                        }
-                        s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
-                        s.panel = "review"
-                    }
-                }
-            }
-        }
+        if !path.is_empty() { open_torrent_path(mut s, move path) }
         return
     }
     if op == "move" || op == "reveal" {

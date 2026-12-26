@@ -70,8 +70,13 @@ priv fn inbox() -> u64 needs { Cocoa } {
     box
 }
 
+priv fn is_incoming_source(value: str) -> bool {
+    let lower = std.text.ascii_lower_str(value)
+    lower.starts_with("magnet:?") || (value.starts_with("/") && lower.ends_with(".torrent"))
+}
+
 priv fn incoming(value: str) needs { Cocoa } {
-    if value.starts_with("magnet:?") || (value.starts_with("/") && value.ends_with(".torrent")) { post(value) }
+    if is_incoming_source(value) { post(value) }
 }
 
 priv fn post(value: str) needs { Cocoa } {
@@ -199,4 +204,15 @@ priv fn notify_complete(name: str) needs { Cocoa } {
     let _ = call(note,c"setInformativeText:",ns(name))
     let _ = call(call(Cocoa.cls(c"NSUserNotificationCenter"),c"defaultUserNotificationCenter"),c"deliverNotification:",note)
     let _ = call(note,c"release")
+}
+
+test "incoming file and URL handler matches torrent and magnet case-insensitively" {
+    assert is_incoming_source("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+    assert is_incoming_source("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+    assert is_incoming_source("/Users/test/ubuntu.torrent")
+    assert is_incoming_source("/Users/test/UBUNTU.TORRENT")
+    assert !is_incoming_source("/Users/test/readme.txt")
+    assert !is_incoming_source("https://example.com/file.torrent")
+    let parsed = parse("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")?
+    assert parsed.uri.starts_with("magnet:?")
 }
