@@ -4,10 +4,7 @@ A native macOS BitTorrent client written in [Blood](https://github.com/anomalyco
 
 Transfusion implements its BitTorrent engine, high-density desktop UI, procedural icon generator, and loopback test peers in Blood, using Blood's GPU-accelerated `pkg/ui` toolkit with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.webp">
-  <img alt="Transfusion desktop UI showing public-domain BitTorrent transfers in progress" src="docs/screenshot-dark.webp">
-</picture>
+![Transfusion desktop UI showing public-domain BitTorrent transfers in progress](docs/screenshot.webp)
 
 ## Highlights
 
@@ -86,13 +83,10 @@ Render deterministic 2× Retina screenshots offscreen using a built-in fixture o
 # Single screenshot (defaults: screenshot.png, view=default, 1180x740)
 ./transfusion --screenshot [output.png] [view] [width] [height]
 
-# Regenerate the README screenshots (PNG -> lossless WebP)
-./transfusion --screenshot docs/screenshot-dark.png default
-./transfusion --screenshot docs/screenshot-light.png light
-uv run --with pillow python3 -c "from PIL import Image
-for n in ('screenshot-dark', 'screenshot-light'):
-    Image.open(f'docs/{n}.png').save(f'docs/{n}.webp', 'WEBP', lossless=True, quality=100, method=6)"
-rm docs/screenshot-dark.png docs/screenshot-light.png
+# Regenerate the README screenshot (PNG -> lossless WebP)
+./transfusion --screenshot docs/screenshot.png default
+uv run --with pillow python3 -c "from PIL import Image; Image.open('docs/screenshot.png').save('docs/screenshot.webp', 'WEBP', lossless=True, quality=100, method=6)"
+rm docs/screenshot.png
 
 # Capture a full gallery into a directory (default: screenshots/)
 ./transfusion --screenshot-all [dir]
