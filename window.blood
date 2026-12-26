@@ -4,7 +4,7 @@ priv fn label(mut v: ui.View<Action>, key: str, text: str, size: f32, color: u32
     v.text(key, text, v.style(font(size, ui.FACE_MEDIUM, color)))
 }
 
-priv fn btn_style(mut v: ui.View<Action>, primary: bool, accent: bool, tint_bg: u32, tint_ink: u32) -> ui.StyleId needs { Palette } {
+priv fn btn_style(mut v: ui.View<Action>, primary: bool, accent: bool, tint_bg: u32, tint_ink: u32, pad_x: f32) -> ui.StyleId needs { Palette } {
     let bg = if primary { ROSE } else if accent { tint_bg } else { SURFACE }
     let hbg = if primary { ROSE_HOVER } else { SURFACE_HOVER }
     let pbg = if primary { ROSE_PRESS } else { BORDER_STRONG }
@@ -12,29 +12,37 @@ priv fn btn_style(mut v: ui.View<Action>, primary: bool, accent: bool, tint_bg: 
     let weight = if primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
     v.style(ui.Style {
         text_align: .Some(.Center), radius: 7.0,
+        pad: ui.Insets.xy(pad_x, 0.0),
         bg: .Some(rgb(bg)), hover_bg: .Some(rgb(hbg)), pressed_bg: .Some(rgb(pbg)),
         ..font(13.0, weight, ink)
     })
 }
 
-priv fn button(mut v: ui.View<Action>, key: str, text: str, width: f32, primary: bool, move action: Action) needs { Palette } {
-    let st = btn_style(mut v, primary, false, SURFACE, INK1)
-    v.button_box(key, text, if width == 0.0 { .Fill } else { .Fixed(width) }, .Fixed(28.0), st, move action)
+priv fn button(mut v: ui.View<Action>, key: str, text: str, w: ui.Sizing, primary: bool, move action: Action) needs { Palette } {
+    let px = if w is .Fill { 6.0f32 } else { 12.0f32 }
+    let st = btn_style(mut v, primary, false, SURFACE, INK1, px)
+    v.button_box(key, text, w, .Fixed(28.0), st, move action)
 }
 
-priv fn pill_btn(mut v: ui.View<Action>, key: str, text: str, width: f32, h: f32, bg: u32, ink: u32, border_col: u32, move action: Action) needs { Palette } {
+priv fn pill_btn(mut v: ui.View<Action>, key: str, text: str, w: ui.Sizing, h: f32, bg: u32, ink: u32, border_col: u32, move action: Action) needs { Palette } {
+    let px = match w {
+        .Fill => 6.0f32
+        .Fixed(pt) => if pt <= 28.0 { 0.0f32 } else { 8.0f32 }
+        .Hug => 10.0f32
+    }
     let st = v.style(ui.Style {
         text_align: .Some(.Center), radius: 6.0,
+        pad: ui.Insets.xy(px, 0.0),
         bg: .Some(rgb(bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
         border: if border_col == 0 { .None } else { .Some(rgb(border_col)) },
         border_w: if border_col == 0 { 0.0 } else { 1.0 },
         ..font(13.0, ui.FACE_MEDIUM, ink)
     })
-    v.button_box(key, text, if width == 0.0 { .Fill } else { .Fixed(width) }, .Fixed(h), st, move action)
+    v.button_box(key, text, w, .Fixed(h), st, move action)
 }
 
-priv fn tool(mut v: ui.View<Action>, op: str, text: str, width: f32) needs { Palette } {
-    button(mut v, op, text, width, op == "new" || op == "confirm", .Command(op.clone()))
+priv fn tool(mut v: ui.View<Action>, op: str, text: str, w: ui.Sizing) needs { Palette } {
+    button(mut v, op, text, w, op == "new" || op == "confirm", .Command(op.clone()))
 }
 
 priv fn input_style(mut v: ui.View<Action>, h: f32 = 30.0) -> ui.FieldSpec needs { Palette } {
@@ -114,7 +122,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
     let capped = s.prefs.down > 0 || s.prefs.up > 0 || s.prefs.start != s.prefs.end
     let bar_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.row("top-strip", ui.Box {
-        h: .Fixed(44.0), align: .Center, gap: 10.0, style: bar_st,
+        h: .Fixed(44.0), align: .Center, gap: 8.0, style: bar_st,
         pad: ui.Insets { left: 78.0, right: 14.0, top: 0.0, bottom: 0.0 }
     }) { mut v =>
         // Brand droplet + wordmark (16pt Semibold)
@@ -133,7 +141,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
             v.text("tdown", "↓ ${rate_full(total_down)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)))
             v.text("tdot", "·", v.style(font(13.0, ui.FACE_REGULAR, INK4)))
             v.text("tup", "↑ ${rate_full(total_up)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, GREEN, .Left)))
-            dual_sparkline(mut v, "top-spark", s.down_history, s.up_history, 80.0, 16.0)
+            dual_sparkline(mut v, "top-spark", s.down_history, s.up_history, 68.0, 16.0)
             if capped {
                 let cap_st = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(AMBER_SOFT)) })
                 v.row("cap-badge", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: cap_st }.with_pad_xy(6.0, 0.0)) { mut v =>
@@ -151,8 +159,8 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
         space(mut v)
 
         // Primary & secondary controls
-        button(mut v, "new", "+ Add Magnet", 112.0, true, .Command("new"))
-        pill_btn(mut v, "open", "Open…", 68.0, 28.0, SURFACE, INK2, 0, .Command("open"))
+        button(mut v, "new", "+ Add Magnet", .Hug, true, .Command("new"))
+        pill_btn(mut v, "open", "Open…", .Hug, 28.0, SURFACE, INK2, 0, .Command("open"))
         let set_on = s.panel == "settings"
         let set_st = v.style(ui.Style {
             radius: 7.0, bg: .Some(rgb(if set_on { ROSE_SOFT } else { SURFACE })),
@@ -165,7 +173,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
 
         let ins_bg = if s.inspect { ROSE_SOFT } else { SURFACE }
         let ins_ink = if s.inspect { ROSE } else { INK2 }
-        pill_btn(mut v, "inspect", "Inspector", 78.0, 28.0, ins_bg, ins_ink, 0, .Command("inspect"))
+        pill_btn(mut v, "inspect", "Inspector", .Hug, 28.0, ins_bg, ins_ink, 0, .Command("inspect"))
     }
     rule(mut v, "top-rule", BORDER)
 }
@@ -180,13 +188,13 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
             v.text("sel-cnt", "${s.selected.len()} transfers selected", v.style(font(13.0, ui.FACE_SEMIBOLD, ROSE)))
             v.text("sel-sz", "· ${amount(sel_bytes)}", v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
             vrule(mut v, "bsep", 14.0)
-            pill_btn(mut v, "b-start", "Start", 58.0, 26.0, PANEL, INK1, BORDER_STRONG, .Command("start"))
-            pill_btn(mut v, "b-pause", "Pause", 60.0, 26.0, PANEL, INK1, BORDER_STRONG, .Command("pause"))
-            pill_btn(mut v, "b-seed", "Toggle Seed", 94.0, 26.0, PANEL, GREEN, BORDER_STRONG, .Command("toggle-seed"))
-            pill_btn(mut v, "b-verify", "Verify", 58.0, 26.0, PANEL, INK1, BORDER_STRONG, .Command("verify"))
-            pill_btn(mut v, "b-drop", "Remove…", 78.0, 26.0, ROSE, ROSE_INK, 0, .Command("remove"))
+            pill_btn(mut v, "b-start", "Start", .Hug, 26.0, PANEL, INK1, BORDER_STRONG, .Command("start"))
+            pill_btn(mut v, "b-pause", "Pause", .Hug, 26.0, PANEL, INK1, BORDER_STRONG, .Command("pause"))
+            pill_btn(mut v, "b-seed", "Toggle Seed", .Hug, 26.0, PANEL, GREEN, BORDER_STRONG, .Command("toggle-seed"))
+            pill_btn(mut v, "b-verify", "Verify", .Hug, 26.0, PANEL, INK1, BORDER_STRONG, .Command("verify"))
+            pill_btn(mut v, "b-drop", "Remove…", .Hug, 26.0, ROSE, ROSE_INK, 0, .Command("remove"))
             space(mut v)
-            pill_btn(mut v, "b-clear", "Clear (Esc)", 86.0, 26.0, PANEL, INK2, 0, .Command("clear-sel"))
+            pill_btn(mut v, "b-clear", "Clear (Esc)", .Hug, 26.0, PANEL, INK2, 0, .Command("clear-sel"))
         }
         rule(mut v, "bulk-rule", ROSE)
         return
@@ -238,7 +246,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         v.row("search-wrap", ui.Box { w: .Fixed(220.0), align: .Center, gap: 4.0 }) { mut v =>
             v.field("search", "Search transfers…", s.query, input_style(mut v, 26.0)) { move value => Action.Search(move value) }
             if !s.query.is_empty() {
-                pill_btn(mut v, "clear-q", "✕", 24.0, 26.0, SURFACE, INK3, 0, .Command("clear-search"))
+                pill_btn(mut v, "clear-q", "✕", .Fixed(26.0), 26.0, SURFACE, INK3, 0, .Command("clear-search"))
             }
         }
     }
@@ -251,8 +259,10 @@ priv fn header_cell(mut v: ui.View<Action>, key: str, text: str, col: u64, s: De
     let asc = if col == 1 || col == 8 || col == 9 { !s.reverse } else { s.reverse }
     let arrow = if active { if asc { " ↑" } else { " ↓" } } else { "" }
     let st = v.style(ui.Style {
-        hover_bg: .Some(rgb(SURFACE)), radius: 4.0,
-        ..font_tnum(11.0, ui.FACE_MEDIUM, if active { INK1 } else { INK3 }, align)
+        hover_bg: .Some(rgb(SURFACE)), radius: 4.0, pad: ui.Insets.zero(),
+        color: .Some(rgb(if active { INK1 } else { INK3 })),
+        text_align: .Some(align),
+        font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, align),
     })
     v.button_box(key, "$text$arrow", w, .Fixed(24.0), st, .Sort(col))
 }
@@ -261,21 +271,21 @@ priv fn table_header(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.row("table-header", ui.Box { h: .Fixed(28.0), align: .Center, gap: 10.0, style: st }.with_pad_xy(14.0, 0.0)) { mut v =>
         header_cell(mut v, "h-name", "TRANSFER", 1, s, .Fill, .Left)
-        header_cell(mut v, "h-prog", "PROGRESS / RATIO", 5, s, .Fixed(142.0), .Left)
+        header_cell(mut v, "h-prog", "PROGRESS / RATIO", 5, s, .Fixed(146.0), .Left)
         header_cell(mut v, "h-size", "SIZE", 2, s, .Fixed(80.0), .Right)
-        header_cell(mut v, "h-down", "DOWN", 3, s, .Fixed(76.0), .Right)
-        header_cell(mut v, "h-up", "UP", 6, s, .Fixed(72.0), .Right)
-        header_cell(mut v, "h-peers", "PEERS", 7, s, .Fixed(58.0), .Right)
-        header_cell(mut v, "h-eta", "ETA", 8, s, .Fixed(64.0), .Right)
+        header_cell(mut v, "h-down", "DOWN", 3, s, .Fixed(80.0), .Right)
+        header_cell(mut v, "h-up", "UP", 6, s, .Fixed(76.0), .Right)
+        header_cell(mut v, "h-peers", "PEERS", 7, s, .Fixed(62.0), .Right)
+        header_cell(mut v, "h-eta", "ETA", 8, s, .Fixed(66.0), .Right)
         if s.show_added {
-            header_cell(mut v, "h-added", "ADDED", 0, s, .Fixed(56.0), .Right)
+            header_cell(mut v, "h-added", "ADDED", 0, s, .Fixed(62.0), .Right)
         }
         if s.show_tracker {
-            header_cell(mut v, "h-tr", "TRACKER", 9, s, .Fixed(104.0), .Right)
+            header_cell(mut v, "h-tr", "TRACKER", 9, s, .Fixed(112.0), .Right)
         }
         // Subtle column visibility menu trigger
         let col_st = v.style(ui.Style {
-            text_align: .Some(.Center), radius: 4.0, hover_bg: .Some(rgb(SURFACE)),
+            text_align: .Some(.Center), radius: 4.0, pad: ui.Insets.zero(), hover_bg: .Some(rgb(SURFACE)),
             ..font(11.0, ui.FACE_MEDIUM, INK3)
         })
         v.button_box("h-cols", "⋯", .Fixed(20.0), .Fixed(22.0), col_st, .HeaderMenu { x: v.width() - 200.0, y: 112.0 })
@@ -343,7 +353,7 @@ priv fn make_row_styles(mut v: ui.View<Action>) -> RowStyles needs { Palette } {
         dot_quiet: v.style(ui.Style { bg: .Some(rgb(BORDER_STRONG)), radius: 3.0 }),
         dot_muted: v.style(ui.Style { bg: .Some(rgb(INK3)), radius: 3.0 }),
         quick_btn: v.style(ui.Style {
-            text_align: .Some(.Center), radius: 4.0,
+            text_align: .Some(.Center), radius: 4.0, pad: ui.Insets.zero(),
             bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(SURFACE_HOVER)),
             ..font(11.0, ui.FACE_SEMIBOLD, INK1)
         }),
@@ -412,17 +422,17 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
 
                 if s.prefs.compact {
                     v.row("dense-name", ui.Box { w: .Fill, align: .Center, gap: 7.0 }) { mut v =>
-                        v.text_box("title", title(row), .Fill, .Fixed(17.0), name_st)
+                        v.text_box("title", title(row), .Fill, .Fixed(18.0), name_st)
                         if row.failed {
-                            v.row("err-b", ui.Box { w: .Hug, h: .Fixed(17.0), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
+                            v.row("err-b", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("err-t", row.status, rs.badge_amber_txt)
                             }
                         } else if stalled {
-                            v.row("stl-b", ui.Box { w: .Hug, h: .Fixed(17.0), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
+                            v.row("stl-b", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("stl-t", "Stalled", rs.badge_amber_txt)
                             }
                         } else if row.paused {
-                            v.row("pau-b", ui.Box { w: .Hug, h: .Fixed(17.0), align: .Center, style: rs.badge_muted_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
+                            v.row("pau-b", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: rs.badge_muted_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("pau-t", "Paused", rs.badge_muted_txt)
                             }
                         } else if row.file_done.len() > 1 {
@@ -431,14 +441,14 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                     }
                 } else {
                     v.col("std-name", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                        v.text_box("title", title(row), .Fill, .Fixed(16.0), name_st)
-                        v.text_box("sub", row.status, .Fill, .Fixed(13.0), if row.failed || stalled { rs.meta_left_amber } else { rs.meta_left_ink3 })
+                        v.text_box("title", title(row), .Fill, .Fixed(18.0), name_st)
+                        v.text_box("sub", row.status, .Fill, .Fixed(15.0), if row.failed || stalled { rs.meta_left_amber } else { rs.meta_left_ink3 })
                     }
                 }
             }
 
-            // Progress / Ratio column (142px)
-            v.row("prog-cell", ui.Box { w: .Fixed(142.0), align: .Center, gap: 8.0 }) { mut v =>
+            // Progress / Ratio column (146px)
+            v.row("prog-cell", ui.Box { w: .Fixed(146.0), align: .Center, gap: 8.0 }) { mut v =>
                 let bar_w: f32 = 88.0
                 if done_mode {
                     let target = if row.ratio > 0 { row.ratio } else if s.prefs.ratio > 0 { s.prefs.ratio } else { 100 }
@@ -449,7 +459,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                             v.rect("rfill", ui.Box { w: if ratio_pct >= 100 { .Fill } else { .Fixed(fill_w) }, h: .Fill, style: if row.seeding { rs.fill_green } else { rs.fill_muted } })
                         }
                     }
-                    v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(46.0), .Fixed(17.0), if row.seeding { rs.tnum_green_med } else { rs.tnum_ink3 })
+                    v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(50.0), .Fixed(18.0), if row.seeding { rs.tnum_green_med } else { rs.tnum_ink3 })
                 } else {
                     let pct = if row.total == 0 { 0u64 } else { std.num.min(100, row.done * 100 / row.total) }
                     let fill_w = bar_w * pct.to_f64().to_f32() / 100.0
@@ -460,39 +470,39 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                             v.rect("pfill", ui.Box { w: if pct >= 100 { .Fill } else { .Fixed(fill_w) }, h: .Fill, style: f_st })
                         }
                     }
-                    v.text_box("ptxt", "$pct%", .Fixed(46.0), .Fixed(17.0), p_st)
+                    v.text_box("ptxt", "$pct%", .Fixed(50.0), .Fixed(18.0), p_st)
                 }
             }
 
             // Size (80px)
             let sz_text = if row.total > 0 { amount(row.total) } else { "—" }
-            v.text_box("size", sz_text, .Fixed(80.0), .Fixed(17.0), if row.total == 0 { rs.tnum_ink4 } else if quiet { rs.tnum_ink3 } else { rs.tnum_ink2 })
+            v.text_box("size", sz_text, .Fixed(80.0), .Fixed(18.0), if row.total == 0 { rs.tnum_ink4 } else if quiet { rs.tnum_ink3 } else { rs.tnum_ink2 })
 
-            // Down (76px)
-            v.text_box("down", rate_short(row.rate), .Fixed(76.0), .Fixed(17.0), if live_down { rs.tnum_rose_semi } else { rs.tnum_ink4 })
+            // Down (80px)
+            v.text_box("down", rate_short(row.rate), .Fixed(80.0), .Fixed(18.0), if live_down { rs.tnum_rose_semi } else { rs.tnum_ink4 })
 
-            // Up (72px)
-            v.text_box("up", rate_short(row.upload), .Fixed(72.0), .Fixed(17.0), if live_up { rs.tnum_green_med } else { rs.tnum_ink4 })
+            // Up (76px)
+            v.text_box("up", rate_short(row.upload), .Fixed(76.0), .Fixed(18.0), if live_up { rs.tnum_green_med } else { rs.tnum_ink4 })
 
-            // Peers: connected/discovered (58px)
+            // Peers: connected/discovered (62px)
             let disc = row.endpoints.len()
             let peers_txt = if row.peers == 0 && disc == 0 { "—" } else { "${row.peers}/$disc" }
             let peers_st = if row.peers > 0 { rs.tnum_blue_med } else if stalled && disc > 0 { rs.tnum_amber_med } else if disc > 0 { rs.tnum_ink3 } else { rs.tnum_ink4 }
-            v.text_box("peers", peers_txt, .Fixed(58.0), .Fixed(17.0), peers_st)
+            v.text_box("peers", peers_txt, .Fixed(62.0), .Fixed(18.0), peers_st)
 
-            // ETA (64px)
+            // ETA (66px)
             let eta_txt = if stalled { "∞" } else { eta(row) }
             let eta_st = if live_down { rs.tnum_ink1_med } else if stalled { rs.tnum_amber_med } else { rs.tnum_ink4 }
-            v.text_box("eta", eta_txt, .Fixed(64.0), .Fixed(17.0), eta_st)
+            v.text_box("eta", eta_txt, .Fixed(66.0), .Fixed(18.0), eta_st)
 
-            // Optional Added (56px)
+            // Optional Added (62px)
             if s.show_added {
-                v.text_box("added", age_label(row.added, s.now_sec), .Fixed(56.0), .Fixed(14.0), rs.meta_right_ink3)
+                v.text_box("added", age_label(row.added, s.now_sec), .Fixed(62.0), .Fixed(15.0), rs.meta_right_ink3)
             }
 
-            // Optional Tracker (104px)
+            // Optional Tracker (112px)
             if s.show_tracker {
-                v.text_box("tr", short_tracker(row_tracker(row)), .Fixed(104.0), .Fixed(14.0), rs.meta_right_ink3)
+                v.text_box("tr", short_tracker(row_tracker(row)), .Fixed(112.0), .Fixed(15.0), rs.meta_right_ink3)
             }
 
             // Spacer matching header ⋯ button
@@ -523,22 +533,22 @@ priv fn empty_view(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let badge_st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(ROSE_SOFT)) })
     v.col("empty-wrap", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         if s.rows.is_empty() {
-            v.col("empty-card", ui.Box { w: .Fixed(420.0), align: .Center, gap: 12.0, style: card_st }.with_pad_all(28.0)) { mut v =>
+            v.col("empty-card", ui.Box { w: .Fixed(460.0), align: .Center, gap: 12.0, style: card_st }.with_pad_all(28.0)) { mut v =>
                 v.row("drop-box", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), align: .Center, justify: .Center, style: badge_st }) { mut v =>
                     icon(mut v, "drop.fill", 20.0, ROSE)
                 }
                 v.text("empty-title", "No transfers yet", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                 v.text("empty-sub", "Drop a .torrent file anywhere, or paste a magnet link.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
                 v.row("empty-acts", ui.Box { w: .Hug, gap: 8.0 }.with_pad_xy(0.0, 4.0)) { mut v =>
-                    button(mut v, "e-new", "+ Add Magnet (⌘N)", 148.0, true, .Command("new"))
-                    pill_btn(mut v, "e-open", "Open Torrent… (⌘O)", 148.0, 28.0, SURFACE, INK1, 0, .Command("open"))
+                    button(mut v, "e-new", "+ Add Magnet (⌘N)", .Hug, true, .Command("new"))
+                    pill_btn(mut v, "e-open", "Open Torrent… (⌘O)", .Hug, 28.0, SURFACE, INK1, 0, .Command("open"))
                 }
             }
         } else {
             v.col("no-match", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
                 v.text("nm-t", "No matching transfers", v.style(font(16.0, ui.FACE_SEMIBOLD, INK2)))
                 v.text("nm-s", "Clear the search query or switch category filters.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
-                pill_btn(mut v, "nm-clr", "Clear filters", 104.0, 28.0, SURFACE, INK1, 0, .Command("clear-filters"))
+                pill_btn(mut v, "nm-clr", "Clear filters", .Hug, 28.0, SURFACE, INK1, 0, .Command("clear-filters"))
             }
         }
     }
@@ -561,10 +571,10 @@ priv fn footer(s: Desktop, mut v: ui.View<Action>, vis_count: u64, vis_bytes: u6
         }
         space(mut v)
         let dht_st = v.style(ui.Style {
-            hover_bg: .Some(rgb(SURFACE)), radius: 4.0,
+            hover_bg: .Some(rgb(SURFACE)), radius: 4.0, pad: ui.Insets.xy(6.0, 0.0),
             ..font(11.0, ui.FACE_MEDIUM, if s.prefs.dht { BLUE } else { INK3 })
         })
-        v.button_box("f-dht", if s.prefs.dht { "DHT on" } else { "DHT off" }, .Fixed(50.0), .Fixed(20.0), dht_st, .Command("dht"))
+        v.button_box("f-dht", if s.prefs.dht { "DHT on" } else { "DHT off" }, .Hug, .Fixed(20.0), dht_st, .Command("dht"))
         v.text("f-sep", "·", v.style(font(11.0, ui.FACE_REGULAR, INK4)))
         let proto = if s.prefs.encrypted { "MSE" } else { "TCP/uTP" }
         v.text("f-port", "Port ${s.prefs.port} · $proto", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
@@ -606,10 +616,11 @@ priv fn cap_chip(mut v: ui.View<Action>, key: str, label_txt: str, active: bool,
     let bg = if active { if upload { GREEN_SOFT } else { ROSE_SOFT } } else { SURFACE }
     let ink = if active { if upload { GREEN } else { ROSE } } else { INK2 }
     let st = v.style(ui.Style {
-        text_align: .Some(.Center), radius: 5.0, bg: .Some(rgb(bg)), hover_bg: .Some(rgb(SURFACE_HOVER)),
+        text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(4.0, 0.0),
+        bg: .Some(rgb(bg)), hover_bg: .Some(rgb(SURFACE_HOVER)),
         ..font_tnum(11.0, ui.FACE_MEDIUM, ink, .Center)
     })
-    v.button_box(key, label_txt, .Fixed(56.0), .Fixed(24.0), st, .SetCap { upload, rate })
+    v.button_box(key, label_txt, .Fill, .Fixed(24.0), st, .SetCap { upload, rate })
 }
 
 priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
@@ -664,7 +675,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     let on = s.tracker_filter == host
                     let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(BLUE_SOFT)) } else { .None }, hover_bg: .Some(rgb(SURFACE)) })
                     v.row_ix(i, ui.Box { h: .Fixed(26.0), align: .Center, style: st }.with_pad_xy(8.0, 0.0)) { mut v =>
-                        v.text_box("h", host, .Fill, .Fixed(17.0), v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { BLUE } else { INK2 })))
+                        v.text_box("h", host, .Fill, .Fixed(18.0), v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { BLUE } else { INK2 })))
                         v.text("c", "$cnt", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
                     }
                     v.on_click(.Tracker(host.clone()))
@@ -905,4 +916,15 @@ test "Telemetry Deck renders cleanly across 200 rows, themes, popovers, modals, 
     let ve = ui.View.new<Action>(64, 900.0, 600.0)
     draw(empty, mut ve)
     assert ve.node_count() > 10
+}
+
+test "font_tnum keeps macOS face slots valid so layout never under-measures semibold/medium" {
+    provide { Palette.Display(false) } {
+        let reg = font_tnum(13.0, ui.FACE_REGULAR, INK1, .Left)
+        let med = font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right)
+        let semi = font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)
+        assert !reg.font.tabular_digits && reg.font.face == ui.FACE_TABULAR_MONO
+        assert !med.font.tabular_digits && med.font.face == ui.FACE_MEDIUM
+        assert !semi.font.tabular_digits && semi.font.face == ui.FACE_SEMIBOLD
+    }
 }

@@ -695,8 +695,11 @@ priv fn font(size: f32, weight: u8, color: u32) -> ui.Style needs { Palette } {
 }
 
 priv fn font_tnum(size: f32, weight: u8, color: u32, align: ui.TextAlign) -> ui.Style needs { Palette } {
-    let f = ui.Font.aligned(size, weight, align)
-    ui.Style { color: .Some(rgb(color)), text_align: .Some(align), font: ui.Font { tabular_digits: true, ..f } }
+    // ui.Font.tabular_digits sets bit 17 in Font.measure_key(), which exceeds macOS's
+    // FACE_SLOTS (256) and makes layout measure as FACE_REGULAR while Metal draws `weight`.
+    // Use FACE_TABULAR_MONO for regular tabular figures and plain aligned faces for heavier weights.
+    let face = if weight == ui.FACE_REGULAR { ui.FACE_TABULAR_MONO } else { weight }
+    ui.Style { color: .Some(rgb(color)), text_align: .Some(align), font: ui.Font.aligned(size, face, align) }
 }
 
 priv fn font_mono(size: f32, color: u32) -> ui.Style needs { Palette } {

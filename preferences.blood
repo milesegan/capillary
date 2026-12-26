@@ -120,7 +120,7 @@ priv fn get_prefs(file: str) -> Preferences needs { std.sys.Fs } {
 
 priv fn setting(mut v: ui.View<Action>, name: str, key: str, value: str) needs { Palette } {
     v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-        v.text_box("title", name, .Fixed(174.0), .Fixed(17.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
+        v.text_box("title", name, .Fixed(174.0), .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
         let spec = input_style(mut v, 28.0)
         v.field("setting", name, value, spec) { move text => Action.Change { field: key.clone(), value: move text } }
     }
@@ -158,16 +158,16 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.on_click(.SettingsTab(i))
             }
         }
-        pill_btn(mut v, "save", "Done", 60.0, 26.0, SURFACE, INK1, 0, .Command("save"))
+        pill_btn(mut v, "save", "Done", .Hug, 26.0, SURFACE, INK1, 0, .Command("save"))
     }
     rule(mut v, "set-rule", BORDER)
 
     v.scroll("set-body", ui.Box { h: .Fixed(272.0), gap: 10.0 }.with_pad_all(16.0)) { mut v =>
         if s.settings_tab == 0 {
             v.row("def-dir", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                v.text_box("dl", "Default download folder", .Fixed(174.0), .Fixed(17.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
+                v.text_box("dl", "Default download folder", .Fixed(174.0), .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
                 v.field("folder", "Download folder", p.folder, input_style(mut v, 28.0)) { move text => Action.Change { field: "folder", value: move text } }
-                pill_btn(mut v, "b-def", "Choose…", 76.0, 28.0, SURFACE, INK1, 0, .Command("browse-default"))
+                pill_btn(mut v, "b-def", "Choose…", .Hug, 28.0, SURFACE, INK1, 0, .Command("browse-default"))
             }
             toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files with peers while Transfusion runs", p.seed, GREEN, "seed")
             toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, ROSE, "notify")
