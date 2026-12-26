@@ -120,9 +120,18 @@ test "saved seeding defaults upgrade once and custom choices survive" {
     assert !later.seed && later.ratio == 100 && later.idle == 60
 }
 
-priv fn discard_partial(dir: str, token: str) -> bool needs { std.sys.Fs } {
+priv fn discard_partial(s: Desktop, row: Update) -> bool needs { std.sys.Fs } {
+    let dir = destination(s,row)
+    let token = row.token.clone()
     if token.len() != 32 || !std.enc.is_lower_hex(token) { return false }
     let path = partial(dir, token)
+    if (try std.sys.Fs.stat(path)) is .Ok(st) && st.nlink > 1 {
+        let .Ok(m) = try cached(s,row) else { return false }
+        let .Ok(plan) = try describe(m.info,m.layers) else { return false }
+        let .Ok(name) = try output_path(m,m.info,dir) else { return false }
+        let t = Transfer { key: row.key, tmp: path.clone(), tree: "$path.files", path: move name, members: move plan.members }
+        if (try remove_parts(t)).is_err() { return false }
+    }
     if (try std.sys.Fs.remove_tree("$path.files")).is_err() { return false }
     std.sys.Fs.remove(path) catch {
         std.sys.IoError { kind, .. } => { return kind == .NotFound }

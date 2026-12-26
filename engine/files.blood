@@ -107,31 +107,6 @@ priv fn materialize(source: std.os.Fd, root: str, files: Vec<Member>) -> bool
     true
 }
 
-priv fn publish(source: std.os.Fd, tmp: str, t: Transfer, stage: str) -> bool
-    needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
-    if t.members.is_empty() {
-        if !TransferControl.commit() { return false }
-        std.sys.Fs.link_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(t.path))?
-        return true
-    }
-    if !t.tree.is_empty() {
-        if !TransferControl.commit() { return false }
-        std.sys.Fs.create_dir_mode(t.path,448)?
-        std.sys.Fs.rename(t.tree,t.path)?
-        return true
-    }
-    std.sys.Fs.create_dir_mode(stage, 448)?
-    errdefer { std.sys.Fs.remove_tree(stage) ?? () }
-    if !materialize(source, stage, t.members)? || !TransferControl.commit() {
-        std.sys.Fs.remove_tree(stage)?
-        return false
-    }
-    // Reserve the destination exclusively before replacing our empty folder.
-    std.sys.Fs.create_dir_mode(t.path, 448)?
-    std.sys.Fs.rename(stage, t.path)?
-    true
-}
-
 test "reject unsafe paths, links and ambiguous layouts" {
     for bad in ["", ".", "..", "/etc", "folder/name", "a\\b", "a:b", "line\nbreak"] {
         assert !component(bad)
@@ -173,11 +148,11 @@ test "do not merge with a preexisting destination" {
         let fd = std.sys.Fs.open("parts", .ReadWriteCreateNew)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, "abc")?
-        let t = Transfer { key: 0, path: "destination", members: [Member { relative: "file", length: 3 }] }
+        let t = Transfer { key: 0, tmp: "parts", path: "destination", members: [Member { relative: "file", length: 3 }] }
         std.sys.Fs.create_dir_mode("destination", 448)?
         std.sys.write_text("destination/file", "original")?
-        assert (try publish(fd, "parts", t, "stage")).is_err()
+        assert (try setup_parts(mut t)).is_err()
         assert std.sys.Fs.read_text("destination/file")? == "original"
-        assert !std.sys.Fs.exists("stage")?
+        assert !std.sys.Fs.exists(marker(t))?
     }
 }

@@ -1,0 +1,229 @@
+namespace perfusion
+
+// Keep a private name for each inode. Finder sees the same bytes immediately,
+// and resume/removal can distinguish our .part from a user's replacement.
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    let .Ok(x) = try std.sys.Fs.stat(a) else { return false }
+    let .Ok(y) = try std.sys.Fs.stat(b) else { return false }
+    x.kind == .File && y.kind == .File && x.file_id().is_some() && x.file_id() == y.file_id()
+}
+
+priv fn expose(source: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let links = std.sys.Fs.stat(source)?.nlink
+    if links == 1 {
+        std.sys.Fs.link_os(std.path.OsPath.from_str(source), std.path.OsPath.from_str(path))?
+    } else if links != 2 || !same_file(source,path) {
+        fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+}
+
+priv fn marker(t: Transfer) -> str { "${t.path}/.perfusion-incomplete" }
+
+priv fn owns_folder(t: Transfer) -> bool needs { std.sys.Fs } {
+    let .Ok(root) = try std.sys.Fs.stat(t.path) else { return false }
+    root.kind == .Dir && same_file(t.tmp,marker(t))
+}
+
+priv fn setup_parts(mut t: Transfer) needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
+    if t.members.is_empty() {
+        if std.sys.Fs.exists(t.path)? { fail std.sys.IoError { kind: .Exists, path: t.path.clone() } }
+        expose(t.tmp,"${t.path}.part")?
+        return
+    }
+    let fresh = !std.sys.Fs.exists(t.path)?
+    if fresh {
+        std.sys.Fs.create_dir_mode(t.path,448)?
+        errdefer { std.sys.Fs.remove(t.path) ?? () }
+        expose(t.tmp,marker(t))?
+    } else if !owns_folder(t) || std.sys.Fs.stat(t.tmp)?.nlink != 2 {
+        fail std.sys.IoError { kind: .Exists, path: t.path.clone() }
+    }
+    t.tree = "${t.tmp}.files"
+    errdefer { if fresh { remove_parts(t) ?? () } }
+    prepare_tree(t)?
+}
+
+priv fn part_parent(root: str, relative: str, create: bool) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = relative.split("/")
+    let parent = root.clone()
+    for i in 0..parts.len()-1 {
+        parent.push("/${parts[i]}")
+        if !std.sys.Fs.exists(parent)? {
+            if !create { return false }
+            std.sys.Fs.create_dir_mode(parent,448)?
+        }
+        if std.sys.Fs.stat(parent)?.kind != .Dir { fail std.sys.IoError { kind: .Invalid, path: parent.clone() } }
+    }
+    true
+}
+
+priv fn unlink_part(source: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if same_file(source,path) { std.sys.Fs.remove(path)? }
+}
+
+// Never recursively delete a user-visible directory. It can contain unrelated files.
+priv fn remove_parts(t: Transfer, prune: bool = true) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if t.members.is_empty() {
+        unlink_part(t.tmp,"${t.path}.part")?
+        return
+    }
+    if !owns_folder(t) { return }
+    for f in t.members {
+        if !part_parent(t.path,f.relative,false)? { continue }
+        let path = std.path.join(t.path,f.relative)
+        if !same_file(std.path.join(t.tree,f.relative),"$path.part") { continue }
+        std.sys.Fs.remove("$path.part")?
+        if !prune { continue }
+        let parent = std.path.parent(path) ?? t.path.clone()
+        while parent != t.path && parent.len() > t.path.len() {
+            if (try std.sys.Fs.remove(parent)).is_err() { break }
+            parent = std.path.parent(parent) ?? t.path.clone()
+        }
+    }
+    std.sys.Fs.remove(marker(t))?
+    if prune { std.sys.Fs.remove(t.path) ?? () }
+}
+
+// Publish from the private name, never from a replaceable Finder entry.
+priv fn publish_file(source: str, path: str, length: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(source)?
+    if st.nlink != 2 || st.len != length || !same_file(source,"$path.part") {
+        fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+    std.sys.Fs.link_os(std.path.OsPath.from_str(source),std.path.OsPath.from_str(path))?
+}
+
+priv fn rollback_links(t: Transfer, end: u64) needs { std.sys.Fs } {
+    for i in 0..end {
+        if !stored_member(t,i) { continue }
+        let rel = t.members[i].relative
+        if part_parent(t.path,rel,false) ?? false {
+            unlink_part(std.path.join(t.tree,rel),std.path.join(t.path,rel)) ?? ()
+        }
+    }
+}
+
+priv fn publish(t: Transfer) -> bool needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
+    if !TransferControl.commit() { return false }
+    if t.members.is_empty() {
+        publish_file(t.tmp,t.path,t.total)?
+        return true
+    }
+    if !owns_folder(t) { fail std.sys.IoError { kind: .Invalid, path: t.path.clone() } }
+    // Link without replacement. Keep all partial names until every link succeeds.
+    let published_count: u64 = 0
+    errdefer { rollback_links(t,published_count) }
+    for i in 0..t.members.len() {
+        if !stored_member(t,i) { continue }
+        let rel = t.members[i].relative
+        let path = std.path.join(t.path,rel)
+        if !part_parent(t.path,rel,false)? { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        publish_file(std.path.join(t.tree,rel),path,t.members[i].length)?
+        published_count = i + 1
+    }
+    true
+}
+
+test "a live multifile transfer exposes verified bytes, resumes and publishes without copying" {
+    provide { std.sys.Host, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("perfusion-parts-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let data = fixture_data()
+        let plan = layout(fixture_info(data,true))?
+        let root = "$dir/Fixture"
+        let t = Transfer { key: 1, tmp: "$dir/.scratch", path: root.clone(), members: move plan.members, omitted: [3] }
+        let fd = std.sys.Fs.open(t.tmp,.ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        set_offsets(mut t)
+        setup_parts(mut t)?
+        assert std.sys.Fs.exists("$root/nested/empty.txt.part")?
+        assert !std.sys.Fs.exists("$root/last.bin.part")?
+        assert !std.sys.Fs.exists("$root/first.bin")?
+        write_piece(t,fd,0,data[0..32768])?
+        assert std.sys.Fs.read("$root/first.bin.part")? == data.slice(0,7)
+        assert std.sys.Fs.read("$root/nested/middle.bin.part")? == data.slice(7,32768)
+        setup_parts(mut t)?
+        write_piece(t,fd,32768,data[32768..data.len()])?
+        let buf = std.bytes.Bytes.new()
+        assert read_piece(t,fd,0,data.len(),mut buf)?
+        assert std.bytes.Bytes.into_vec(move buf) == data
+        std.sys.write_text("$root/nested/middle.bin","existing")?
+        assert (try publish(t)).is_err()
+        assert !std.sys.Fs.exists("$root/first.bin")?
+        assert std.sys.Fs.read_text("$root/nested/middle.bin")? == "existing"
+        std.sys.Fs.remove("$root/nested/middle.bin")?
+        let middle = "$root/nested/middle.bin.part"
+        let file = std.sys.Fs.open(middle,.ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.truncate(file,1)?
+        assert (try publish(t)).is_err()
+        assert !std.sys.Fs.exists("$root/first.bin")?
+        write_piece(t,fd,0,data)?
+        assert publish(t)?
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        assert finish_publication(t,updates)
+        assert std.sys.Fs.read("$root/nested/middle.bin")? == data.slice(7,69006)
+        assert !std.sys.Fs.exists("$root/nested/middle.bin.part")?
+        assert !std.sys.Fs.exists(marker(t))? && !std.sys.Fs.exists(t.tree)?
+    }
+}
+
+test "single file partials cannot overwrite unrelated files on start, resume or removal" {
+    provide { std.sys.Host, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("perfusion-single-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let t = Transfer { key: 1, tmp: "$dir/.scratch", path: "$dir/sample", total: 5 }
+        let fd = std.sys.Fs.open(t.tmp,.ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        setup_parts(mut t)?
+        write_piece(t,fd,0,"hello")?
+        setup_parts(mut t)?
+        assert std.sys.Fs.read_text("$dir/sample.part")? == "hello"
+        std.sys.Fs.remove("$dir/sample.part")?
+        std.sys.write_text("$dir/sample.part","mine")?
+        assert (try publish(t)).is_err()
+        assert !std.sys.Fs.exists(t.path)?
+        assert (try setup_parts(mut t)).is_err()
+        remove_parts(t)?
+        assert std.sys.Fs.read_text("$dir/sample.part")? == "mine"
+    }
+}
+
+test "offline downloads create the selected tree before discovery and cancellation removes it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("perfusion-offline-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let s = Desktop { file: "$dir/list", directory: dir.clone() }
+        let info = fixture_info(fixture_data(),true)
+        let row = Update { key: 1, token: "0123456789abcdef0123456789abcdef", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}" }
+        let cache = cache_path(s,row.token)
+        write_private(cache,info)?
+        let m = cached(s,row)?
+        m.dht = false
+        m.trackers.clear()
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        assert download(m,"",dir,1,row.token,cache,updates)? == 1
+        assert std.sys.Fs.exists("$dir/Fixture/nested/middle.bin.part")?
+        assert discard_partial(s,row)
+        assert !std.sys.Fs.exists("$dir/Fixture")?
+        m.omitted = [1,2]
+        assert download(m,"",dir,1,row.token,cache,updates)? == 1
+        assert !std.sys.Fs.exists("$dir/Fixture/nested")?
+        std.sys.Fs.create_dir_mode("$dir/Fixture/nested",448)?
+        assert discard_partial(s,row)
+        assert std.sys.Fs.exists("$dir/Fixture/nested")?
+        std.sys.Fs.remove("$dir/Fixture/nested")?
+        std.sys.Fs.remove("$dir/Fixture")?
+        m.omitted.clear()
+        assert download(m,"",dir,1,row.token,cache,updates)? == 1
+        std.sys.write_text("$dir/Fixture/nested/notes.txt","keep")?
+        assert discard_partial(s,row)
+        assert !std.sys.Fs.exists("$dir/Fixture/nested/middle.bin.part")?
+        assert std.sys.Fs.read_text("$dir/Fixture/nested/notes.txt")? == "keep"
+    }
+}

@@ -300,6 +300,7 @@ test "desktop resolves a magnet while the download slot is occupied then downloa
             let resolved = pool_io.done.recv_timeout(10000000000)
             let _ = drain(mut s, updates, jobs, live)
             if resolved is .Ok(.None) && s.rows[0].status == "Queued" {
+                assert !(std.sys.Fs.exists("$dir/fixture.bin.part") ?? true)
                 assert pool_io.done.try_send(.None).is_ok()
                 dispatch(mut q, mut b, 0, jobs, pool_io, live)
                 assert q.waiting.len() == 1 && q.waiting[0].magnet.info == info
@@ -317,5 +318,6 @@ test "desktop resolves a magnet while the download slot is occupied then downloa
         }
         assert s.rows[0].finished && !s.rows[0].failed && s.running == 0
         assert std.sys.Fs.read("$dir/fixture.bin")? == data
+        assert !std.sys.Fs.exists("$dir/fixture.bin.part")?
     }
 }

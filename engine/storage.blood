@@ -49,14 +49,27 @@ priv fn prepare_tree(t: Transfer) needs { std.sys.Fs, TransferControl } fails { 
         let fd = std.sys.Fs.open(path, if fresh { .ReadWriteCreateNew } else { .ReadWriteCreateNoFollow })?
         defer std.sys.Fs.close_quiet(move fd)
         let st = std.sys.Fs.stat_fd(fd)?
-        if st.kind != .File || st.nlink > 1 { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        if st.kind != .File || st.nlink > 2 || (st.nlink == 2 && !same_file(path, "${t.path}/${file.relative}.part")) { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
         if st.file_id() is .Some(id) && !identities.insert("${id.dev}/${id.high}/${id.low}") {
             fail std.sys.IoError { kind: .Invalid, path: path.clone() }
         }
-        if !stored_member(t,i) { skipped.push(path.clone()) }
+        if !stored_member(t,i) { skipped.push(file.relative.clone()) }
         else if st.len > file.length { oversized.push(i) }
     }
-    for path in skipped { std.sys.Fs.remove(path)? }
+    for rel in skipped {
+        let path = std.path.join(root,rel)
+        if part_parent(t.path,rel,false)? { unlink_part(path,"${t.path}/$rel.part")? }
+        std.sys.Fs.remove(path)?
+    }
+    for i in 0..t.members.len() {
+        if TransferControl.stopped() { return }
+        if !stored_member(t,i) { continue }
+        let rel = t.members[i].relative
+        let _ = part_parent(t.path,rel,true)?
+        let final_path = std.path.join(t.path,rel)
+        if std.sys.Fs.exists(final_path)? { fail std.sys.IoError { kind: .Exists, path: final_path.clone() } }
+        expose(std.path.join(root,rel),"$final_path.part")?
+    }
     for i in oversized {
         let fd = std.sys.Fs.open(std.path.join(root,t.members[i].relative),.ReadWriteNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)

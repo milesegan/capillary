@@ -18,7 +18,7 @@ Perfusion implements its BitTorrent engine, high-density desktop UI, procedural 
 ### BitTorrent Engine
 - **v1, v2, and hybrid** `.torrent` files and magnet links (hybrid torrents use their v1 representation).
 - **Peer discovery & transport:** UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only trackerless DHT lookup, Peer Exchange (PEX), pipelined piece requests with priority and rarest-first selection, outgoing uTP fallback, and optional legacy MSE encryption.
-- **Resume & integrity:** Piece-level resume verification, private partial storage until completion, selective file publication, manual verification, and automatic seeding with optional ratio and idle limits.
+- **Resume & integrity:** Piece-level resume verification, visible `.part` files during downloads, selective file publication, manual verification, and automatic seeding with optional ratio and idle limits.
 - **CLI mode:** One-shot terminal downloads alongside the full desktop app.
 
 ## Requirements
@@ -119,7 +119,7 @@ Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peer
 ## Persistence & Storage
 
 - **App state:** Stored in `~/Library/Application Support/Perfusion/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private.
-- **Partial data:** Stored alongside the destination as hidden `.perfusion-<id>.part` and `.part.files` entries until published.
+- **Partial data:** Downloads create the selected folders and files as soon as the transfer starts with verified metadata. For example, `Album/track.flac.part` becomes `Album/track.flac` when the selected download verifies. Pausing keeps partials in place. Hidden Perfusion entries share the same data through hard links for safe resume and cleanup. Use a destination that supports hard links.
 - **Lifecycle:** Active and queued transfers automatically restart on launch; paused transfers remain paused. Removing an unfinished transfer deletes its partial data after confirmation; removing a completed transfer always leaves published files untouched on disk.
 - **Single instance:** Enforced via a lock on `transfers.json`.
 

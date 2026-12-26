@@ -1,6 +1,7 @@
 namespace perfusion
 
 priv struct Transfer {
+    prepared: bool = false
     tree: str = ""
     lengths: Vec<u64> = []
     widths: Vec<u64> = []
@@ -152,11 +153,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     t.lengths = move plan.lengths
     t.widths = move plan.widths
     t.omitted = m.omitted.clone()
-    if t.path.is_empty() {
-        let name = std.text.from_utf8_slice(binary(info, "name")?)?
-        t.path = if safe_name(name) { name.clone() } else { "${std.enc.hex_str(m.hash)}.download" }
-    }
-    if t.key != 0 && !t.path.starts_with("/") { t.path = std.path.join(directory, t.path) }
+    if t.path.is_empty() { t.path = output_path(m,info,directory)? }
     t.disk_error = true
     if !t.cache.is_empty() && !layers.is_empty() { write_private("${t.cache}.layers", layers)? }
     if !t.cache.is_empty() { write_private(t.cache, info)? }
@@ -165,9 +162,8 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     t.total = total
     if m.preview { return }
     set_offsets(mut t)
-    if !t.members.is_empty() { t.tree = "${t.tmp}.files" }
     t.disk_error = true
-    prepare_tree(t)?
+    if !t.prepared { setup_parts(mut t)?; t.prepared = true }
     t.disk_error = false
     t.size = size
     let b = playbook(t, m, size, count)
@@ -228,21 +224,48 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     t.disk_error = false
 }
 
+priv fn output_path(m: Magnet, info: [u8], directory: str) -> str fails { std.Malformed } {
+    let name = std.text.from_utf8_slice(binary(info, "name")?)?
+    let leaf = if safe_name(name) { name.clone() } else { "${std.enc.hex_str(m.hash)}.download" }
+    if directory.is_empty() { leaf.clone() } else { std.path.join(directory,leaf) }
+}
+
 priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cache: str, updates: std.sync.Channel<Update>) -> u8
     needs { Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let id = std.bytes.Bytes.new()
     id.push_str("-PF0100-")
     id.push_bytes(std.sys.Random.bytes(12)?)
     let tmp = if key == 0 {
-        "${path}.perfusion-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.part"
+        let parent = std.path.parent(path) ?? "."
+        std.path.join(parent,".perfusion-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.part")
     } else { partial(directory, token) }
     let out = std.sys.Fs.open(tmp, if key == 0 { .ReadWriteCreateNew } else { .ReadWriteCreateNoFollow })?
     defer std.sys.Fs.close_quiet(move out)
     let stat = std.sys.Fs.stat_fd(out)?
-    if stat.kind != .File || stat.nlink > 1 {
+    if stat.kind != .File || stat.nlink > 2 {
         fail std.sys.IoError { kind: .Invalid, path: tmp.clone() }
     }
     let t = Transfer { key, limit: m.limit, tmp: tmp.clone(), cache: cache.clone(), path: path.clone() }
+    // Cached metadata and .torrent files need no peer to reserve their destination.
+    if !m.preview && !m.info.is_empty() {
+        errdefer {
+            if key == 0 {
+                if !t.tree.is_empty() { std.sys.Fs.remove_tree(t.tree) ?? () }
+                std.sys.Fs.remove(tmp) ?? ()
+            }
+        }
+        let .Ok(plan) = try describe(m.info,m.layers) else { fail std.sys.IoError { kind: .Invalid, path: tmp.clone() } }
+        if t.path.is_empty() {
+            let .Ok(name) = try output_path(m,m.info,directory) else { fail std.sys.IoError { kind: .Invalid, path: tmp.clone() } }
+            t.path = move name
+        }
+        t.members = move plan.members
+        t.omitted = m.omitted.clone()
+        setup_parts(mut t)?
+        // Avoid copying the whole file list into every racing metadata probe.
+        if key != 0 { t.members.clear() }
+        t.prepared = true
+    }
     let trackers = m.trackers.clone()
     if m.dht && !m.private_swarm && trackers.is_empty() { trackers.push("DHT") }
     for host in trackers {
@@ -286,8 +309,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
             if success {
                 if key == 0 { std.sys.Stdio.write_out("\n  Verified all pieces\n")? }
                 if !t.members.is_empty() { report(updates, t, "Saving files", 0, false, false) }
-                let stage = "${tmp}.${std.enc.hex_str(std.sys.Random.bytes(8)?)}.folder"
-                let saved = publish(out, tmp, t, stage) catch {
+                let saved = publish(t) catch {
                     e => {
                         if key == 0 { std.sys.Stdio.eprintln("  Could not publish ${t.path}. Verified file retained at $tmp") }
                         if key != 0 {
@@ -311,7 +333,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
             if key == 0 { std.sys.Stdio.eprintln("  Peer unavailable or incompatible. Trying next peer.") }
         }
     }
-    if key == 0 { std.sys.Fs.remove(tmp)?; if !t.tree.is_empty() { std.sys.Fs.remove_tree(t.tree)? } }
+    if key == 0 { remove_parts(t)?; std.sys.Fs.remove(tmp)?; if !t.tree.is_empty() { std.sys.Fs.remove_tree(t.tree)? } }
     if updates.is_closed() || !TransferControl.commit() {
         return 3
     }
@@ -331,7 +353,9 @@ test "reject unsafe filenames" {
 // already-visible file back into a pending or cancelled transfer.
 priv fn finish_publication(t: Transfer, updates: std.sync.Channel<Update>) -> bool needs { std.sys.Fs } {
     report(updates, t, "Complete", 0, true, false)
-    if (try std.sys.Fs.remove(t.tmp)).is_err() {
+    if (try remove_parts(t,false)).is_err() ||
+        (!t.tree.is_empty() && (try std.sys.Fs.remove_tree(t.tree)).is_err()) ||
+        (try std.sys.Fs.remove(t.tmp)).is_err() {
         if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.tmp}" }) }
         return false
     }

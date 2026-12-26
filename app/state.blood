@@ -437,7 +437,7 @@ priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shar
     let waiting: Vec<u64> = []
     let keys: Vec<u64> = []
     for item in rows {
-        if item.cancelling && discard_partial(destination(s, item), item.token) { remove_cache_token(s, item.token); continue }
+        if item.cancelling && discard_partial(s, item) { remove_cache_token(s, item.token); continue }
         s.serial += 1
         let row = item.clone()
         row.key = s.serial
@@ -466,7 +466,7 @@ priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shar
 }
 
 priv fn forget(mut s: Desktop, i: u64) needs { std.sys.Fs } {
-    if discard_partial(destination(s, s.rows[i]), s.rows[i].token) {
+    if discard_partial(s, s.rows[i]) {
         remove_cache(s, i)
         let _ = s.rows.try_remove(i)
     } else {
