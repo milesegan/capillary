@@ -1,0 +1,174 @@
+namespace transfusion
+
+priv fn context_menu(mut v: ui.View<Action>) needs { Palette } {
+    v.row("menu", ui.Box { gap: 6.0 }) { mut v =>
+        tool(mut v, "start", "Start", 0.0)
+        tool(mut v, "pause", "Pause", 0.0)
+        tool(mut v, "reveal", "Finder", 0.0)
+        tool(mut v, "verify", "Verify", 0.0)
+        tool(mut v, "first", "Queue first", 0.0)
+        tool(mut v, "last", "Last", 0.0)
+        tool(mut v, "move", "Move", 0.0)
+        tool(mut v, "remove", "Remove", 0.0)
+        tool(mut v, "close", "Close", 0.0)
+    }
+}
+
+priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    if s.panel == "settings" { settings(s,mut v); return }
+    let p = v.style(ui.Style { bg: .Some(rgb(0x24252f)), radius: 10.0 })
+    v.col("dialog", ui.Box { style: p, gap: 10.0 }.with_pad_all(14.0)) { mut v =>
+        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if s.panel == "remove" {
+                label(mut v, "prompt", "Remove selected transfers and delete partial data? Completed files stay.", 13.0, INK)
+                space(mut v)
+                tool(mut v, "confirm", "Remove", 80.0)
+            } else if s.panel == "review" {
+                label(mut v,"review","Choose files  ·  ${amount(s.draft.total)}",14.0,INK)
+                space(mut v)
+                button(mut v,"submit","Start download",140.0,true,.Add)
+            } else {
+                let spec = input_style(mut v)
+                v.field("input", if s.panel == "new" { "Paste a magnet link" } else { "Path to .torrent file" }, s.input, spec) { move x => Action.Edit(move x) }
+                button(mut v, "add", "Add transfer", 116.0, true, .Add)
+            }
+            tool(mut v, "close", "Cancel", 72.0)
+        }
+        if s.panel == "review" && !s.metadata.is_empty() {
+            v.scroll("review", ui.Box { h: .Fixed(142.0), gap: 5.0 }) { mut v => file_tree(s,s.draft,mut v) }
+        }
+        if s.panel != "remove" {
+            let spec = input_style(mut v)
+            v.row("destination", ui.Box { gap: 9.0, align: .Center }) { mut v =>
+                label(mut v,"to","Save to",13.0,SUB)
+                v.field("dir",s.directory,s.target,spec) { move value => Action.Change { field: "dir", value: move value } }
+                tool(mut v,"browse","Choose…",87.0)
+                if s.panel == "new" {
+                    tool(mut v,"choose-files",if s.choose_files { "✓ Choose files first" } else { "Choose files first" },144.0)
+                }
+            }
+        }
+    }
+}
+
+priv fn destination(s: Desktop,r: Update) -> str {
+    if r.destination.is_empty() { s.directory.clone() } else { r.destination.clone() }
+}
+
+priv fn cache_path(s: Desktop, token: str) -> str { "${s.file}.$token.info" }
+
+priv fn remove_cache(s: Desktop, i: u64) needs { std.sys.Fs } {
+    remove_cache_token(s,s.rows[i].token)
+}
+
+priv fn remove_cache_token(s: Desktop, token: str) needs { std.sys.Fs } {
+    if token.len() == 32 && std.enc.is_lower_hex(token) {
+        let p = cache_path(s,token)
+        std.sys.Fs.remove(p) ?? ()
+        std.sys.Fs.remove("$p.proofs") ?? ()
+        std.sys.Fs.remove("$p.layers") ?? ()
+    }
+}
+
+priv fn load_details(mut s: Desktop) needs { std.sys.Fs } {
+    s.metadata.clear()
+    let .Some(i) = chosen(s) else { return }
+    let .Ok(m) = try cached(s,s.rows[i]) else { return }
+    let .Ok(plan) = try describe(m.info,m.layers) else { return }
+    s.metadata = move plan.members
+    if s.metadata.is_empty() { s.metadata.push(Member { relative: title(s.rows[i]), length: plan.total }) }
+}
+
+priv fn detail(mut v: ui.View<Action>, key: str, value: str) needs { Palette } {
+    v.row(key, ui.Box { gap: 9.0, align: .Center }) { mut v =>
+        v.text_box("key", key, .Fixed(115.0), .Hug, v.style(font(12.0, ui.FACE_MEDIUM, SUB)))
+        v.text_box("val", value, .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK)))
+    }
+}
+
+priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette } {
+    if s.metadata.is_empty() { label(mut v, "pending", "Waiting for verified metadata", 13.0, SUB); return }
+    let shown = Set.new<str>()
+    for i in 0..s.metadata.len() {
+        let item = s.metadata[i]
+        let chunks = item.relative.split("/")
+        let folder = ""
+        let hidden = for j in 0..chunks.len()-1 {
+            folder.push("/${chunks[j]}")
+            if shown.insert(folder.clone()) {
+                let closed = s.collapsed.contains(folder)
+                button(mut v, "dir$folder", if closed { "▸  ${chunks[j]}" } else { "▾  ${chunks[j]}" }, 175.0, false, .Command("folder:$folder"))
+            }
+            if s.collapsed.contains(folder) { break true }
+        } else { false }
+        let completed = if i < r.file_done.len() { r.file_done[i] } else if s.metadata.len() == 1 { r.done } else { 0 }
+        if hidden || item.padding { continue }
+        v.row_ix(i, ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+            v.spacer("indent", .Fixed(chunks.len().to_f64().to_f32()*10.0), .Fixed(1.0))
+            icon(mut v, "doc", 14.0, SUB)
+            v.text_box("file", chunks[chunks.len()-1], .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK)))
+            if (r.key == 0 || r.paused || r.failed) && s.metadata.len() > 1 {
+                tool(mut v,"file:$i",if r.omitted.contains(i) { "Skip" } else if r.priority.contains(i) { "High" } else { "Normal" },78.0)
+            }
+            label(mut v, "size", amount(item.length), 12.0, SUB)
+            let pct = if item.length == 0 || (r.finished && !r.failed) { 100 } else { completed * 100 / item.length }
+            label(mut v, "pct", if r.omitted.contains(i) { "Skipped" } else { "$pct%" }, 12.0, GREEN)
+        }
+    }
+}
+
+priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    let .Some(i) = chosen(s) else { label(mut v, "choose", "Select a transfer to see details.", 13.0, SUB); return }
+    let r = s.rows[i]
+    let tabs: Vec<str> = ["General", "Files", "Peers", "Trackers", "Activity", "Options"]
+    rule(mut v, "above")
+    v.row("tabs", ui.Box { gap: 5.0 }) { mut v =>
+        for j in 0..tabs.len() { button(mut v, tabs[j], tabs[j], 0.0, s.tab == j, .Tab(j)) }
+    }
+    v.scroll("details", ui.Box { h: .Fixed(156.0), gap: 7.0 }) { mut v =>
+        if s.tab == 0 {
+            detail(mut v, "Location", r.name)
+            if (try parse(r.link)) is .Ok(m) { detail(mut v, "Info hash", std.enc.hex_str(m.hash)) }
+            detail(mut v, "Progress", "${amount(r.done)} of ${amount(r.total)}    ·    ETA ${eta(r)}")
+            let ratio = r.sent * 100 / std.num.max(1, r.done)
+            detail(mut v, "Uploaded", "${amount(r.sent)}    ·    Ratio ${ratio/100}.${ratio/10%10}${ratio%10}")
+            context_menu(mut v)
+        } else if s.tab == 1 {
+            file_tree(s, r, mut v)
+        } else if s.tab == 2 {
+            detail(mut v, "Connections", "${r.peers} active    ·    ${r.endpoints.len()} discovered")
+            if !r.paused {
+                for j in 0..r.connected.len() { detail(mut v,"Peer ${j+1}",r.connected[j]) }
+            }
+            for j in 0..r.endpoints.len() {
+                detail(mut v, "Discovered ${j+1}", r.endpoints[j])
+            }
+        } else if s.tab == 3 {
+            if (try parse(r.link)) is .Ok(m) {
+                if m.trackers.is_empty() { detail(mut v,"Discovery",if s.prefs.dht { "DHT" } else { "DHT disabled" }) }
+                for j in 0..m.trackers.len() {
+                    let host = m.trackers[j]
+                    detail(mut v, "Tracker ${j+1}", host)
+                    if host == r.tracker { detail(mut v, "Last announce", "${r.endpoints.len()} peers · interval ${r.interval}s") }
+                }
+            }
+        } else if s.tab == 4 {
+            let peak: u64 = 1
+            for sample in r.history { peak = std.num.max(peak, sample) }
+            detail(mut v, "Download", "${r.rate} KiB/s   ·   recent high $peak KiB/s")
+            v.row("plot", ui.Box { gap: 2.0, h: .Fixed(89.0), align: .End }) { mut v =>
+                for j in 0..r.history.len() {
+                    let h = (r.history[j]*84/peak).to_f64().to_f32()
+                    v.rect("sample$j", ui.Box { w: .Fixed(6.0), h: .Fixed(2.0+h), style: v.style(ui.Style { bg: .Some(rgb(GREEN)), radius: 2.0 }) })
+                }
+            }
+        } else {
+            detail(mut v, "Destination", if r.destination.is_empty() { s.directory.clone() } else { r.destination.clone() })
+            setting(mut v,"Download KiB/s","row_down","${r.down_limit}")
+            setting(mut v,"Upload KiB/s","row_up","${r.up_limit}")
+            setting(mut v,"Seed ratio (%)","row_ratio","${r.ratio}")
+            if r.finished && !r.failed { tool(mut v,"toggle-seed",if r.seeding { "Stop seeding" } else { "Start seeding" },136.0) }
+            label(mut v,"limits","0 uses global settings. Pause and resume for new limits.",12.0,SUB)
+        }
+    }
+}

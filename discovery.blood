@@ -1,0 +1,134 @@
+namespace transfusion
+
+priv fn compact6(b: [u8]) -> Vec<std.sys.SocketAddr> fails { std.Malformed } {
+    if b.len % 18 != 0 { fail std.Malformed { at: 0 } }
+    let peers: Vec<std.sys.SocketAddr> = []
+    for j in 0..std.num.min(64, b.len / 18) {
+        let i = j * 18
+        let ip = std.sys.Ipv6Addr.from_octets([b[i], b[i+1], b[i+2], b[i+3], b[i+4], b[i+5], b[i+6], b[i+7],
+            b[i+8], b[i+9], b[i+10], b[i+11], b[i+12], b[i+13], b[i+14], b[i+15]])
+        let port = b[i+16].to_u16()*256 + b[i+17].to_u16()
+        if port > 0 { peers.push(std.sys.SocketAddr.v6(ip, port)) }
+    }
+    peers
+}
+
+priv fn merge(mut into: Vec<std.sys.SocketAddr>, source: Vec<std.sys.SocketAddr>) {
+    for peer in source {
+        if into.len() >= 128 { return }
+        if !into.contains(peer) { into.push(peer) }
+    }
+}
+
+priv fn tracker_response(b: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr> fails { std.Malformed } {
+    interval = number(b, "interval") ?? 1800
+    let result: Vec<std.sys.SocketAddr> = []
+    if (try field(b, 0, "peers")) is .Ok(start) {
+        let pos = start
+        if pos < b.len && b[pos] == 108 {
+            pos += 1
+            while pos < b.len && b[pos] != 101 && result.len() < 80 {
+                let at = pos
+                skip(b, mut pos, 0)?
+                let item = b[at..pos]
+                let ip = std.text.from_utf8_slice(binary(item, "ip")?)?
+                let port = number(item, "port")?
+                if port > 0 && port <= 65535 { result.push(std.sys.SocketAddr.parse_ip(ip, port.to_u16())?) }
+            }
+        } else { merge(mut result, compact(blob(b, mut pos)?)?) }
+    }
+    if (try binary(b, "peers6")) is .Ok(v6) { merge(mut result, compact6(v6)?) }
+    result
+}
+
+priv fn web_announce(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } fails { std.Malformed } {
+    let url = host.clone()
+    url.push(if host.contains("?") { "&info_hash=" } else { "?info_hash=" })
+    std.enc.push_percent_bytes(mut url, m.hash, .Component)
+    url.push("&peer_id=")
+    std.enc.push_percent_bytes(mut url, id, .Component)
+    url.push("&port=${m.port}&uploaded=${m.sent}&downloaded=0&left=${if m.complete { 0u64 } else { 1u64 }}&compact=1&event=started&numwant=60")
+    let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: host.starts_with("http://127.0.0.1:") }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        let req = http.RequestOptions { max_response_bytes: .Some(1048576), timeout: .Some(http.ClientTimeout { connect_ms: 5000, total_ms: 12000 }) }
+        let .Ok(response) = try http.Client.get(url, req) else { fail std.Malformed { at: 0 } }
+        if response.status != 200 { fail std.Malformed { at: 0 } }
+        tracker_response(response.body, mut interval)?
+    }
+}
+
+priv fn dht_query(addr: std.sys.SocketAddr, hash: [u8], id: [u8], mut nodes: Vec<std.sys.SocketAddr>, mut peers: Vec<std.sys.SocketAddr>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.Malformed, std.sys.IoError, std.os.Errno } {
+    let fd = std.sys.dial_udp(addr)?
+    defer std.sys.Net.close_quiet(move fd)
+    let p = watch(fd)?
+    defer release(mut p)
+    let tid = std.sys.Random.bytes(4)?
+    let q = std.bytes.Bytes.new()
+    q.push_str("d1:ad2:id20:")
+    q.push_bytes(id)
+    q.push_str("9:info_hash20:")
+    q.push_bytes(hash)
+    q.push_str("e1:q9:get_peers2:roi1e1:t4:")
+    q.push_bytes(tid)
+    q.push_str("1:y1:qe")
+    std.sys.Net.send(fd, q)?
+    ready(mut p, 1)?
+    let buf = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd, mut buf, 8192)?
+    let tx = binary(buf, "t")?
+    if tx.len != 4 || word(tx, 0) != word(tid, 0) { fail std.Malformed { at: 0 } }
+    let start = field(buf, 0, "r")?
+    let b = buf.view_of()[start..buf.len()]
+    if (try field(b, 0, "values")) is .Ok(at) {
+        let pos = at + 1
+        while pos < b.len && b[pos] != 101 {
+            let value = blob(b, mut pos)?
+            if value.len == 6 { merge(mut peers, compact(value)?) }
+            if value.len == 18 { merge(mut peers, compact6(value)?) }
+        }
+    }
+    if (try binary(b, "nodes")) is .Ok(records) {
+        for j in 0..records.len/26 {
+            let pos = j*26 + 20
+            let a = records[pos]
+            if a == 0 || a == 10 || a == 127 || a >= 224 || (a == 169 && records[pos+1] == 254) ||
+                (a == 192 && records[pos+1] == 168) || (a == 172 && records[pos+1] >= 16 && records[pos+1] < 32) { continue }
+            merge(mut nodes, compact(records[pos..pos+6])?)
+        }
+    }
+}
+
+priv fn lookup_peers(m: Magnet) -> Vec<std.sys.SocketAddr>
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns } {
+    let peers: Vec<std.sys.SocketAddr> = []
+    if m.private_swarm { return peers }
+    let nodes: Vec<std.sys.SocketAddr> = []
+    let .Ok(id) = try std.sys.Random.bytes(20) else { return peers }
+    let routers: Vec<str> = ["router.bittorrent.com:6881", "router.utorrent.com:6881", "dht.transmissionbt.com:6881"]
+    for host in routers {
+        if (try resolve(host)) is .Ok(addr) { nodes.push(addr) }
+    }
+    let next: u64 = 0
+    while next < nodes.len() && next < 32 && peers.len() < 12 && !TransferControl.stopped() {
+        let addr = nodes[next]
+        next += 1
+        dht_query(addr, m.hash, id, mut nodes, mut peers) ?? ()
+    }
+    peers
+}
+
+priv fn discover(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr>
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } {
+    if host == "DHT" { return lookup_peers(m) }
+    if host.starts_with("http") { return web_announce(host, m, id, mut interval) ?? [] }
+    let .Ok(addr) = try resolve(host) else { return [] }
+    announce(addr, m.hash, id, m.port, m.complete, m.sent, mut interval) ?? []
+}
+
+test "HTTP tracker response with compact peers" {
+    let seconds: u64 = 0
+    let rows = tracker_response("d8:intervali90e5:peers6:abcdefe", mut seconds)?
+    assert seconds == 90 && rows.len() == 1
+}

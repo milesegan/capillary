@@ -1,0 +1,12 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/transfusion
+
+/Transfusion.app/Contents/MacOS/
+/Transfusion.app/Contents/_CodeSignature/

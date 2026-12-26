@@ -1,0 +1,93 @@
+namespace transfusion
+
+priv fn trackers_in(b: [u8], mut pos: u64, depth: u64, mut link: str) fails { std.Malformed } {
+    if pos >= b.len || depth > 3 { fail std.Malformed { at: pos } }
+    if b[pos] == 108 {
+        pos += 1
+        while pos < b.len && b[pos] != 101 { trackers_in(b, mut pos, depth+1, mut link)? }
+        if pos >= b.len { fail std.Malformed { at: pos } }
+        pos += 1
+        return
+    }
+    let s = std.text.from_utf8_slice(blob(b, mut pos)?)?
+    if (s.starts_with("udp://") || s.starts_with("http://") || s.starts_with("https://")) && link.len() < 65536 {
+        link.push("&tr=")
+        std.enc.push_percent(mut link, s, .Component)
+    }
+}
+
+priv fn torrent(bytes: Vec<u8>) -> Magnet fails { std.Malformed } {
+    let start = field(bytes, 0, "info")?
+    let pos = start
+    skip(bytes, mut pos, 0)?
+    if pos-start > 4194304 { fail std.Malformed { at: pos } }
+    let info = bytes.slice(start, pos)
+    let v2 = (number(info, "meta version") ?? 0) == 2 && (try field(info, 0, "pieces")).is_err()
+    let hash = if v2 { std.enc.hex_str(std.crypto.sha256(info)) } else { std.enc.hex_str(std.crypto.sha1(info)) }
+    let link = if v2 { "magnet:?xt=urn:btmh:1220$hash" } else { "magnet:?xt=urn:btih:$hash" }
+    for name in ["announce-list", "announce"] {
+        if (try field(bytes, 0, name)) is .Ok(index) {
+            let p = index
+            trackers_in(bytes, mut p, 0, mut link)?
+        }
+    }
+    let m = parse(link)?
+    m.uri = link.clone()
+    m.private_swarm = (number(info, "private") ?? 0) == 1
+    m.info = move info
+    if v2 { m.layers = piece_layers(bytes)? }
+    let spec = describe(m.info, m.layers)?
+    if spec.total == 0 { fail std.Malformed { at: 0 } }
+    m
+}
+
+priv fn read_source(source: str) -> Magnet needs { std.sys.Fs } fails { std.Malformed } {
+    if source.starts_with("magnet:?") { return parse(source)? }
+    let .Ok(stat) = try std.sys.Fs.stat(source) else { fail std.Malformed { at: 0 } }
+    if stat.kind != .File || stat.len > 33554432 { fail std.Malformed { at: 0 } }
+    let .Ok(bytes) = try std.sys.Fs.read(source) else { fail std.Malformed { at: 0 } }
+    torrent(bytes)?
+}
+
+priv fn cached(s: Desktop, r: Update) -> Magnet needs { std.sys.Fs } fails { std.Malformed } {
+    let m = parse(r.link)?
+    let path = cache_path(s, r.token)
+    if (try std.sys.Fs.read(path)) is .Ok(data) {
+        if m.v2.is_empty() && matches_hash(data, m.hash) {
+            m.info = data.clone()
+        } else if !m.v2.is_empty() && std.enc.hex_str(std.crypto.sha256(data)) == m.v2 {
+            m.info = data.clone()
+            m.layers = std.sys.Fs.read("$path.layers") ?? []
+        }
+    }
+    if !r.source.is_empty() && m.info.is_empty() { fail std.Malformed { at: 0 } }
+    m.private_swarm = (number(m.info, "private") ?? 0) == 1
+    m.omitted = r.omitted.clone()
+    m.priority = r.priority.clone()
+    m.limit = r.down_limit
+    m
+}
+
+priv fn piece_layers(data: Vec<u8>) -> Vec<u8> fails { std.Malformed } {
+    let .Ok(start) = try field(data, 0, "piece layers") else { return [] }
+    let end = start
+    skip(data, mut end, 0)?
+    data.slice(start,end)
+}
+
+priv fn describe(info: Vec<u8>, layers: Vec<u8>) -> Layout fails { std.Malformed } {
+    let size = number(info, "piece length")?
+    if size == 0 || size > 16777216 { fail std.Malformed { at: 0 } }
+    if (number(info, "meta version") ?? 0) == 2 && (try field(info, 0, "pieces")).is_err() {
+        return tree_layout(info, size, layers)?
+    }
+    let plan = layout(info)?
+    if plan.total == 0 || plan.total > 4000000000000 || binary(info,"pieces")?.len != ((plan.total-1)/size+1)*20 { fail std.Malformed { at: 0 } }
+    plan
+}
+
+test "import the original info bytes and private flag" {
+    let dict = "d6:lengthi3e4:name3:abc12:piece lengthi4e6:pieces20:abcdefghijklmnopqrst7:privatei1ee"
+    let m = torrent(std.bytes.of_str("d8:announce16:udp://host:1234/4:info${dict}e"))?
+    assert m.private_swarm && matches_hash(dict,m.hash) && m.trackers.len() == 1
+}

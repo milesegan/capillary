@@ -1,0 +1,162 @@
+namespace transfusion
+
+priv fn wire_length(t: Transfer, i: u64) -> u64 {
+    if !t.lengths.is_empty() { return t.lengths[i] }
+    std.num.min(t.size, t.total-i*t.size)
+}
+
+priv fn check_data(t: Transfer, hashes: [u8], i: u64, bytes: [u8]) -> bool {
+    if !t.lengths.is_empty() {
+        return std.enc.hex_str(piece_root(bytes,t.widths[i])) == std.enc.hex_str(hashes[i*32..i*32+32])
+    }
+    matches_hash(bytes, hashes[i*20..i*20+20])
+}
+
+priv fn offset_for(t: Transfer, i: u64) -> u64 {
+    if t.offsets.is_empty() { return i*t.size }
+    t.offsets[i]
+}
+
+priv fn stored_member(t: Transfer, j: u64) -> bool {
+    !t.omitted.contains(j) && !t.members[j].padding
+}
+
+priv fn prepare_tree(t: Transfer) needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
+    if t.members.is_empty() { return }
+    let root = t.tree.clone()
+    let fresh = !std.sys.Fs.exists(root)?
+    if fresh { std.sys.Fs.create_dir_mode(root, 448)? }
+    if std.sys.Fs.stat(root)?.kind != .Dir { fail std.sys.IoError { kind: .Invalid, path: root.clone() } }
+    let seen = Set.new<str>()
+    let identities = Set.new<str>()
+    let skipped: Vec<str> = []
+    let oversized: Vec<u64> = []
+    for i in 0..t.members.len() {
+        if TransferControl.stopped() { return }
+        let file = t.members[i]
+        let parts = file.relative.split("/")
+        let path = root.clone()
+        for j in 0..parts.len()-1 {
+            path.push("/${parts[j]}")
+            if seen.insert(path.clone()) {
+                if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path,448)? }
+                if std.sys.Fs.stat(path)?.kind != .Dir { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+            }
+        }
+        path.push("/${parts[parts.len()-1]}")
+        // Keep placeholders until every path has been resolved. On a resumed
+        // tree, case and Unicode variants can reopen an earlier member.
+        let fd = std.sys.Fs.open(path, if fresh { .ReadWriteCreateNew } else { .ReadWriteCreateNoFollow })?
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd)?
+        if st.kind != .File || st.nlink > 1 { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+        if st.file_id() is .Some(id) && !identities.insert("${id.dev}/${id.high}/${id.low}") {
+            fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+        }
+        if !stored_member(t,i) { skipped.push(path.clone()) }
+        else if st.len > file.length { oversized.push(i) }
+    }
+    for path in skipped { std.sys.Fs.remove(path)? }
+    for i in oversized {
+        let fd = std.sys.Fs.open(std.path.join(root,t.members[i].relative),.ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.truncate(fd,t.members[i].length)?
+    }
+}
+
+priv fn first_member(files: Vec<Member>, offset: u64) -> u64 {
+    let a: u64 = 0
+    let b = files.len()
+    while a < b {
+        let j = (a+b)/2
+        if files[j].start + files[j].length <= offset { a = j+1 } else { b = j }
+    }
+    a
+}
+
+// Split a verified piece directly across the final file layout. Only bytes
+// shared with excluded files use the sparse sidecar, so they can be rechecked.
+priv fn write_piece(t: Transfer, out: std.os.Fd, at: u64, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if t.members.is_empty() { let _ = std.sys.Fs.write_at(out,at,data)?; return }
+    for j in first_member(t.members,at)..t.members.len() {
+        let f = t.members[j]
+        if f.start >= at+data.len { break }
+        let lo = std.num.max(at,f.start)
+        let hi = std.num.min(at+data.len,f.start+f.length)
+        if hi <= lo { continue }
+        if !stored_member(t,j) {
+            let _ = std.sys.Fs.write_at(out,lo,data[lo-at..hi-at])?
+        } else {
+            let file = std.sys.Fs.open(std.path.join(t.tree,f.relative), .ReadWriteNoFollow)?
+            defer std.sys.Fs.close_quiet(move file)
+            let _ = std.sys.Fs.write_at(file,lo-f.start,data[lo-at..hi-at])?
+        }
+    }
+}
+
+priv fn read_piece(t: Transfer, out: std.os.Fd, at: u64, n: u64, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    buf.clear()
+    if t.members.is_empty() { return std.sys.Fs.read_at(out, at,n,mut buf)? == n }
+    for j in first_member(t.members,at)..t.members.len() {
+        let f = t.members[j]
+        if f.start >= at+n { break }
+        let lo = std.num.max(at,f.start)
+        let hi = std.num.min(at+n,f.start+f.length)
+        if hi <= lo { continue }
+        if !stored_member(t,j) {
+            if std.sys.Fs.read_at(out,lo,hi-lo,mut buf)? != hi-lo { return false }
+        } else {
+            let file = std.sys.Fs.open(std.path.join(t.tree,f.relative),.ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move file)
+            if std.sys.Fs.read_at(file,lo-f.start,hi-lo,mut buf)? != hi-lo { return false }
+        }
+    }
+    buf.len() == n
+}
+
+priv fn set_offsets(mut t: Transfer) {
+    let at: u64 = 0
+    for f in mut t.members { f.start = at; at += f.length }
+    at = 0
+    t.offsets.clear()
+    for n in t.lengths { t.offsets.push(at); at += n }
+}
+
+// For a shared boundary piece the skipped bytes disappear on publication.
+// Retain only a digest of the selected bytes, derived from the verified piece.
+priv fn selected_proof(t: Transfer, at: u64, bytes: [u8]) -> Vec<u8> {
+    let selected = std.bytes.Bytes.new()
+    for j in first_member(t.members,at)..t.members.len() {
+        let f = t.members[j]
+        if f.start >= at+bytes.len { break }
+        if !stored_member(t,j) { continue }
+        let lo = std.num.max(f.start,at)
+        let hi = std.num.min(f.start+f.length,at+bytes.len)
+        if hi > lo { selected.push_bytes(bytes[lo-at..hi-at]) }
+    }
+    let digest: Vec<u8> = []
+    if selected.len() != bytes.len { digest.push_bytes(std.crypto.sha256(selected)) }
+    digest
+}
+
+priv fn put_proof(mut b: Book, index: u64, digest: Vec<u8>) {
+    if digest.is_empty() { return }
+    for i in 0..32 { b.proofs[32*index+i] = digest[i] }
+}
+
+test "a boundary proof excludes the skipped file" {
+    let t = Transfer { key: 1, path: "", omitted: [0], members: [Member { relative: "a",length: 3 },Member { relative: "b",start: 3,length: 3 }] }
+    assert selected_proof(t,0,"abcdef") == selected_proof(t,0,"xyzdef")
+    assert selected_proof(t,0,"abcdef") != selected_proof(t,0,"abcdeg")
+}
+
+test "resuming cannot remove a selected file through an alias" {
+    provide { std.sys.MemFs, TransferControl.Unrestricted } {
+        std.sys.Fs.create_dir_mode("partial",448)?
+        write_private("partial/a","data")?
+        let t = Transfer { key: 1, path: "", tree: "partial", omitted: [1],
+            members: [Member { relative: "a", length: 1 },Member { relative: "a", length: 3 }] }
+        assert (try prepare_tree(t)).is_err()
+        assert std.sys.Fs.read_text("partial/a")? == "data"
+    }
+}

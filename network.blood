@@ -1,0 +1,122 @@
+namespace transfusion
+
+priv fn word(b: [u8], i: u64) -> u64 {
+    let n: u64 = 0
+    for j in i..i + 4 { n = n * 256 + b[j].to_u64() }
+    n
+}
+
+priv fn release(mut p: std.sys.Poller) needs { std.sys.Poll } {
+    std.sys.Poll.close(mut p) ?? ()
+}
+
+priv fn watch(fd: std.os.Fd) -> std.sys.Poller from {} needs { std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    errdefer release(mut p)
+    std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    p
+}
+
+priv fn ready(mut p: std.sys.Poller, seconds: u64) needs { TransferControl, std.sys.Poll } fails { std.sys.IoError, std.Malformed } {
+    let events: Vec<std.sys.PollEvent> = []
+    // Bound cancellation latency even when the remote peer goes silent.
+    for _ in 0..seconds * 10 {
+        if TransferControl.stopped() { fail std.Malformed { at: 0 } }
+        if std.sys.Poll.wait(mut p, mut events, .Some(100000000))? > 0 { return }
+    }
+    fail std.Malformed { at: 0 }
+}
+
+priv fn dial(addr: std.sys.SocketAddr) -> std.os.Fd from {}
+    needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    let started = std.sys.Net.connect_start(addr)?
+    let socket = match move started {
+        .Connected(fd) => move fd,
+        .InProgress(fd) => {
+            errdefer std.sys.Net.close_quiet(move fd)
+            let p = std.sys.Poll.open()?
+            defer release(mut p)
+            std.sys.Poll.register_fd(mut p, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+            ready(mut p, 4)?
+            std.sys.Net.connect_finish(fd)?
+            move fd
+        },
+    }
+    errdefer std.sys.Net.close_quiet(move socket)
+    std.sys.Net.set_nonblocking(socket, false)?
+    socket
+}
+
+priv fn resolve(host: str) -> std.sys.SocketAddr needs { std.sys.Dns } fails { std.Malformed } {
+    if (try std.sys.SocketAddr.parse(host)) is .Ok(a) { return a }
+    let parts = host.split(":")
+    if parts.len() != 2 { fail std.Malformed { at: 0 } }
+    let port = std.num.parse_u64(parts[1]) ?? 0
+    if port == 0 || port > 65535 { fail std.Malformed { at: 0 } }
+    let ips = std.sys.Dns.resolve(parts[0]) ?? []
+    for a in std.sys.SocketAddr.from_dns(ips, port.to_u16())? {
+        if a.is_v4() { return a }
+    }
+    fail std.Malformed { at: 0 }
+}
+
+// BEP 15, connected UDP so only the queried tracker can reply.
+priv fn announce(addr: std.sys.SocketAddr, hash: [u8], id: [u8], port: u16, complete: bool, sent: u64, mut interval: u64) -> Vec<std.sys.SocketAddr>
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.Malformed, std.sys.IoError, std.os.Errno } {
+    let fd = std.sys.dial_udp(addr)?
+    defer std.sys.Net.close_quiet(move fd)
+    let p = watch(fd)?
+    defer release(mut p)
+    let random = std.sys.Random.bytes(12)?
+    let q = std.bytes.Bytes.new()
+    q.push_u64_be(0x41727101980)
+    q.push_u32_be(0)
+    q.push_bytes(random[0..4])
+    std.sys.Net.send(fd, q)?
+    ready(mut p, 4)?
+    let r = std.bytes.Bytes.new()
+    if std.sys.Net.recv_upto(fd, mut r, 65535)? < 16 { fail std.Malformed { at: 0 } }
+    if word(r, 0) != 0 || word(r, 4) != word(random, 0) { fail std.Malformed { at: 0 } }
+
+    q.clear()
+    q.push_bytes(r.view_of()[8..16])
+    q.push_u32_be(1)
+    q.push_bytes(random[4..8])
+    q.push_bytes(hash)
+    q.push_bytes(id)
+    q.push_u64_be(0)
+    q.push_u64_be(if complete { 0 } else { 1 })
+    q.push_u64_be(sent)
+    q.push_u32_be(2)
+    q.push_u32_be(0)
+    q.push_bytes(random[8..12])
+    q.push_u32_be(50)
+    q.push_u16_be(port)
+    std.sys.Net.send(fd, q)?
+    ready(mut p, 5)?
+    r.clear()
+    let n = std.sys.Net.recv_upto(fd, mut r, 65535)?
+    if n < 20 || word(r, 0) != 1 || word(r, 4) != word(random, 4) { fail std.Malformed { at: 0 } }
+    interval = word(r, 8)
+    if addr.is_v6() { return compact6(r.view_of()[20..n])? }
+    compact(r.view_of()[20..n])?
+}
+
+priv fn compact(b: [u8]) -> Vec<std.sys.SocketAddr> fails { std.Malformed } {
+    if b.len % 6 != 0 { fail std.Malformed { at: 0 } }
+    let peers: Vec<std.sys.SocketAddr> = []
+    let i: u64 = 0
+    while i < b.len && peers.len() < 50 {
+        let ip = std.sys.Ipv4Addr.from_octets([b[i], b[i+1], b[i+2], b[i+3]])
+        let port = b[i+4].to_u16() * 256 + b[i+5].to_u16()
+        if port != 0 { peers.push(std.sys.SocketAddr.v4(ip, port)) }
+        i += 6
+    }
+    peers
+}
+
+test "compact peers" {
+    let peers = compact([127,0,0,1,26,225])?
+    assert peers[0].text() == "127.0.0.1:6881"
+    assert (try compact([1])).is_err()
+}

@@ -1,0 +1,210 @@
+namespace transfusion
+
+// Legacy BitTorrent Message Stream Encryption interoperability only.
+// The wire format fixes the group, key derivation and RC4 drop count.
+// This mode provides no authentication and is not a privacy guarantee.
+priv const GROUP: str = "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD129024E088A67CC74020BBEA63B139B22514A08798E3404DDEF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245E485B576625E7EC6F44C42E9A63A36210000000000090563"
+
+priv fn limbs(b: [u8]) -> Vec<u64> {
+    let v = Vec.filled<u64>(24,0)
+    for i in 0..24 { v[i] = word(b,92-4*i) }
+    v
+}
+
+// Standard coarsely integrated operand scanning Montgomery product,
+// in 24 base-2^32 limbs for the fixed 96-byte protocol field.
+priv fn product(a: Vec<u64>, b: Vec<u64>, modulus: Vec<u64>) -> Vec<u64> {
+    let radix: u64 = 4294967296
+    let t = Vec.filled<u64>(26,0)
+    for i in 0..24 {
+        let carry: u64 = 0
+        for j in 0..24 {
+            let v = t[j]+a[j]*b[i]+carry
+            t[j] = v%radix
+            carry = v/radix
+        }
+        t[24] += carry
+        let m = (t[0]*2500287413)%radix
+        carry = 0
+        for j in 0..24 {
+            let v = t[j]+modulus[j]*m+carry
+            if j > 0 { t[j-1] = v%radix }
+            carry = v/radix
+        }
+        t[23] = (t[24]+carry)%radix
+        t[24] = (t[24]+carry)/radix
+    }
+    let diff = Vec.filled<u64>(24,0)
+    let borrow: u64 = 0
+    for j in 0..24 {
+        let v = radix+t[j]-modulus[j]-borrow
+        diff[j] = v%radix
+        borrow = 1-v/radix
+    }
+    if t[24] >= borrow { return diff }
+    t.slice(0,24)
+}
+
+priv fn exchange(base: [u8], secret: [u8]) -> Vec<u8> fails { std.Malformed } {
+    if base.len != 96 { fail std.Malformed { at: 0 } }
+    let modulus = limbs(std.enc.hex_decode_vec(GROUP)?)
+    let rr = limbs(std.enc.hex_decode_vec("a6130c9d54da3d538d001cb98c6f28c7a95d0ecbc5679266afbc083554e85ee33361bff33a35e04b112ce56282e51749d515b23cd4ace6dd3423ecee2ddc6158d4c85168a99a751f6d9f175993af6d83ff0ca2a3d838c98595f0194046281a8e")?)
+    let one = Vec.filled<u64>(24,0)
+    one[0] = 1
+    let x = product(limbs(base),rr,modulus)
+    let y = product(one,rr,modulus)
+    for octet in secret {
+        for i in 0..8 {
+            let sq = product(y,y,modulus)
+            let both = product(sq,x,modulus)
+            let bit = (octet.to_u64() >> (7-i).to_u8()) & 1
+            for j in 0..24 { y[j] = bit*both[j]+(1-bit)*sq[j] }
+        }
+    }
+    let result = product(y,one,modulus)
+    let out = std.bytes.Bytes.new()
+    for i in 0..24 { out.push_u32_be(result[23-i].to_u32()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv struct Stream {
+    i: u64 = 0
+    j: u64 = 0
+    s: Vec<u8> = []
+}
+
+priv fn key_stream(key: [u8]) -> Stream {
+    let c = Stream { s: Vec.filled<u8>(256,0) }
+    for i in 0..256 { c.s[i] = i.to_u8() }
+    let j: u64 = 0
+    for i in 0..256 {
+        j = (j+c.s[i].to_u64()+key[i%key.len].to_u64())%256
+        let v = c.s[i]
+        c.s[i] = c.s[j]
+        c.s[j] = v
+    }
+    let zeros = Vec.filled<u8>(1024,0)
+    transform(mut c,mut zeros)
+    c
+}
+
+priv fn transform(mut c: Stream, mut bytes: Vec<u8>) {
+    if c.s.is_empty() { return }
+    for v in mut bytes {
+        c.i = (c.i+1)%256
+        let a = c.s[c.i]
+        c.j = (c.j+a.to_u64())%256
+        let b = c.s[c.j]
+        c.s[c.i] = b
+        c.s[c.j] = a
+        v = v ^ c.s[(a.to_u64()+b.to_u64())%256]
+    }
+}
+
+priv fn mse_hash(tag: str, data: [u8], extra: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(tag)
+    b.push_bytes(data)
+    b.push_bytes(extra)
+    let digest: Vec<u8> = []
+    digest.push_bytes(std.crypto.sha1(b))
+    digest
+}
+
+priv fn negotiate(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash: [u8], secret: [u8])
+    needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, std.Malformed } {
+    let generator = Vec.filled<u8>(96,0)
+    generator[95] = 2
+    std.sys.Net.send(fd,exchange(generator,secret)?)?
+    let remote = exact(fd,mut p,96)?
+    let s = exchange(remote,secret)?
+    let identity = Vec.filled<u8>(96,0)
+    if s == identity { fail std.Malformed { at: 0 } }
+    identity[95] = 1
+    if s == identity { fail std.Malformed { at: 0 } }
+    let request = mse_hash("req1",s,[])
+    let mask = mse_hash("req3",s,[])
+    let id = mse_hash("req2",hash,[])
+    for i in 0..20 { request.push(mask[i]^id[i]) }
+    state.tx = key_stream(mse_hash("keyA",s,hash))
+    state.rx = key_stream(mse_hash("keyB",s,hash))
+    let options = Vec.filled<u8>(16,0)
+    options[11] = 2
+    transform(mut state.tx,mut options)
+    request.push_bytes(options)
+    std.sys.Net.send(fd,request)?
+    let marker = Vec.filled<u8>(8,0)
+    transform(mut state.rx,mut marker)
+    let window = exact(fd,mut p,8)?
+    for _ in 0..512 {
+        if window == marker { break }
+        let _ = window.try_remove(0)
+        window.push_bytes(exact(fd,mut p,1)?)
+    }
+    if window != marker { fail std.Malformed { at: 0 } }
+    let answer = exact(fd,mut p,6)?
+    transform(mut state.rx,mut answer)
+    let pad = word(answer,2)%65536
+    if word(answer,0) != 2 || pad > 512 { fail std.Malformed { at: 0 } }
+    let padding = exact(fd,mut p,pad)?
+    transform(mut state.rx,mut padding)
+}
+
+test "MSE field encoding and stream continuity" {
+    let g = Vec.filled<u8>(96,0)
+    g[95] = 2
+    let a = exchange(g,[17])?
+    assert word(a,92) == 131072
+    let b = exchange(g,[97,27])?
+    assert exchange(b,[17])? == exchange(a,[97,27])?
+    let tx = key_stream("example")
+    let rx = key_stream("example")
+    let data: Vec<u8> = [4,5,6]
+    transform(mut tx,mut data)
+    transform(mut rx,mut data)
+    assert data[0] == 4 && data[2] == 6
+}
+
+priv fn accept_mse(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, lib: Mutex<Library>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    let generator = Vec.filled<u8>(96,0)
+    generator[95] = 2
+    let remote = exact(fd,mut p,96)?
+    let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
+    std.sys.Net.send(fd,exchange(generator,secret)?)?
+    let s = exchange(remote,secret)?
+    let identity = Vec.filled<u8>(96,0)
+    if s == identity { fail std.Malformed { at: 0 } }
+    identity[95] = 1
+    if s == identity { fail std.Malformed { at: 0 } }
+    let marker = mse_hash("req1",s,[])
+    let window = exact(fd,mut p,20)?
+    for _ in 0..512 {
+        if window == marker { break }
+        let _ = window.try_remove(0)
+        window.push_bytes(exact(fd,mut p,1)?)
+    }
+    if window != marker { fail std.Malformed { at: 0 } }
+    let request = exact(fd,mut p,20)?
+    let mask = mse_hash("req3",s,[])
+    for i in 0..20 { request[i] = request[i]^mask[i] }
+    let hash: Vec<u8> = lib.with { mut l =>
+        for r in l.rows {
+            if (try parse(r.link)) is .Ok(m) && mse_hash("req2",m.hash,[]) == request { return m.hash.clone() }
+        }
+        []
+    }
+    if hash.is_empty() { fail std.Malformed { at: 0 } }
+    state.tx = key_stream(mse_hash("keyB",s,hash))
+    state.rx = key_stream(mse_hash("keyA",s,hash))
+    let offer = exact(fd,mut p,14)?
+    transform(mut state.rx,mut offer)
+    let n = word(offer,10)%65536
+    if word(offer,0) != 0 || word(offer,4) != 0 || word(offer,8)&2 == 0 || n > 512 { fail std.Malformed { at: 0 } }
+    let pad = exact(fd,mut p,n+2)?
+    transform(mut state.rx,mut pad)
+    let answer = Vec.filled<u8>(14,0)
+    answer[11] = 2
+    transform(mut state.tx,mut answer)
+    std.sys.Net.send(fd,answer)?
+}

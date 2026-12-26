@@ -1,0 +1,317 @@
+namespace transfusion
+
+priv struct Library {
+    encrypted: bool = false
+    port: u16 = 0
+    gateway: str = ""
+    rows: Vec<Update> = []
+    file: str = ""
+    quitting: bool = false
+}
+
+priv fn now_seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64()/1000000000 }
+
+priv fn seed_sync(mut s: Desktop, library: Mutex<Library>) -> bool needs { std.sys.Clock } {
+    let changed = false
+    let now = now_seconds()
+    for r in mut s.rows {
+        if !r.seeding { continue }
+        if r.last_upload == 0 { r.last_upload = now }
+        if now > r.last_upload + 2 && r.upload > 0 { r.upload = 0; changed = true }
+        let ratio = if r.ratio == 0 { s.prefs.ratio } else { r.ratio }
+        if (ratio > 0 && r.sent*100/std.num.max(1,r.total) >= ratio) ||
+            (s.prefs.idle > 0 && now > r.last_upload + 60*s.prefs.idle) {
+            changed = true
+            r.seeding = false
+            r.status = "Complete"
+            r.upload = 0
+        }
+    }
+    library.with { mut lib =>
+        lib.encrypted = s.prefs.encrypted
+        lib.port = s.prefs.port.to_u16()
+        lib.gateway = s.prefs.gateway.clone()
+        lib.file = s.file.clone()
+        lib.rows.clear()
+        for r in s.rows {
+            if r.seeding && r.finished && !r.failed && r.omitted.is_empty() { lib.rows.push(r.clone()) }
+        }
+    }
+    changed
+}
+
+priv fn available(lib: Mutex<Library>, token: str) -> bool {
+    lib.with { mut state =>
+        if state.quitting { return false }
+        for r in state.rows { if r.token == token { return true } }
+        false
+    }
+}
+
+priv fn published(r: Update, m: Magnet) -> Transfer fails { std.Malformed } {
+    let plan = describe(m.info,m.layers)?
+    let t = Transfer { key: r.key, path: r.name.clone(), tree: r.name.clone(), total: plan.total,
+        members: move plan.members, lengths: move plan.lengths, widths: move plan.widths, size: number(m.info,"piece length")? }
+    set_offsets(mut t)
+    t
+}
+
+priv fn verified_bytes(t: Transfer, hashes: [u8], index: u64, proofs: Vec<u8> = []) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let count = if t.lengths.is_empty() { (t.total-1)/t.size+1 } else { t.lengths.len() }
+    if index >= count { fail std.Malformed { at: index } }
+    let pos = offset_for(t,index)
+    let n = wire_length(t,index)
+    let buf = std.bytes.Bytes.new()
+    if t.members.is_empty() {
+        let fd = std.sys.Fs.open(t.path,.ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if std.sys.Fs.read_at(fd,pos,n,mut buf)? != n { fail std.Malformed { at: pos } }
+    } else {
+        for i in first_member(t.members,pos)..t.members.len() {
+            let file = t.members[i]
+            if file.start >= pos+n { break }
+            let start = std.num.max(pos,file.start)
+            let end = std.num.min(pos+n,file.start+file.length)
+            if end <= start { continue }
+            if t.omitted.contains(i) { continue }
+            if file.padding && !proofs.is_empty() { continue }
+            if file.padding { buf.push_bytes(Vec.filled<u8>(end-start,0)); continue }
+            let fd = std.sys.Fs.open(std.path.join(t.tree,file.relative), .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            if std.sys.Fs.read_at(fd,start-file.start,end-start,mut buf)? != end-start { fail std.Malformed { at: start } }
+        }
+    }
+    if buf.len() != n && !proofs.is_empty() && proofs.len() >= 32*(index+1) {
+        if std.enc.hex_str(std.crypto.sha256(buf)) != std.enc.hex_str(proofs[index*32..index*32+32]) { fail std.Malformed { at: index } }
+        return []
+    }
+    if buf.len() != n || !check_data(t,hashes,index,buf) { fail std.Malformed { at: index } }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn digests(m: Magnet) -> Vec<u8> fails { std.Malformed } {
+    if !m.v2.is_empty() { let plan = describe(m.info,m.layers)?; if plan.digests.is_empty() { fail std.Malformed { at: 0 } }; return move plan.digests }
+    let hashes: Vec<u8> = []
+    hashes.push_bytes(binary(m.info,"pieces")?)
+    hashes
+}
+
+priv fn has_expected_size(path: str, length: u64) -> bool needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return false }
+    stat.kind == .File && stat.len == length
+}
+
+priv fn verify_saved(s: Desktop,r: Update) -> bool needs { std.sys.Fs } {
+    let .Ok(m) = try cached(s,r) else { return false }
+    let .Ok(t) = try published(r,m) else { return false }
+    let .Ok(hashes) = try digests(m) else { return false }
+    let count = if t.lengths.is_empty() { (t.total-1)/t.size+1 } else { t.lengths.len() }
+    t.omitted = r.omitted.clone()
+    if t.members.is_empty() && !has_expected_size(t.path,t.total) { return false }
+    for i in 0..t.members.len() {
+        let member = t.members[i]
+        if stored_member(t,i) && !has_expected_size(std.path.join(t.tree,member.relative),member.length) { return false }
+    }
+    let proofs = if r.omitted.is_empty() { Vec.new<u8>() } else { std.sys.Fs.read("${cache_path(s,r.token)}.proofs") ?? [] }
+    let plan = playbook(t,m,t.size,count)
+    for i in 0..count {
+        if plan.demand[i] == 0 { continue }
+        let block: Option<Vec<u8>> = try verified_bytes(t,hashes,i,proofs)
+        if block.is_none() { return false }
+    }
+    true
+}
+
+// A seed reads by verified piece. No unverified file contents reach a peer.
+priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session {}
+    let encrypted = lib.with { mut l => l.encrypted }
+    if encrypted { accept_mse(fd,mut p,mut state,lib)? }
+    let hello = wire_read(fd,mut p,mut state,68)?
+    if hello[0] != 19 || std.text.from_utf8_slice(hello[1..20])? != "BitTorrent protocol" { fail std.Malformed { at: 0 } }
+    let hash = hello.slice(28,48)
+    let pick: Option<(Update,str)> = lib.with { mut state =>
+        for row in state.rows {
+            if (try parse(row.link)) is .Ok(candidate) {
+                if candidate.hash == hash { return .Some((row.clone(),state.file.clone())) }
+            }
+        }
+        .None
+    }
+    let .Some(pair) = move pick else { fail std.Malformed { at: 0 } }
+    let (r,path) = move pair
+    let m = cached(Desktop { file: path.clone() },r)?
+    let t = published(r,m)?
+    let hashes = digests(m)?
+    let count = if t.lengths.is_empty() { (t.total-1)/t.size+1 } else { t.lengths.len() }
+    wire_write(fd,mut p,mut state,handshake(hash,id),false)?
+    let bits = Vec.filled<u8>((count+7)/8+1,255)
+    bits[0] = 5
+    if count%8 != 0 {
+        let last = bits.len()-1
+        let mask: u8 = 255
+        bits[last] = mask << (8-count%8).to_u8()
+    }
+    wire_write(fd,mut p,mut state,bits)?
+    if hello[25] & 16 != 0 {
+        let intro = std.bytes.Bytes.new()
+        intro.push_bytes([20,0])
+        intro.push_str("d1:md11:ut_metadatai1ee13:metadata_sizei${m.info.len()}ee")
+        wire_write(fd,mut p,mut state,intro)?
+    }
+    let ext: u8 = 0
+    let current = std.u64.MAX
+    let data: Vec<u8> = []
+    let start = std.sys.Clock.now()
+    let sent: u64 = 0
+    let pending: u64 = 0
+    while available(lib,r.token) {
+        let n = word(wire_read(fd,mut p,mut state,4)?,0)
+        if n > 65536 { fail std.Malformed { at: 0 } }
+        if n == 0 { continue }
+        let msg = wire_read(fd,mut p,mut state,n)?
+        if msg[0] == 21 && n == 49 { wire_write(fd,mut p,mut state,hash_answer(msg,m.layers,t.size)?)?; continue }
+        if msg[0] == 2 { wire_write(fd,mut p,mut state,[1])? }
+        if msg[0] == 20 && n > 2 {
+            let dict = msg.view_of()[2..n]
+            if msg[1] == 0 {
+                if (try field(dict,0,"m")) is .Ok(at) {
+                    let code = number(dict[at..dict.len],"ut_metadata") ?? 0
+                    if code <= 255 { ext = code.to_u8() }
+                }
+            } else if msg[1] == 1 && ext > 0 && number(dict,"msg_type")? == 0 {
+                let ix = number(dict,"piece")?
+                if ix >= (m.info.len()+16383)/16384 { fail std.Malformed { at: 0 } }
+                let response = std.bytes.Bytes.new()
+                response.push_bytes([20,ext])
+                response.push_str("d8:msg_typei1e5:piecei${ix}e10:total_sizei${m.info.len()}ee")
+                response.push_bytes(m.info[ix*16384..std.num.min(m.info.len(),(ix+1)*16384)])
+                wire_write(fd,mut p,mut state,response)?
+            }
+        }
+        if n != 13 || msg[0] != 6 { continue }
+        let index = word(msg,1)
+        let off = word(msg,5)
+        let len = word(msg,9)
+        if index >= count || len == 0 || len > 16384 || off+len > wire_length(t,index) { fail std.Malformed { at: index } }
+        if index != current { data = verified_bytes(t,hashes,index)?; current = index }
+        pace(r.key,true,len,r.up_limit)?
+        if !available(lib,r.token) { return }
+        let packet = std.bytes.Bytes.new()
+        packet.push_byte(7)
+        packet.push_bytes(msg[1..9])
+        packet.push_bytes(data[off..off+len])
+        wire_write(fd,mut p,mut state,packet)?
+        sent += len
+        pending += len
+        if pending >= 65536 || off+len == data.len() {
+            let rate = sent*1000/(1+(std.sys.Clock.now()-start)/1000000)/1024
+            let _ = updates.try_send(Update { key: r.key, seeding: true, sent: pending, upload: rate, last_upload: now_seconds() })
+            pending = 0
+        }
+    }
+}
+
+priv fn nat_map(ip: str, port: u16, seconds: u32) needs { std.sys.Net, std.sys.Poll, TransferControl } fails { std.sys.IoError, std.Malformed } {
+    let router = std.sys.Ipv4Addr.parse(ip)?
+    let octets = router.octets()
+    if !(octets[0] == 10 || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31)) { fail std.Malformed { at: 0 } }
+    let fd = std.sys.dial_udp(std.sys.SocketAddr.v4(router,5351))?
+    defer std.sys.Net.close_quiet(move fd)
+    let q = std.bytes.Bytes.new()
+    q.push_u32_be(131072)
+    q.push_u16_be(port)
+    q.push_u16_be(port)
+    q.push_u32_be(seconds)
+    std.sys.Net.send(fd,q)?
+    let p = watch(fd)?
+    defer release(mut p)
+    ready(mut p,2)?
+    let reply = std.bytes.Bytes.new()
+    if std.sys.Net.recv_upto(fd,mut reply,64)? < 16 || word(reply,0) != 8519680 { fail std.Malformed { at: 0 } }
+}
+
+priv fn serve_library(lib: Mutex<Library>, updates: std.sync.Channel<Update>, port: u16, gateway: str)
+    needs { Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots }
+    fails { std.sys.IoError, std.os.Errno } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port),std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move server)
+    let p = watch(server)?
+    defer release(mut p)
+    let id = std.sys.Random.bytes(20)?
+    let next = Map.new<str,u64>()
+    let mapping: u64 = 0
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let rows = lib.with { mut state =>
+            if state.quitting || state.port != port || state.gateway != gateway { return Vec.new<Update>() }
+            state.rows.clone()
+        }
+        if rows.is_empty() { break }
+        let now = now_seconds()
+        if !gateway.is_empty() && now >= mapping {
+            nat_map(gateway,port,3600) ?? ()
+            mapping = now+1800
+        }
+        for row in rows {
+            if (next.get(row.token) ?? 0) > now { continue }
+            let .Ok(m) = try parse(row.link) else { continue }
+            m.port = port
+            m.complete = true
+            m.sent = row.sent
+            let seconds: u64 = 0
+            for host in m.trackers {
+                if !discover(host,m,id,mut seconds).is_empty() || seconds > 0 { break }
+            }
+            next.insert(row.token.clone(),now+std.num.clamp(seconds,120,7200))
+        }
+        if std.sys.Poll.wait(mut p,mut events,.Some(300000000))? == 0 { continue }
+        let fd = std.sys.Net.accept(server)?
+        defer std.sys.Net.close_quiet(move fd)
+        upload_stream(fd,lib,updates,id) ?? ()
+    }
+    if !gateway.is_empty() { nat_map(gateway,port,0) ?? () }
+}
+
+priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>)
+    needs { Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    provide { TransferControl.Unrestricted } {
+        loop {
+            let (quit,port,gateway) = lib.with { mut state =>
+                (state.quitting, if state.rows.is_empty() { 0u16 } else { state.port }, state.gateway.clone())
+            }
+            if quit { break }
+            if port != 0 {
+                let result: Option<()> = try serve_library(lib,updates,port,gateway)
+                if result.is_none() { let _ = updates.try_send(Update { key: 0, status: "Cannot listen on TCP port $port" }) }
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
+        }
+    }
+}
+
+test "verify rejects extra bytes and missing empty members" {
+    provide { std.sys.MemFs, TransferControl.Unrestricted } {
+        let data = fixture_data()
+        let info = fixture_info(data,true)
+        let s = Desktop { file: "history" }
+        let r = Update { key: 1, name: "saved", token: "test", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}" }
+        write_private(cache_path(s,r.token),info)?
+        let fd = std.sys.Fs.open("data",.ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd,data)?
+        std.sys.Fs.create_dir_mode("saved",448)?
+        assert materialize(fd,"saved",layout(info)?.members)?
+        assert verify_saved(s,r)
+        std.sys.Fs.remove("saved/nested/empty.txt")?
+        assert !verify_saved(s,r)
+        std.sys.write_text("saved/nested/empty.txt","")?
+        let file = std.sys.Fs.open("saved/first.bin",.ReadWriteNoFollow)?
+        defer std.sys.Fs.close_quiet(move file)
+        let _ = std.sys.Fs.write_at(file,7,"extra")?
+        assert !verify_saved(s,r)
+    }
+}

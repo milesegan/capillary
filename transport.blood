@@ -1,0 +1,125 @@
+namespace transfusion
+
+// Outgoing uTP v1. Only small requests travel upstream. Allow one
+// outstanding datagram, acknowledge downstream data cumulatively.
+priv struct Utp {
+    enabled: bool = false
+    remote: Option<std.sys.SocketAddr> = .None
+    id: u64 = 0
+    seq: u64 = 1
+    ack: u64 = 0
+    delta: u64 = 0
+    buffer: Vec<u8> = []
+    pos: u64 = 0
+}
+
+priv fn stamp() -> u64 needs { std.sys.Clock } { (std.sys.Clock.now()/1000)%4294967296 }
+
+priv fn packet_out(fd: std.os.Fd, u: Utp, kind: u8, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(kind*16+1)
+    b.push_byte(0)
+    b.push_u16_be((if kind == 4 { u.id } else if u.remote.is_some() { (u.id+65535)%65536 } else { (u.id+1)%65536 }).to_u16())
+    b.push_u32_be(stamp().to_u32())
+    b.push_u32_be(u.delta.to_u32())
+    b.push_u32_be(1048576)
+    b.push_u16_be(u.seq.to_u16())
+    b.push_u16_be(u.ack.to_u16())
+    b.push_bytes(bytes)
+    if u.remote is .Some(to) { let _ = std.sys.Net.send_to(fd,to,b)? }
+    else { std.sys.Net.send(fd,b)? }
+}
+
+priv fn unpack(mut u: Utp, b: [u8], syn: bool) -> bool fails { std.Malformed } {
+    if b.len < 20 || b[0]%16 != 1 || word(b,0)%65536 != u.id { fail std.Malformed { at: 0 } }
+    let kind = b[0]/16
+    if kind == 1 || kind == 3 || kind > 3 { fail std.Malformed { at: 0 } }
+    let seq = word(b,16)/65536
+    let ok = word(b,16)%65536 == u.seq
+    if syn {
+        if kind != 2 || !ok { fail std.Malformed { at: 0 } }
+        u.ack = (seq+65535)%65536
+    } else if kind == 0 && seq == (u.ack+1)%65536 {
+        let ext = b[1]
+        let at: u64 = 20
+        while ext != 0 {
+            if at+2 > b.len { fail std.Malformed { at: at } }
+            ext = b[at]
+            at += 2+b[at+1].to_u64()
+        }
+        if at > b.len || u.buffer.len()+b.len-at > 2097152 { fail std.Malformed { at: at } }
+        u.buffer.push_bytes(b[at..b.len])
+        u.ack = seq
+    }
+    ok
+}
+
+priv fn packet_in(fd: std.os.Fd, mut p: std.sys.Poller, mut u: Utp, syn: bool, timeout: u64) -> bool
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    ready(mut p,timeout)?
+    let packet = std.bytes.Bytes.new()
+    if u.remote is .Some(source) {
+        let r = std.sys.Net.recv_from(fd,mut packet,65536)?
+        if r.addr != source { fail std.Malformed { at: 0 } }
+    } else { let _ = std.sys.Net.recv_upto(fd,mut packet,65536)? }
+    let b = packet.view_of()
+    let result = unpack(mut u,b,syn)?
+    u.delta = (stamp()+4294967296-word(b,4))%4294967296
+    if b[0] == 1 { packet_out(fd,u,2,[])? }
+    result
+}
+
+priv fn transmit(fd: std.os.Fd, mut p: std.sys.Poller, mut u: Utp, kind: u8, data: [u8])
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    for attempt in 0..3 {
+        if TransferControl.stopped() { break }
+        packet_out(fd,u,kind,data)?
+        for _ in 0..128 {
+            let result: Option<bool> = try packet_in(fd,mut p,mut u,kind==4,attempt+1)
+            let .Some(ok) = result else { break }
+            if ok { u.seq = (u.seq+1)%65536; return }
+        }
+    }
+    fail std.Malformed { at: 0 }
+}
+
+priv fn wire_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u64) -> Vec<u8>
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    if !state.udp.enabled { let data = exact(fd,mut p,n)?; transform(mut state.rx,mut data); return data }
+    if state.udp.pos > 65536 {
+        state.udp.buffer = state.udp.buffer.slice(state.udp.pos,state.udp.buffer.len())
+        state.udp.pos = 0
+    }
+    let end = state.udp.pos+n
+    let idle: u64 = 0
+    while state.udp.buffer.len() < end {
+        let last = state.udp.ack
+        let _ = packet_in(fd,mut p,mut state.udp,false,12)?
+        idle = if last == state.udp.ack { idle+1 } else { 0 }
+        if idle >= 128 { fail std.Malformed { at: 0 } }
+    }
+    state.udp.pos = end
+    state.udp.buffer.slice(end-n,end)
+}
+
+priv fn wire_write(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, bytes: [u8], framed: bool = true)
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    if framed { data.push_u32_be(bytes.len.to_u32()) }
+    data.push_bytes(bytes)
+    if !state.udp.enabled { let packet = std.bytes.Bytes.into_vec(move data); transform(mut state.tx,mut packet); std.sys.Net.send(fd,packet)?; return }
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at+1100,data.len())
+        transmit(fd,mut p,mut state.udp,0,data.view_of()[at..end])?
+        at = end
+    }
+}
+
+test "uTP ordered stream handles wraparound, extensions and duplicate packets" {
+    let u = Utp { id: 9, ack: 65535 }
+    let a: Vec<u8> = [1,1,0,9,0,0,0,0,0,0,0,0,0,0,4,0,0,0,0,1,0,2,0,0,42]
+    assert unpack(mut u,a,false)?
+    assert unpack(mut u,a,false)?
+    assert u.ack == 0 && u.buffer.len() == 1 && u.buffer[0] == 42
+}

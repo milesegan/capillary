@@ -1,0 +1,183 @@
+namespace transfusion
+
+// A v1 files list describes consecutive intervals in one piece stream.
+priv struct Member {
+    start: u64 = 0
+    padding: bool = false
+    relative: str
+    length: u64
+}
+
+priv struct Layout {
+    collect: bool = false
+    missing: Map<str,u64> = Map.new()
+    digests: Vec<u8> = []
+    lengths: Vec<u64> = []
+    widths: Vec<u64> = []
+    total: u64 = 0
+    members: Vec<Member> = []
+}
+
+priv fn component(s: str) -> bool {
+    if s.is_empty() || s == "." || s == ".." || s.len() > 255 { return false }
+    for c in s.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 47 || c == 92 || c == 58 { return false }
+    }
+    true
+}
+
+priv fn member(entry: [u8]) -> Member fails { std.Malformed } {
+    let length = number(entry, "length")?
+    if (try field(entry, 0, "symlink path")).is_ok() { fail std.Malformed { at: 0 } }
+    if (try binary(entry, "attr")) is .Ok(flags) {
+        for flag in flags { if flag == 108 { fail std.Malformed { at: 0 } } }
+    }
+    let pos = field(entry, 0, "path")?
+    if pos >= entry.len || entry[pos] != 108 { fail std.Malformed { at: 0 } }
+    pos += 1
+    let relative = ""
+    let depth: u64 = 0
+    while pos < entry.len && entry[pos] != 101 {
+        let name = std.text.from_utf8_slice(blob(entry, mut pos)?)?
+        if !component(name) || depth >= 64 { fail std.Malformed { at: 0 } }
+        if depth != 0 { relative.push("/") }
+        relative.push(name)
+        if relative.len() > 900 { fail std.Malformed { at: 0 } }
+        depth += 1
+    }
+    if depth == 0 || pos == entry.len { fail std.Malformed { at: 0 } }
+    let padding = if (try binary(entry,"attr")) is .Ok(attr) { (std.text.from_utf8_slice(attr) ?? "").contains("p") } else { false }
+    Member { relative: move relative, length, padding }
+}
+
+priv fn layout(info: [u8]) -> Layout fails { std.Malformed } {
+    let .Ok(start) = try field(info, 0, "files") else {
+        return Layout { total: number(info, "length")? }
+    }
+    if (try field(info, 0, "length")).is_ok() || start >= info.len || info[start] != 108 { fail std.Malformed { at: 0 } }
+    let pos = start + 1
+    let result = Layout {}
+    let paths = Set.new<str>()
+    while pos < info.len && info[pos] != 101 {
+        let at = pos
+        skip(info, mut pos, 1)?
+        let file = member(info[at..pos])?
+        if file.length > 4000000000000 - result.total || !paths.insert(file.relative.clone()) { fail std.Malformed { at: 0 } }
+        result.total += file.length
+        result.members.push(move file)
+    }
+    if pos == info.len || result.members.is_empty() { fail std.Malformed { at: 0 } }
+    // Reject a file that would also need to be a directory, in either order.
+    for file in result.members {
+        for i in 0..file.relative.len() {
+            if file.relative.byte(i) == 47 && paths.contains(file.relative[0..i]) {
+                fail std.Malformed { at: 0 }
+            }
+        }
+    }
+    result
+}
+
+// Only populate a freshly created private directory. Never merge into an
+// existing tree or follow a torrent-supplied link.
+priv fn materialize(source: std.os.Fd, root: str, files: Vec<Member>) -> bool
+    needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
+    let offset: u64 = 0
+    let chunk = std.bytes.Bytes.new()
+    for file in files {
+        if TransferControl.stopped() { return false }
+        let path = std.path.join(root, file.relative)
+        let parent = std.path.parent(path) ?? "."
+        std.sys.Fs.make_dir_all(parent)?
+        let target = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move target)
+        let left = file.length
+        while left > 0 {
+            if TransferControl.stopped() { return false }
+            let n = std.num.min(1048576, left)
+            chunk.clear()
+            if std.sys.Fs.read_at(source, offset, n, mut chunk)? != n {
+                fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+            }
+            std.sys.Fs.write_all(target, chunk)?
+            offset += n
+            left -= n
+        }
+    }
+    true
+}
+
+priv fn publish(source: std.os.Fd, tmp: str, t: Transfer, stage: str) -> bool
+    needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
+    if t.members.is_empty() {
+        if !TransferControl.commit() { return false }
+        std.sys.Fs.link_os(std.path.OsPath.from_str(tmp), std.path.OsPath.from_str(t.path))?
+        return true
+    }
+    if !t.tree.is_empty() {
+        if !TransferControl.commit() { return false }
+        std.sys.Fs.create_dir_mode(t.path,448)?
+        std.sys.Fs.rename(t.tree,t.path)?
+        return true
+    }
+    std.sys.Fs.create_dir_mode(stage, 448)?
+    errdefer { std.sys.Fs.remove_tree(stage) ?? () }
+    if !materialize(source, stage, t.members)? || !TransferControl.commit() {
+        std.sys.Fs.remove_tree(stage)?
+        return false
+    }
+    // Reserve the destination exclusively before replacing our empty folder.
+    std.sys.Fs.create_dir_mode(t.path, 448)?
+    std.sys.Fs.rename(stage, t.path)?
+    true
+}
+
+test "reject unsafe paths, links and ambiguous layouts" {
+    for bad in ["", ".", "..", "/etc", "folder/name", "a\\b", "a:b", "line\nbreak"] {
+        assert !component(bad)
+    }
+    assert component("résumé.txt")
+    assert (try member("d6:lengthi1e4:pathl2:..1:bee")).is_err()
+    assert (try member("d6:lengthi1e4:pathlee")).is_err()
+    assert (try member("d4:attr1:l6:lengthi1e4:pathl1:xee")).is_err()
+    assert (try layout("d5:filesld6:lengthi1e4:pathl1:xeed6:lengthi2e4:pathl1:xeeee")).is_err()
+    assert (try layout("d5:filesld6:lengthi1e4:pathl1:xeee6:lengthi1ee")).is_err()
+    assert (try layout("d5:fileslee")).is_err()
+    assert (try layout("d5:filesld6:lengthi1e4:pathl1:x1:yeed6:lengthi2e4:pathl1:xeeee")).is_err()
+}
+
+test "resume across a file boundary and reconstruct nested and empty files" {
+    provide { std.sys.MemFs, TransferControl.Unrestricted } {
+        let bytes = fixture_data()
+        let info = fixture_info(bytes, true)
+        let plan = layout(info)?
+        assert plan.total == bytes.len() && plan.members.len() == 4
+        let fd = std.sys.Fs.open("parts", .ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, bytes[0..32790])?
+        let offset = verify_prefix(fd, 32768, plan.total, binary(info, "pieces")?)?
+        assert offset == 32768
+        let _ = std.sys.Fs.write_at(fd, offset, bytes[offset..bytes.len()])?
+        assert verify_prefix(fd, 32768, plan.total, binary(info, "pieces")?)? == plan.total
+        std.sys.Fs.create_dir_mode("dir", 448)?
+        assert materialize(fd, "dir", plan.members)?
+        assert std.sys.Fs.read("dir/first.bin")? == bytes.slice(0, 7)
+        assert std.sys.Fs.read("dir/nested/empty.txt")?.is_empty()
+        assert std.sys.Fs.read("dir/nested/middle.bin")? == bytes.slice(7, 69006)
+        assert std.sys.Fs.read("dir/last.bin")? == bytes.slice(69006, 100003)
+    }
+}
+
+test "do not merge with a preexisting destination" {
+    provide { std.sys.MemFs, TransferControl.Unrestricted } {
+        let fd = std.sys.Fs.open("parts", .ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, "abc")?
+        let t = Transfer { key: 0, path: "destination", members: [Member { relative: "file", length: 3 }] }
+        std.sys.Fs.create_dir_mode("destination", 448)?
+        std.sys.write_text("destination/file", "original")?
+        assert (try publish(fd, "parts", t, "stage")).is_err()
+        assert std.sys.Fs.read_text("destination/file")? == "original"
+        assert !std.sys.Fs.exists("stage")?
+    }
+}

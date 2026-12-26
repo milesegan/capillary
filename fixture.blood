@@ -1,0 +1,259 @@
+namespace transfusion
+
+// One-shot local swarm for exercising the compiled client without public traffic.
+priv fn fixture_data() -> Vec<u8> {
+    let data: Vec<u8> = []
+    for i in 0..100003 { data.push(((i * 71 + i / 123) % 256).to_u8()) }
+    data
+}
+
+priv fn fixture_info(data: [u8], multi: bool) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    if multi {
+        b.push_str("d5:filesl")
+        b.push_str("d6:lengthi7e4:pathl9:first.binee")
+        b.push_str("d6:lengthi0e4:pathl6:nested9:empty.txtee")
+        b.push_str("d6:lengthi68999e4:pathl6:nested10:middle.binee")
+        b.push_str("d6:lengthi30997e4:pathl8:last.binee")
+        b.push_str("e4:name7:Fixture7:padding17000:")
+    } else {
+        b.push_str("d6:lengthi100003e4:name11:fixture.bin7:padding17000:")
+    }
+    b.push_bytes(Vec.filled<u8>(17000, 65))
+    b.push_str("12:piece lengthi32768e6:pieces80:")
+    for i in 0..4 {
+        b.push_bytes(std.crypto.sha1(data[i * 32768..std.num.min(data.len, (i + 1) * 32768)]))
+    }
+    b.push_byte(101)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0) needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    let poller = watch(udp)?
+    defer release(mut poller)
+    for action in 0..2 {
+        ready(mut poller, 240)?
+        let packet = std.bytes.Bytes.new()
+        let source = std.sys.Net.recv_from(udp, mut packet, 1024)?
+        let b = packet.view_of()
+        if b.len < 16 || word(b, 8) != action { fail std.Malformed { at: 0 } }
+        let response = std.bytes.Bytes.new()
+        response.push_bytes(b[8..16])
+        if action == 0 {
+            if b.len != 16 || word(b, 0) != 1047 || word(b, 4) != 655366528 { fail std.Malformed { at: 0 } }
+            response.push_u64_be(42)
+        } else {
+            if b.len != 98 || word(b, 4) != 42 { fail std.Malformed { at: 0 } }
+            for i in 0..20 { if b[16+i] != hash[i] { fail std.Malformed { at: 0 } } }
+            response.push_u32_be(900)
+            response.push_u32_be(0)
+            response.push_u32_be(1)
+            response.push_bytes([127,0,0,1])
+            response.push_u16_be(port)
+            if other != 0 { response.push_bytes([127,0,0,1]); response.push_u16_be(other) }
+        }
+        let _ = std.sys.Net.send_to(udp, source.addr, response)?
+    }
+}
+
+priv fn seed(fd: std.os.Fd, info: [u8], data: [u8], corrupt: bool, reconnect: bool, utp: bool = false)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session {}
+    if utp {
+        ready(mut p,12)?
+        let packet = std.bytes.Bytes.new()
+        let r = std.sys.Net.recv_from(fd,mut packet,2048)?
+        if packet.len() < 20 || packet.view_of()[0] != 65 { fail std.Malformed { at: 0 } }
+        state.udp = Utp { enabled: true, remote: .Some(r.addr), id: (word(packet,0)+1)%65536, seq: 2000, ack: word(packet,16)/65536 }
+        packet_out(fd,state.udp,2,[])?
+    }
+    let hello = wire_read(fd, mut p,mut state,68)?
+    if !matches_hash(info, hello[28..48]) { fail std.Malformed { at: 0 } }
+    wire_write(fd,mut p,mut state,hello[0..48],false)?
+    wire_write(fd,mut p,mut state,"-TS0001-123456789012",false)?
+    let ext = receive(fd, mut p, mut state, 20)?
+    let wants_meta = (std.text.from_utf8_slice(ext[2..ext.len()]) ?? "").contains("ut_metadata")
+    wire_write(fd,mut p,mut state, [5,240])?
+    if wants_meta {
+    let offer = std.bytes.Bytes.new()
+    offer.push_bytes([20,0])
+    offer.push_str("d1:md11:ut_metadatai7ee13:metadata_sizei${info.len}ee")
+    wire_write(fd,mut p,mut state, offer)?
+    for index in 0..2 {
+        let req = receive(fd, mut p, mut state, 20)?
+        if req.len() < 3 || req[1] != 7 || number(req[2..req.len()], "piece")? != index { fail std.Malformed { at: 0 } }
+        let ans = std.bytes.Bytes.new()
+        ans.push_bytes([20,1])
+        ans.push_str("d8:msg_typei1e5:piecei${index}e10:total_sizei${info.len}ee")
+        ans.push_bytes(info[index*16384..std.num.min(info.len, (index+1)*16384)])
+        wire_write(fd,mut p,mut state, ans)?
+    }
+    }
+    let _ = receive(fd, mut p, mut state, 2)?
+    wire_write(fd,mut p,mut state, [1])?
+    loop {
+        let first = receive(fd, mut p, mut state, 6)?
+        if first.len() != 13 || word(first, 1) >= 4 { fail std.Malformed { at: 0 } }
+        let i = word(first, 1)
+        if reconnect { std.sys.Stdio.eprintln("Requested piece $i") }
+        std.sys.Clock.sleep(std.time.Duration { ns: if reconnect { 6000000000 } else { 1200000000 } })
+        let replies: Vec<Vec<u8>> = []
+        let blocks: u64 = if i == 3 { 1 } else { 2 }
+        for block in 0..blocks {
+            let req = if block == 0 { std.mem.take(mut first) } else { receive(fd, mut p, mut state, 6)? }
+            if req.len() != 13 || word(req, 1) != i { fail std.Malformed { at: 0 } }
+            let begin = i * 32768 + word(req, 5)
+            let end = begin + word(req, 9)
+            if end > data.len { fail std.Malformed { at: 0 } }
+            let ans = std.bytes.Bytes.new()
+            ans.push_byte(7)
+            ans.push_bytes(req[1..9])
+            ans.push_bytes(data[begin..end])
+            let bytes = std.bytes.Bytes.into_vec(move ans)
+            if corrupt && bytes.len() > 9 { bytes[9] = bytes[9] ^ 1 }
+            replies.push(move bytes)
+        }
+        while replies.len() > 0 {
+            let last = replies.pop() ?? []
+            wire_write(fd,mut p,mut state, last)?
+        }
+        if corrupt || i == 3 { return }
+    }
+}
+
+priv fn serve() needs { std.sys.Random, std.tasks.Tasks, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let options = std.os.args()
+    let bound = if options.len() == 4 && options.contains("resume") { std.num.min(65535,std.num.parse_u64(options[3]) ?? 0) } else { 0 }
+    let udp = std.sys.bind_udp(std.sys.SocketAddr.localhost(bound.to_u16()))?
+    defer std.sys.Net.close_quiet(move udp)
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let data = fixture_data()
+    let args = std.os.args()
+    let multi = args.contains("multi")
+    let info = fixture_info(data, multi)
+    let hash = std.crypto.sha1(info)
+    let port = std.sys.Net.local_port(udp)?
+    let expected = std.sys.Fs.open("expected.bin", .CreateNew)?
+    defer std.sys.Fs.close_quiet(move expected)
+    std.sys.Fs.write_all(expected, data)?
+    if args.contains("encrypted") || args.contains("swarm") || args.contains("v2") {
+        return local_swarm(udp,listener,data,args.contains("v2"),args.contains("encrypted"))?
+    }
+    if args.contains("http") {
+        let web = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move web)
+        std.sys.Stdio.write_out("magnet:?xt=urn:btih:${std.enc.hex_str(hash)}&tr=http%3A%2F%2F127.0.0.1%3A${std.sys.Net.local_port(web)?}%2Fannounce\n")?
+        http_fixture(web,std.sys.Net.local_port(listener)?)?
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        return seed(fd,info,data,false,false)?
+    }
+    std.sys.Stdio.write_out("magnet:?xt=urn:btih:${std.enc.hex_str(hash)}&tr=udp%3A%2F%2F127.0.0.1%3A${port}%2Fannounce\n")?
+    if args.contains("torrent") {
+        let url = "udp://127.0.0.1:$port/announce"
+        let file = std.bytes.Bytes.new()
+        file.push_str("d8:announce${url.len()}:$url")
+        file.push_str("4:info")
+        file.push_bytes(info)
+        file.push_byte(101)
+        let opened = std.sys.Fs.open("sample.torrent", .CreateNew)?
+        defer std.sys.Fs.close_quiet(move opened)
+        std.sys.Fs.write_all(opened,file)?
+    }
+    if args.contains("utp") {
+        let stream = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move stream)
+        tracker(udp,std.sys.Net.local_port(stream)?,hash)?
+        return seed(stream,info,data,false,false,true)?
+    }
+    let reconnect = args.contains("resume")
+    for _ in 0..10 {
+        tracker(udp, std.sys.Net.local_port(listener)?, hash)?
+        let fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move fd)
+        if !reconnect { return seed(fd, info, data, args.contains("corrupt"), false)? }
+        let served: Option<()> = try seed(fd, info, data, false, true)
+        if served.is_some() { return }
+    }
+}
+
+priv fn sample_v2(data: Vec<u8>) -> (Vec<u8>,Vec<u8>) {
+    let layer: Vec<u8> = []
+    for i in 0..4 { layer.push_bytes(piece_root(data[i*32768..std.num.min(data.len(),(i+1)*32768)],32768)) }
+    let root = merkle(layer.clone(),4,[])
+    let info = std.bytes.Bytes.new()
+    info.push_str("d9:file treed11:fixture.bind0:d6:lengthi100003e11:pieces root32:")
+    info.push_bytes(root)
+    info.push_str("eee12:meta versioni2e4:name11:fixture.bin12:piece lengthi32768ee")
+    let layers = std.bytes.Bytes.new()
+    layers.push_str("d32:")
+    layers.push_bytes(root)
+    layers.push_str("128:")
+    layers.push_bytes(layer)
+    layers.push_byte(101)
+    (std.bytes.Bytes.into_vec(move info),std.bytes.Bytes.into_vec(move layers))
+}
+
+priv fn fixture_peer(listener: std.os.Fd, library: Mutex<Library>, updates: std.sync.Channel<Update>, id: str)
+    needs { std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let .Ok(p) = try watch(listener) else { return }
+    defer release(mut p)
+    let wait: Option<()> = try ready(mut p,10)
+    if wait.is_none() { return }
+    let .Ok(fd) = try std.sys.Net.accept(listener) else { return }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Stdio.eprintln("Serving peer $id")
+    upload_stream(fd,library,updates,id) ?? ()
+}
+
+priv fn local_swarm(udp: std.os.Fd, listener: std.os.Fd, data: Vec<u8>, v2: bool, encrypted: bool)
+    needs { std.sys.Random, std.tasks.Tasks, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let second = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move second)
+    let (info,layers) = if v2 { sample_v2(data) } else { (fixture_info(data,false),Vec.new<u8>()) }
+    let xt = if v2 { "btmh:1220${std.enc.hex_str(std.crypto.sha256(info))}" } else { "btih:${std.enc.hex_str(std.crypto.sha1(info))}" }
+    let link = "magnet:?xt=urn:$xt&tr=udp%3A%2F%2F127.0.0.1%3A${std.sys.Net.local_port(udp)?}%2Fannounce"
+    let m = parse(link)?
+    let cache = std.sys.Fs.open("test.seed.info",.CreateNew)?
+    defer std.sys.Fs.close_quiet(move cache)
+    std.sys.Fs.write_all(cache,info)?
+    if v2 {
+        let f = std.sys.Fs.open("test.seed.info.layers",.CreateNew)?
+        defer std.sys.Fs.close_quiet(move f)
+        std.sys.Fs.write_all(f,layers)?
+    }
+    let r = Update { key: 1, link: link.clone(), token: "seed", name: "expected.bin", seeding: true, finished: true }
+    let lib = Mutex.new(Library { encrypted, file: "test", rows: [move r] })
+    defer { let _ = Mutex.into_inner(move lib) }
+    let updates = std.sync.Channel.new<Update>(0)
+    defer std.sync.Channel.release(move updates)
+    std.sys.Stdio.write_out("$link\n")?
+    tracker(udp,std.sys.Net.local_port(listener)?,m.hash,std.sys.Net.local_port(second)?)?
+    scope {
+        let task = fork { fixture_peer(second,lib,updates,"-TFTEST-000000000002") }
+        fixture_peer(listener,lib,updates,"-TFTEST-000000000001")
+        std.tasks.Task.join_ok(move task)
+    }
+}
+
+priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Poll, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    let poller = watch(web)?
+    defer release(mut poller)
+    ready(mut poller,15)?
+    let fd = std.sys.Net.accept(web)?
+    defer std.sys.Net.close_quiet(move fd)
+    let request = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(fd,mut request,8192)?
+    if !std.text.from_utf8_slice(request)?.starts_with("GET /announce?info_hash=") { fail std.Malformed { at: 0 } }
+    let body = std.bytes.Bytes.new()
+    body.push_str("d8:intervali120e5:peers6:")
+    body.push_bytes([127,0,0,1])
+    body.push_u16_be(port)
+    body.push_byte(101)
+    std.sys.Net.send(fd,"HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")?
+    std.sys.Net.send(fd,body)?
+}

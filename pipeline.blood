@@ -1,0 +1,125 @@
+namespace transfusion
+
+// Track outstanding requests across piece boundaries. Each TCP connection
+// owns its slots until verification or disconnect.
+priv struct InFlight {
+    index: u64
+    bytes: Vec<u8>
+    seen: Vec<bool>
+    sent: u64 = 0
+    got: u64 = 0
+}
+
+priv fn release_slots(book: Mutex<Book>, pending: Vec<InFlight>) {
+    book.with { mut b =>
+        for item in pending {
+            if b.state[item.index] == 1 { b.state[item.index] = 0 }
+        }
+    }
+}
+
+priv fn accept_block(mut pending: Vec<InFlight>, msg: Vec<u8>) -> Option<u64> fails { std.Malformed } {
+    if msg.len() <= 9 { fail std.Malformed { at: 0 } }
+    let index = word(msg,1)
+    let offset = word(msg,5)
+    let slot = offset/16384
+    for j in 0..pending.len() {
+        if pending[j].index != index { continue }
+        let size = pending[j].bytes.len()
+        if offset%16384 != 0 || slot >= pending[j].sent || pending[j].seen[slot] || offset >= size ||
+            msg.len()-9 != std.num.min(16384,size-offset) { fail std.Malformed { at: offset } }
+        pending[j].bytes.copy_from_slice(offset,msg,9,msg.len()-9)
+        pending[j].seen[slot] = true
+        pending[j].got += 1
+        if pending[j].got == pending[j].seen.len() { return .Some(j) }
+        return .None
+    }
+    fail std.Malformed { at: index }
+}
+
+priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>, t: Transfer,
+    mut pending: Vec<InFlight>) -> Option<InFlight>
+    needs { TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let outstanding: u64 = 0
+    for item in pending { outstanding += item.sent-item.got }
+    let window = if state.udp.enabled || t.size < 65536 { 8u64 } else { state.window }
+    let cap: u64 = if state.udp.enabled || t.size < 65536 { 1 } else { 8 }
+    while !TransferControl.stopped() {
+        while outstanding < window {
+            if pending.is_empty() || pending[pending.len()-1].sent == pending[pending.len()-1].seen.len() {
+                if pending.len() >= cap { break }
+                let slot = book.with { mut b => assign(mut b,state.bits) }
+                let .Some(i) = slot else { break }
+                let n = wire_length(t,i)
+                pending.push(InFlight { index: i, bytes: Vec.filled<u8>(n,0), seen: Vec.filled<bool>((n+16383)/16384,false) })
+            }
+            let j = pending.len()-1
+            let offset = pending[j].sent*16384
+            let n = std.num.min(16384,pending[j].bytes.len()-offset)
+            let before = std.sys.Clock.now()
+            pace(t.key,false,n,t.limit)?
+            let q = std.bytes.Bytes.new()
+            q.push_byte(6)
+            q.push_u32_be(pending[j].index.to_u32())
+            q.push_u32_be(offset.to_u32())
+            q.push_u32_be(n.to_u32())
+            wire_write(fd,mut p,mut state,q)?
+            pending[j].sent += 1
+            outstanding += 1
+            // Drain responses promptly when the limiter slows requests.
+            if std.sys.Clock.now()-before >= 10000000 { break }
+        }
+        if outstanding == 0 {
+            // Retain a usable connection while another peer owns the final
+            // pieces. A disconnect releases those assignments for retry.
+            let wait = book.with { mut b =>
+                if b.disk_error || b.done == b.goal { return false }
+                for i in 0..b.state.len() {
+                    if b.state[i] <= 1 && offered(state.bits,i) { return true }
+                }
+                false
+            }
+            if !wait { return .None }
+            std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+            continue
+        }
+        let msg = receive(fd,mut p,mut state,7)?
+        outstanding -= 1
+        if accept_block(mut pending,msg)? is .Some(j) { return pending.try_remove(j) }
+    }
+    .None
+}
+
+test "pipeline accepts interleaved blocks and rejects duplicates" {
+    let pending: Vec<InFlight> = [
+        InFlight { index: 1, bytes: [0], seen: [false], sent: 1 },
+        InFlight { index: 2, bytes: [0], seen: [false], sent: 1 }]
+    let msg: Vec<u8> = [7,0,0,0,2,0,0,0,0,44]
+    assert accept_block(mut pending,msg)? == .Some(1)
+    assert pending[1].bytes[0] == 44
+    assert (try accept_block(mut pending,msg)).is_err()
+}
+
+test "disconnect releases only unverified reservations" {
+    let book = Mutex.new(Book { state: [1,2,1], demand: [1,1,1], rarity: [1,1,1] })
+    let pending: Vec<InFlight> = [
+        InFlight { index: 0, bytes: [], seen: [] },
+        InFlight { index: 1, bytes: [], seen: [] }]
+    release_slots(book,pending)
+    let end = Mutex.into_inner(move book)
+    assert end.state[0] == 0 && end.state[1] == 2 && end.state[2] == 1
+}
+
+test "short final block may arrive first but unsolicited data is rejected" {
+    let pending: Vec<InFlight> = [
+        InFlight { index: 7, bytes: Vec.filled<u8>(16385,0), seen: [false,false], sent: 1 }]
+    let last: Vec<u8> = [7,0,0,0,7,0,0,64,0,67]
+    assert (try accept_block(mut pending,last)).is_err()
+    pending[0].sent = 2
+    assert accept_block(mut pending,last)?.is_none()
+    assert pending[0].bytes[16384] == 67
+    let first: Vec<u8> = [7,0,0,0,7,0,0,0,0]
+    first.push_bytes(Vec.filled<u8>(16384,23))
+    assert accept_block(mut pending,first)? == .Some(0)
+    assert pending[0].bytes[16383] == 23 && pending[0].bytes[16384] == 67
+}

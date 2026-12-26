@@ -1,0 +1,203 @@
+namespace transfusion
+
+@derive(std.Json)
+pub struct Preferences {
+    folder: str = ""
+    down: u64 = 0
+    up: u64 = 0
+    alt_down: u64 = 0
+    alt_up: u64 = 0
+    start: u64 = 0
+    end: u64 = 0
+    concurrent: u64 = 2
+    connections: u64 = 4
+    port: u64 = 6881
+    ratio: u64 = 100
+    idle: u64 = 60
+    seed: bool = false
+    notifications: bool = false
+    encrypted: bool = false
+    dht: bool = true
+    gateway: str = ""
+    theme: u64 = 0
+    width: u64 = 1080
+    height: u64 = 714
+    sort: u64 = 0
+    reverse: bool = false
+    inspect: bool = false
+    tab: u64 = 0
+    size_width: u64 = 155
+    speed_width: u64 = 104
+    compact: bool = false
+}
+
+priv fn scheduled(p: Preferences, hour: u64) -> bool {
+    if p.start > p.end { return hour >= p.start || hour < p.end }
+    hour >= p.start && hour < p.end
+}
+
+pub struct Budget {
+    prefs: Preferences
+    down_at: u64 = 0
+    up_at: u64 = 0
+    upload_next: Map<u64,u64> = Map.new()
+    next: Map<u64,u64> = Map.new()
+}
+
+pub shareable service Traffic {
+    fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64;
+    fn workers() -> u64;
+}
+
+pub layer Traffic.Unlimited: Traffic {
+    fn delay(_key: u64, _up: bool, _bytes: u64, _local: u64, _now: u64, _hour: u64) -> u64 { 0 }
+    fn workers() -> u64 { 4 }
+}
+
+priv fn duration(n: u64, cap: u64) -> u64 {
+    if cap == 0 { return 0 }
+    n * 1000000000 / 1024 / cap
+}
+
+priv fn reserve(mut b: Budget, key: u64, up: bool, n: u64, local: u64, now: u64, hour: u64) -> u64 {
+    let alt = scheduled(b.prefs,hour)
+    let limit = if up {
+        if alt { b.prefs.alt_up } else { b.prefs.up }
+    } else if alt { b.prefs.alt_down } else { b.prefs.down }
+    let at = if up { b.up_at } else { b.down_at }
+    let slot = if limit == 0 { now } else { std.num.max(at,now) }
+    // Reserve the per-transfer slot first. Waiting for a slow transfer
+    // must not consume future bandwidth from other transfers.
+    if local > 0 {
+        let personal = if up { b.upload_next.get(key) ?? now } else { b.next.get(key) ?? now }
+        let start = std.num.max(now,personal)
+        let next = start+duration(n,local)
+        if up { b.upload_next.insert(key,next) } else { b.next.insert(key,next) }
+        return start-now
+    }
+    if up { b.up_at = slot+duration(n,limit) } else { b.down_at = slot+duration(n,limit) }
+    slot-now
+}
+
+pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
+    fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64 {
+        std.sync.Shared.with_mutex(shared) { mut b => reserve(mut b,key,up,bytes,local,now,hour) }
+    }
+    fn workers() -> u64 { std.sync.Shared.with_mutex(shared) { mut b => b.prefs.concurrent } }
+}
+
+priv fn pace(key: u64, up: bool, bytes: u64, cap: u64)
+    needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
+    if cap > 0 { wait_budget(key,up,bytes,cap)? }
+    wait_budget(key,up,bytes,0)?
+}
+
+priv fn wait_budget(key: u64, up: bool, bytes: u64, cap: u64)
+    needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
+    let hour = if (try std.time.local(std.sys.Clock.wall())) is .Ok(dt) { dt.time.hour.to_u64() } else { 0 }
+    let wait = Traffic.delay(key,up,bytes,cap,std.sys.Clock.now(),hour)
+    while wait > 0 {
+        if TransferControl.stopped() { fail std.Malformed { at: 0 } }
+        let slice = std.num.min(wait,100000000)
+        std.sys.Clock.sleep(std.time.Duration { ns: slice.to_i64() })
+        wait -= slice
+    }
+}
+
+priv fn save_prefs(mut s: Desktop) needs { std.sys.Fs } {
+    if s.file.is_empty() || s.locked { return }
+    s.prefs.sort = s.sort
+    s.prefs.reverse = s.reverse
+    s.prefs.inspect = s.inspect
+    s.prefs.tab = s.tab
+    if (try write_private("${s.file}.prefs", std.json.encode(s.prefs))).is_err() { s.hint = "Could not save settings." }
+}
+
+priv fn get_prefs(file: str) -> Preferences needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_text("$file.prefs") ?? ""
+    std.json.decode<Preferences>(data) ?? Preferences {}
+}
+
+priv fn setting(mut v: ui.View<Action>, name: str, key: str, value: str) needs { Palette } {
+    v.row(key, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.text_box("title",name,.Fixed(177.0),.Hug,v.style(font(13.0,ui.FACE_MEDIUM,SUB)))
+        let spec = input_style(mut v)
+        v.field("setting",name,value,spec) { move text => Action.Change { field: key.clone(), value: move text } }
+    }
+}
+
+priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    let p = s.prefs
+    v.scroll("prefs", ui.Box { h: .Fixed(306.0), gap: 9.0 }) { mut v =>
+        v.row("header",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            label(mut v,"title","Settings",18.0,INK)
+            space(mut v)
+            tool(mut v,"theme",if p.theme == 0 { "Dark" } else if p.theme == 1 { "Light" } else { "System" },90.0)
+            tool(mut v,"density",if p.compact { "Compact" } else { "Comfortable" },110.0)
+            tool(mut v,"save","Done",70.0)
+        }
+        setting(mut v,"Download folder","folder",p.folder)
+        v.row("toggles",ui.Box { gap: 7.0 }) { mut v =>
+            tool(mut v,"mse",if p.encrypted { "Require MSE" } else { "TCP / uTP" },0.0)
+            tool(mut v,"dht",if p.dht { "DHT on" } else { "DHT off" },0.0)
+            tool(mut v,"seed",if p.seed { "Auto-seed on" } else { "Auto-seed off" },0.0)
+            tool(mut v,"notify",if p.notifications { "Notifications on" } else { "Notifications off" },0.0)
+        }
+        if p.encrypted { label(mut v,"mse-note","Requires encrypted TCP peer connections · legacy MSE does not provide anonymity or authentication.",12.0,SUB) }
+        label(mut v,"help","Speeds in KiB/s · 0 means unlimited. Equal schedule hours disable scheduled limits.",12.0,SUB)
+        setting(mut v,"Download limit","down","${p.down}")
+        setting(mut v,"Upload limit","up","${p.up}")
+        setting(mut v,"Schedule starts (0–23)","start","${p.start}")
+        setting(mut v,"Schedule ends (0–23)","end","${p.end}")
+        setting(mut v,"Scheduled download","alt_down","${p.alt_down}")
+        setting(mut v,"Scheduled upload","alt_up","${p.alt_up}")
+        setting(mut v,"Parallel transfers (1–4)","queue","${p.concurrent}")
+        setting(mut v,"Peers per transfer (1–4)","connections","${p.connections}")
+        setting(mut v,"Size column width","size-width","${p.size_width}")
+        setting(mut v,"Speed column width","speed-width","${p.speed_width}")
+        setting(mut v,"Listening port","port","${p.port}")
+        setting(mut v,"Seed ratio (%)","ratio","${p.ratio}")
+        setting(mut v,"Idle minutes","idle","${p.idle}")
+        setting(mut v,"NAT-PMP router IPv4","gateway",p.gateway)
+        label(mut v,"note","Seeding shares completed files with peers. Network and queue changes apply to new jobs.",12.0,SUB)
+    }
+}
+
+priv fn change_setting(mut s: Desktop, key: str, value: str) {
+    let n = std.num.min(100000000, std.num.parse_u64(value) ?? 0)
+    if key == "size-width" { s.prefs.size_width = n }
+    if key == "speed-width" { s.prefs.speed_width = n }
+    if key == "folder" { s.prefs.folder = value.clone() }
+    if key == "down" { s.prefs.down = n }
+    if key == "up" { s.prefs.up = n }
+    if key == "alt_down" { s.prefs.alt_down = n }
+    if key == "alt_up" { s.prefs.alt_up = n }
+    if key == "start" { s.prefs.start = std.num.min(23,n) }
+    if key == "end" { s.prefs.end = std.num.min(23,n) }
+    if key == "queue" { s.prefs.concurrent = std.num.clamp(n,1,4) }
+    if key == "connections" { s.prefs.connections = std.num.clamp(n,1,4) }
+    if key == "port" { s.prefs.port = std.num.clamp(n,1,65535) }
+    if key == "ratio" { s.prefs.ratio = n }
+    if key == "idle" { s.prefs.idle = n }
+    if key == "gateway" { s.prefs.gateway = value.clone() }
+    if chosen(s) is .Some(i) {
+        if key == "row_down" { s.rows[i].down_limit = n }
+        if key == "row_up" { s.rows[i].up_limit = n }
+        if key == "row_ratio" { s.rows[i].ratio = n }
+    }
+}
+
+test "limits are shared across workers and schedules cross midnight" {
+    let b = Budget { prefs: Preferences { down: 8, start: 21, end: 6, alt_down: 1 } }
+    assert reserve(mut b,1,false,1024,0,0,23) == 0
+    assert reserve(mut b,2,false,1024,0,0,2) == 1000000000
+    assert !scheduled(b.prefs, 14)
+}
+
+test "per-transfer reservations do not block uploads or other downloads" {
+    let b = Budget { prefs: Preferences { down: 1 } }
+    assert reserve(mut b,1,false,1024,1,0,0) == 0
+    assert reserve(mut b,1,false,1024,1,0,0) == 1000000000
+    assert reserve(mut b,1,true,1024,1,0,0) == 0
+    assert reserve(mut b,2,false,1024,0,0,0) == 0
+}

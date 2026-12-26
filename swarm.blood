@@ -1,0 +1,355 @@
+namespace transfusion
+
+// States: missing, assigned, verified, excluded. The mutex protects only
+// scheduling and counters. Hashing, socket and file I/O run outside the lock.
+priv struct Book {
+    proofs: Vec<u8> = []
+    state: Vec<u8>
+    demand: Vec<u64>
+    rarity: Vec<u64>
+    file_done: Vec<u64> = []
+    done: u64 = 0
+    goal: u64 = 0
+    connections: Map<str,str> = Map.new()
+    online: u64 = 0
+    disk_error: bool = false
+    rate: MeterSample = MeterSample {}
+    reported: u64 = 0
+    backups: Vec<str> = []
+    contacted: Vec<str> = []
+    refreshing: bool = false
+    candidates: Vec<std.sys.SocketAddr> = []
+    candidate: u64 = 0
+    next: u64 = 0
+    pex: Vec<std.sys.SocketAddr> = []
+}
+
+priv fn offered(bits: Vec<u8>, i: u64) -> bool {
+    let top: u8 = 128
+    bits.is_empty() || (i/8 < bits.len() && bits[i/8] & (top >> (i%8).to_u8()) != 0)
+}
+
+priv fn assign(mut b: Book, bits: Vec<u8>) -> Option<u64> {
+    if b.disk_error || b.done == b.goal { return .None }
+    let best = b.state.len()
+    for j in 0..b.state.len() {
+        let i = (j+b.next)%b.state.len()
+        if b.state[i] != 0 || !offered(bits,i) { continue }
+        if best == b.state.len() || b.demand[i] > b.demand[best] ||
+            (b.demand[i] == b.demand[best] && b.rarity[i] < b.rarity[best]) { best = i }
+        if b.demand[i] == 2 && b.rarity[i] == 1 { break }
+    }
+    if best == b.state.len() { return .None }
+    b.state[best] = 1
+    b.next = best + 1
+    .Some(best)
+}
+
+priv fn register_peer(mut b: Book, bits: Vec<u8>, add: bool) {
+    if add { b.online += 1 } else { b.online -= 1 }
+    for i in 0..b.rarity.len() {
+        if offered(bits,i) {
+            if add { b.rarity[i] += 1 } else { b.rarity[i] -= 1 }
+        }
+    }
+}
+
+priv fn playbook(t: Transfer, m: Magnet, size: u64, count: u64) -> Book {
+    let b = Book { file_done: Vec.filled<u64>(t.members.len(),0), state: Vec.filled<u8>(count, 0), rarity: Vec.filled<u64>(count, 0), demand: Vec.filled<u64>(count, 0) }
+    if !t.omitted.is_empty() { b.proofs = Vec.filled<u8>(32*count,0) }
+    if t.members.is_empty() { b.demand = Vec.filled<u64>(count, 1) }
+    let offset: u64 = 0
+    let aligned: u64 = 0
+    for j in 0..t.members.len() {
+        let end = offset + t.members[j].length
+        if end > offset && !m.omitted.contains(j) && !t.members[j].padding {
+            let priority: u64 = if m.priority.contains(j) { 2 } else { 1 }
+            let first = if t.lengths.is_empty() { offset/size } else { aligned }
+            let limit = if t.lengths.is_empty() { (end-1)/size+1 } else { aligned+(end-offset+size-1)/size }
+            for i in first..limit { b.demand[i] = std.num.max(b.demand[i], priority) }
+        }
+        aligned += (end-offset+size-1)/size
+        offset = end
+    }
+    for i in 0..count {
+        if b.demand[i] == 0 { b.state[i] = 3 }
+        else { b.goal += wire_length(t,i) }
+    }
+    b
+}
+
+priv fn scan_saved(fd: std.os.Fd, mut b: Book, t: Transfer, hashes: [u8]) needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
+    let length = std.sys.Fs.stat_fd(fd)?.len
+    let buf = std.bytes.Bytes.new()
+    for i in 0..b.state.len() {
+        if TransferControl.stopped() { break }
+        let at = offset_for(t,i)
+        let n = wire_length(t,i)
+        if b.state[i] == 3 || (t.members.is_empty() && at+n > length) { continue }
+        buf.clear()
+        let saved = read_piece(t,fd,at,n,mut buf)?
+        let ok = saved && check_data(t,hashes,i,buf)
+        if !ok && !t.members.is_empty() && at+n <= length {
+            buf.clear()
+            if std.sys.Fs.read_at(fd,at,n,mut buf)? == n && check_data(t,hashes,i,buf) {
+                write_piece(t,fd,at,buf)?
+                ok = true
+            }
+        }
+        if ok {
+            if !t.omitted.is_empty() { put_proof(mut b,i,selected_proof(t,at,buf)) }
+            b.state[i] = 2
+            record_piece(mut b,t,at,n)
+        }
+    }
+    if length > t.total { std.sys.Fs.truncate(fd, t.total)? }
+}
+
+priv fn release_peer(book: Mutex<Book>, bits: Vec<u8>, peer: Session, endpoint: str) {
+    book.with { mut b =>
+        register_peer(mut b, bits, false)
+        let _ = b.connections.remove(endpoint)
+        if !peer.private_swarm { merge(mut b.pex, peer.pex) }
+    }
+}
+
+priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, out: std.os.Fd, book: Mutex<Book>,
+    base: Transfer, hashes: [u8], updates: std.sync.Channel<Update>, endpoint: str)
+    needs { Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    wire_write(fd,mut p,mut state,[2])?
+    if !state.unchoked { let _ = receive(fd, mut p, mut state, 1)? }
+    let bits = state.bits.clone()
+    let transport = if state.udp.enabled { "uTP" } else if !state.tx.s.is_empty() { "MSE" } else { "TCP" }
+    let client = state.remote.clone()
+    book.with { mut b =>
+        register_peer(mut b, bits, true)
+        b.connections.insert(endpoint.clone(),"$transport · $client")
+    }
+    defer release_peer(book, bits, state, endpoint)
+    let t = base.clone()
+    t.peer = endpoint.clone()
+    let pending: Vec<InFlight> = []
+    defer release_slots(book,pending)
+    let exchanged = false
+    let downloaded: u64 = 0
+    let meter = MeterSample { at: std.sys.Clock.now() }
+    while !TransferControl.stopped() {
+        if !exchanged && !state.private_swarm && state.pex_code > 0 {
+            let packet = book.with { mut b => peer_list(b,endpoint,state.pex_code) }
+            if !packet.is_empty() {
+                wire_write(fd,mut p,mut state,packet)?
+                exchanged = true
+            }
+        }
+        let next = next_piece(fd,mut p,mut state,book,t,mut pending)?
+        let .Some(item) = move next else { break }
+        let i = item.index
+        let at = offset_for(t,i)
+        let buf = move item.bytes
+        let n = buf.len()
+        if !check_data(t,hashes,i,buf) {
+            book.with { mut b => b.state[i] = 0 }
+            fail std.Malformed { at: 0 }
+        }
+        if TransferControl.stopped() { break }
+        write_piece(t,out,at,buf) catch {
+            e => {
+                book.with { mut b => b.disk_error = true }
+                fail e
+            }
+        }
+        let proof = if t.omitted.is_empty() { Vec.new<u8>() } else { selected_proof(t,at,buf) }
+        downloaded += n
+        let now = std.sys.Clock.now()
+        let speed = sample_speed(mut meter,now,downloaded)
+        let additional = std.mem.take(mut state.pex)
+        book.with { mut b =>
+            if !state.private_swarm && !additional.is_empty() {
+                merge(mut b.candidates,additional)
+            }
+            b.connections.insert(endpoint.clone(),"$transport · $client · ↓ $speed KiB/s")
+            b.state[i] = 2
+            put_proof(mut b,i,proof)
+            record_piece(mut b,t,at,n)
+            let instant = std.sys.Clock.now()
+            if instant-b.reported < 250000000 && b.done != b.goal { return }
+            b.reported = instant
+            let rate = sample_speed(mut b.rate,instant,b.done)
+            if t.key > 0 { t.file_done = b.file_done.clone() }
+            t.connected.clear()
+            for address in b.connections.keys() {
+                let summary = b.connections.get(address) ?? ""
+                t.connected.push("$address  $summary")
+            }
+            t.done = b.done
+            t.peers = b.online
+            progress(t,rate,updates) ?? ()
+        }
+    }
+}
+
+priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: Vec<u8>, hashes: [u8], updates: std.sync.Channel<Update>)
+    needs { std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let fd = dial(addr)?
+    defer std.sys.Net.close_quiet(move fd)
+    let p = watch(fd)?
+    defer release(mut p)
+    let session = Session { private_swarm: (number(info,"private") ?? 0) == 1 }
+    if m.encrypted {
+        let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
+        negotiate(fd,mut p,mut session,m.hash,secret)?
+    }
+    let _ = metadata(fd, mut p, mut session, m.hash, id, info)?
+    let out = std.sys.Fs.open(t.tmp, .ReadWriteNoFollow)?
+    defer std.sys.Fs.close_quiet(move out)
+    pump_peer(fd, mut p, mut session, out, book, t, hashes, updates, addr.text())?
+}
+
+priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: Vec<u8>, hashes: [u8], updates: std.sync.Channel<Update>)
+    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    while !TransferControl.stopped() {
+        let candidate: Option<std.sys.SocketAddr> = book.with { mut b =>
+            if b.disk_error || b.done == b.goal || b.candidate >= b.candidates.len() { return .None }
+            b.candidate += 1
+            .Some(b.candidates[b.candidate-1])
+        }
+        let .Some(addr) = candidate else {
+            let source = book.with { mut b => backup_tracker(mut b,t.size) }
+            let .Some(host) = source else { return }
+            if host.is_empty() { std.sys.Clock.sleep(std.time.Duration { ns: 200000000 }); continue }
+            let seconds: u64 = 0
+            let more = discover(host,m,id,mut seconds)
+            book.with { mut b =>
+                merge_public(mut b.candidates,more)
+                b.refreshing = false
+            }
+            continue
+        }
+        extra(addr, m, id, book, t, info, hashes, updates) ?? ()
+    }
+}
+
+test "rarest eligible piece first and no duplicate assignments" {
+    let b = Book { state: [0,0,0], demand: [1,1,1], rarity: [2,1,1], goal: 9 }
+    assert assign(mut b, [192]) == .Some(1)
+    assert assign(mut b, [192]) == .Some(0)
+    assert assign(mut b, [192]).is_none()
+}
+
+priv fn record_piece(mut b: Book, t: Transfer, at: u64, n: u64) {
+    b.done += n
+    for j in first_member(t.members,at)..t.members.len() {
+        let f = t.members[j]
+        if f.start >= at+n { break }
+        if stored_member(t,j) {
+            b.file_done[j] += std.num.min(at+n,f.start+f.length)-std.num.max(at,f.start)
+        }
+    }
+}
+
+test "out of order piece progress crosses files and skips omitted members" {
+    let t = Transfer { key: 1, path: "", omitted: [1], members: [
+        Member { relative: "a", length: 5 }, Member { relative: "b", start: 5, length: 2 },
+        Member { relative: "c", start: 7, length: 9 }] }
+    let b = Book { state: [], rarity: [], demand: [], file_done: [0,0,0] }
+    record_piece(mut b,t,4,8)
+    assert b.file_done[0] == 1 && b.file_done[1] == 0 && b.file_done[2] == 5
+}
+
+// Advertise only other live public endpoints in this same swarm.
+priv fn peer_list(book: Book, current: str, code: u8) -> Vec<u8> {
+    let peers = std.bytes.Bytes.new()
+    for key in book.connections.keys() {
+        if key == current { continue }
+        let .Ok(address) = try std.sys.SocketAddr.parse(key) else { continue }
+        let .V4(ip) = address.ip() else { continue }
+        if !public_peer(address) { continue }
+        let a = ip.octets()
+        peers.push_bytes(a)
+        peers.push_u16_be(address.port())
+    }
+    if peers.len() == 0 { return [] }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes([20,code])
+    out.push_str("d5:added${peers.len()}:")
+    out.push_bytes(peers)
+    out.push_str("7:added.f${peers.len()/6}:")
+    out.push_bytes(Vec.filled<u8>(peers.len()/6,0))
+    out.push_str("7:dropped0:e")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "peer exchange omits our recipient and local addresses" {
+    let b = Book { state: [], demand: [], rarity: [] }
+    b.connections.insert("127.0.0.1:5555","x")
+    b.connections.insert("192.168.1.1:5000","y")
+    b.connections.insert("203.0.113.8:5050","z")
+    assert peer_list(b,"203.0.113.8:5050",3).is_empty()
+    let message = peer_list(b,"127.0.0.1:5555",3)
+    assert message[1] == 3 && binary(message[2..message.len()],"added")?.len == 6
+}
+
+// A single meter per swarm prevents peers from publishing inconsistent totals.
+@derive(Copy)
+priv struct MeterSample {
+    at: u64 = 0
+    bytes: u64 = 0
+    rate: u64 = 0
+}
+
+priv fn sample_speed(mut m: MeterSample, now: u64, bytes: u64) -> u64 {
+    let elapsed = now-m.at
+    if elapsed < 1000000000 { return m.rate }
+    let current = (bytes-m.bytes)*1000000/(elapsed/1000)/1024
+    m.rate = if elapsed >= 4000000000 || m.rate == 0 { current } else { (m.rate+current)/2 }
+    m.bytes = bytes
+    m.at = now
+    m.rate
+}
+
+test "a departed fast peer stops inflating ETA estimates" {
+    let m = MeterSample { bytes: 2048 }
+    assert sample_speed(mut m,1000000000,1026048) == 1000
+    assert sample_speed(mut m,2000000000,1128448) == 550
+    assert sample_speed(mut m,7000000000,1640448) == 100
+}
+
+priv fn public_peer(address: std.sys.SocketAddr) -> bool {
+    if address.ip() is .V6(ip) {
+        let bytes = ip.octets()
+        return bytes[0] >= 32 && bytes[0] < 64
+    }
+    let .V4(ip) = address.ip() else { return false }
+    let a = ip.octets()
+    !(a[0] == 0 || a[0] == 10 || a[0] == 127 || a[0] >= 224 ||
+        (a[0] == 169 && a[1] == 254) || (a[0] == 192 && a[1] == 168) ||
+        (a[0] == 100 && a[1] >= 64 && a[1] < 128) || (a[0] == 172 && a[1] >= 16 && a[1] < 32))
+}
+
+priv fn merge_public(mut peers: Vec<std.sys.SocketAddr>, offered: Vec<std.sys.SocketAddr>) {
+    for address in offered {
+        if peers.len() >= 128 { break }
+        if public_peer(address) && !peers.contains(address) { peers.push(address) }
+    }
+}
+
+// A backup is claimed once, outside the connection loop's critical section.
+// Wait for another worker's announce without holding the scheduling mutex.
+priv fn backup_tracker(mut b: Book, size: u64) -> Option<str> {
+    if b.disk_error || b.done >= b.goal || b.goal-b.done <= 8*size { return .None }
+    if b.candidate < b.candidates.len() || b.refreshing { return .Some("") }
+    if b.backups.is_empty() || b.online == 0 || b.candidates.len() >= 128 { return .None }
+    let .Some(host) = b.backups.try_remove(0) else { return .None }
+    b.refreshing = true
+    b.contacted.push(host.clone())
+    .Some(move host)
+}
+
+test "idle workers share a single backup announce while a transfer is active" {
+    let b = Book { state: [], demand: [], rarity: [], online: 1, goal: 1000, backups: ["tracker:1234"] }
+    assert backup_tracker(mut b,10) == .Some("tracker:1234")
+    assert backup_tracker(mut b,10) == .Some("")
+    b.refreshing = false
+    assert backup_tracker(mut b,10).is_none()
+    assert b.contacted.len() == 1
+}

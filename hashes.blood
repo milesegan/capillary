@@ -1,0 +1,64 @@
+namespace transfusion
+
+// Request complete piece layers in aligned batches. tree_layout authenticates
+// the assembled layer against the file root before scheduling any data.
+priv fn depth_for(size: u64) -> u64 {
+    let depth: u64 = 0
+    let w: u64 = 16384
+    while w < size { depth += 1; w *= 2 }
+    depth
+}
+
+priv fn request_layers(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, info: Vec<u8>, size: u64)
+    -> Vec<u8> needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    if size < 16384 || size > 16777216 || size & (size-1) != 0 { fail std.Malformed { at: 0 } }
+    let plan = Layout { collect: true }
+    let pos = field(info,0,"file tree")?
+    tree_entry(info,mut pos,"",0,size,Map.new(),mut plan)?
+    let layers = std.bytes.Bytes.new()
+    layers.push_byte(100)
+    for key in plan.missing.keys() {
+        let count = plan.missing.get(key) ?? 0
+        let root = std.enc.hex_decode_vec(key)?
+        layers.push_str("32:")
+        layers.push_bytes(root)
+        layers.push_str("${32*count}:")
+        let start: u64 = 0
+        while start < count {
+            let batch: u64 = 2
+            while batch < 512 && batch < count-start { batch *= 2 }
+            let q = std.bytes.Bytes.new()
+            q.push_byte(21)
+            q.push_bytes(root)
+            q.push_u32_be(depth_for(size).to_u32())
+            q.push_u32_be(start.to_u32())
+            q.push_u32_be(batch.to_u32())
+            q.push_u32_be(0)
+            wire_write(fd,mut p,mut state,q)?
+            let msg = receive(fd,mut p,mut state,22)?
+            let n = std.num.min(batch,count-start)
+            if msg.len() < 49+n*32 || std.enc.hex_str(msg[1..49]) != std.enc.hex_str(q.view_of()[1..49]) { fail std.Malformed { at: start } }
+            layers.push_bytes(msg[49..49+n*32])
+            start += n
+        }
+    }
+    layers.push_byte(101)
+    std.bytes.Bytes.into_vec(move layers)
+}
+
+priv fn hash_answer(q: [u8], layers: Vec<u8>, size: u64) -> Vec<u8> fails { std.Malformed } {
+    let start = word(q,37)
+    let n = word(q,41)
+    let map = layers_map(layers)?
+    let reply: Vec<u8> = [23]
+    reply.push_bytes(q[1..49])
+    if n < 2 || n > 512 || n & (n-1) != 0 || start%n != 0 || word(q,33) != depth_for(size) || word(q,45) != 0 { return reply }
+    let .Some(layer) = map.lookup(std.enc.hex_str(q[1..33])) else { return reply }
+    if start*32 >= layer.len() { return reply }
+    reply[0] = 22
+    reply.push_bytes(layer[start*32..std.num.min(layer.len(),(start+n)*32)])
+    let pad = Vec.filled<u8>(32,0)
+    for _ in 0..depth_for(size) { pad = pair_hash(pad,pad) }
+    while reply.len() < 49+n*32 { reply.push_bytes(pad) }
+    reply
+}

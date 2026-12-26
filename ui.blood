@@ -1,0 +1,404 @@
+namespace transfusion
+
+priv struct Transfer {
+    tree: str = ""
+    lengths: Vec<u64> = []
+    widths: Vec<u64> = []
+    offsets: Vec<u64> = []
+    omitted: Vec<u64> = []
+    tmp: str = ""
+    limit: u64 = 0
+    size: u64 = 0
+    goal: u64 = 0
+    extra_peers: Vec<std.sys.SocketAddr> = []
+    cache: str = ""
+    contacted: Vec<str> = []
+    tracker: str = ""
+    peer: str = ""
+    peers: u64 = 0
+    connected: Vec<str> = []
+    endpoints: Vec<str> = []
+    availability: u64 = 0
+    interval: u64 = 0
+    members: Vec<Member> = []
+    key: u64
+    path: str
+    file_done: Vec<u64> = []
+    done: u64 = 0
+    total: u64 = 0
+    disk_error: bool = false
+}
+
+priv fn progress(t: Transfer, rate: u64, updates: std.sync.Channel<Update>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bar = ""
+    let pct = t.done * 100 / std.num.max(1,t.goal)
+    for i in 0..25 {
+        bar.push(if i < pct / 4 { "█" } else { "·" })
+    }
+    if t.key != 0 {
+        report(updates, t, "Downloading", rate, false, false)
+        return
+    }
+    std.sys.Stdio.write_out("\r  [$bar]  $pct%   ${t.done} / ${t.goal} bytes   $rate KiB/s      ")?
+}
+
+priv fn safe_name(s: str) -> bool {
+    component(s) && !s.starts_with(".") && s.len() <= 240
+}
+
+priv struct Contest {
+    pending: Vec<u64> = []
+    winner: u64 = std.u64.MAX
+    next: u64 = 0
+    ok: bool = false
+    result: Option<Transfer> = .None
+}
+
+priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], out: std.os.Fd, base: Transfer, updates: std.sync.Channel<Update>, directory: str)
+    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    while !TransferControl.stopped() {
+        let cursor = race.with { mut r =>
+            if r.winner != std.u64.MAX || r.next >= peers.len() { return peers.len() }
+            r.pending.push(r.next)
+            r.next += 1
+            r.next-1
+        }
+        if cursor == peers.len() { return }
+        let t = base.clone()
+        t.peer = peers[cursor].text()
+        if t.key != 0 { report(updates,t,"Connecting · ${cursor+1}/${peers.len()}",0,false,false) }
+        let result: Option<()> = try fetch(peers[cursor],m,peers,cursor,id,out,mut t,updates,directory,race)
+        let stop = race.with { mut r =>
+            if r.winner == std.u64.MAX {
+                for i in 0..r.pending.len() {
+                    if r.pending[i] == cursor { let _ = r.pending.try_remove(i); break }
+                }
+            }
+            if r.winner == cursor {
+                r.ok = result.is_some()
+                r.result = .Some(t.clone())
+            }
+            r.winner != std.u64.MAX
+        }
+        if stop { return }
+    }
+}
+
+priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], out: std.os.Fd, mut t: Transfer, updates: std.sync.Channel<Update>, directory: str) -> (bool,u64)
+    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let race = Mutex.new(Contest { next: cursor })
+    let base = t.clone()
+    scope {
+        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race,m,peers,id,out,base,updates,directory) } }
+        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race,m,peers,id,out,base,updates,directory) } }
+        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race,m,peers,id,out,base,updates,directory) } }
+        lane(race,m,peers,id,out,base,updates,directory)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move b)
+        std.tasks.Task.join_ok(move c)
+    }
+    let end = Mutex.into_inner(move race)
+    if end.result is .Some(last) { t = last.clone() }
+    (end.ok,end.next)
+}
+
+priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], out: std.os.Fd, mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>)
+    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let udp = false
+    let fd = dial(addr) catch {
+        _ => { if m.encrypted { fail std.Malformed { at: 0 } }; udp = true; std.sys.dial_udp(addr)? }
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session { v2: m.v2.clone(), private_swarm: m.private_swarm }
+    if m.encrypted {
+        let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
+        negotiate(fd,mut p,mut state,m.hash,secret)?
+    }
+    if udp {
+        state.udp.enabled = true
+        state.udp.id = (word(id,8)+stamp())%65536
+        if peers.len() > 4 {
+            packet_out(fd,state.udp,4,[])?
+            if !packet_in(fd,mut p,mut state.udp,true,1)? { fail std.Malformed { at: 0 } }
+            state.udp.seq += 1
+        } else { transmit(fd,mut p,mut state.udp,4,[])? }
+    }
+    defer { if udp { packet_out(fd,state.udp,1,[]) ?? () } }
+    let info = metadata(fd, mut p, mut state, m.hash, id, m.info)?
+    let end: u64 = 0
+    skip(info, mut end, 0)?
+    if end != info.len() { fail std.Malformed { at: 0 } }
+    state.private_swarm = (number(info,"private") ?? 0) == 1
+    let size = number(info, "piece length")?
+    let layers = if !m.v2.is_empty() && m.layers.is_empty() {
+        request_layers(fd,mut p,mut state,info,size)?
+    } else { m.layers.clone() }
+    let plan = describe(info,layers)?
+    let first = race.with { mut r =>
+        if r.winner != std.u64.MAX { return false }
+        r.winner = cursor
+        true
+    }
+    if !first { fail std.Malformed { at: 0 } }
+    let total = plan.total
+    if size == 0 || size > 16777216 || total == 0 { fail std.Malformed { at: 0 } }
+    let hashes: Vec<u8> = []
+    if plan.lengths.is_empty() { hashes.push_bytes(binary(info, "pieces")?) }
+    else { hashes = move plan.digests }
+    let count = if plan.lengths.is_empty() { (total-1)/size+1 } else { plan.lengths.len() }
+    if count > 209715 { fail std.Malformed { at: 0 } }
+    t.lengths = move plan.lengths
+    t.widths = move plan.widths
+    t.omitted = m.omitted.clone()
+    if t.path.is_empty() {
+        let name = std.text.from_utf8_slice(binary(info, "name")?)?
+        t.path = if safe_name(name) { name.clone() } else { "${std.enc.hex_str(m.hash)}.download" }
+    }
+    if t.key != 0 && !t.path.starts_with("/") { t.path = std.path.join(directory, t.path) }
+    t.disk_error = true
+    if !t.cache.is_empty() && !layers.is_empty() { write_private("${t.cache}.layers",layers)? }
+    if !t.cache.is_empty() { write_private(t.cache, info)? }
+    t.disk_error = false
+    t.members = move plan.members
+    t.total = total
+    if m.preview { return }
+    set_offsets(mut t)
+    if !t.members.is_empty() { t.tree = "${t.tmp}.files" }
+    t.disk_error = true
+    prepare_tree(t)?
+    t.disk_error = false
+    t.size = size
+    let b = playbook(t, m, size, count)
+    t.goal = b.goal
+    report(updates, t, "Checking saved pieces", 0, false, false)
+    t.disk_error = true
+    scan_saved(out, mut b, t, hashes)?
+    t.disk_error = false
+    if TransferControl.stopped() { fail std.Malformed { at: 0 } }
+    t.done = b.done
+    t.file_done = b.file_done.clone()
+    if b.done == b.goal {
+        t.disk_error = true
+        if !b.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs",b.proofs)? }
+        t.disk_error = false
+        return
+    }
+    report(updates, t, "Waiting for seed", 0, false, false)
+    if t.key == 0 { std.sys.Stdio.write_out("  Metadata verified   $count pieces   $total bytes\n  Saving to ${t.path}\n")? }
+    b.rate = MeterSample { at: std.sys.Clock.now(), bytes: b.done }
+    let snapshot = t.clone()
+    // The other metadata probes may be the only peers with missing pieces.
+    // Keep their addresses eligible once the winning probe starts downloading.
+    b.candidates = peers.clone()
+    b.candidate = race.with { mut r =>
+        for index in r.pending {
+            if index != cursor { b.candidates.push(peers[index]) }
+        }
+        r.next
+    }
+    b.contacted = t.contacted.clone()
+    if !state.private_swarm {
+        for host in m.trackers {
+            if !b.contacted.contains(host) && !b.backups.contains(host) && b.backups.len() < 8 { b.backups.push(host.clone()) }
+        }
+    }
+    let book = Mutex.new(move b)
+    scope {
+        let a = fork { if m.parallel > 1 { helper(m, id, book, snapshot, info, hashes, updates) } }
+        let c = fork { if m.parallel > 2 { helper(m, id, book, snapshot, info, hashes, updates) } }
+        let d = fork { if m.parallel > 3 { helper(m, id, book, snapshot, info, hashes, updates) } }
+        pump_peer(fd, mut p, mut state, out, book, snapshot, hashes, updates, addr.text()) ?? ()
+        helper(m,id,book,snapshot,info,hashes,updates)
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move c)
+        std.tasks.Task.join_ok(move d)
+    }
+    let end_state = Mutex.into_inner(move book)
+    t.contacted = move end_state.contacted
+    t.file_done = move end_state.file_done
+    t.done = end_state.done
+    t.peers = 0
+    t.disk_error = end_state.disk_error
+    if !state.private_swarm { merge(mut t.extra_peers, end_state.pex) }
+    if t.done < end_state.goal { fail std.Malformed { at: 0 } }
+    t.disk_error = true
+    if !end_state.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs",end_state.proofs)? }
+    t.disk_error = false
+}
+
+priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cache: str, updates: std.sync.Channel<Update>) -> u8
+    needs { Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let id = std.bytes.Bytes.new()
+    id.push_str("-TF0100-")
+    id.push_bytes(std.sys.Random.bytes(12)?)
+    let tmp = if key == 0 {
+        "${path}.transfusion-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.part"
+    } else { partial(directory, token) }
+    let out = std.sys.Fs.open(tmp, if key == 0 { .ReadWriteCreateNew } else { .ReadWriteCreateNoFollow })?
+    defer std.sys.Fs.close_quiet(move out)
+    let stat = std.sys.Fs.stat_fd(out)?
+    if stat.kind != .File || stat.nlink > 1 {
+        fail std.sys.IoError { kind: .Invalid, path: tmp.clone() }
+    }
+    let t = Transfer { key, limit: m.limit, tmp: tmp.clone(), cache: cache.clone(), path: path.clone() }
+    let trackers = m.trackers.clone()
+    if m.dht && !m.private_swarm && trackers.is_empty() { trackers.push("DHT") }
+    for host in trackers {
+        if TransferControl.stopped() || updates.is_closed() { break }
+        if t.contacted.contains(host) { continue }
+        t.contacted.push(host.clone())
+        t.tracker = host.clone()
+        report(updates, t, "Finding peers", 0, false, false)
+        if key == 0 { std.sys.Stdio.write_out("  Tracker   $host\n")? }
+        let peers = discover(host, m, id, mut t.interval)
+        // Avoid waiting behind contiguous runs of addresses returned by a tracker.
+        if peers.len() > 4 {
+            let entropy = std.sys.Random.bytes(peers.len())?
+            for i in 1..peers.len() {
+                let j = entropy[i].to_u64()%(i+1)
+                let temp = peers[i]
+                peers[i] = peers[j]
+                peers[j] = temp
+            }
+        }
+        if key == 0 { std.sys.Stdio.write_out("  Peers found   ${peers.len()}\n")? }
+        t.endpoints.clear()
+        for a in peers { t.endpoints.push(a.text()) }
+        let next: u64 = 0
+        while next < peers.len() {
+            let peer = peers[next]
+            let cursor = next
+            next += 1
+            t.peer = peer.text()
+            if TransferControl.stopped() || updates.is_closed() { break }
+            report(updates, t, "Connecting", 0, false, false)
+            if key == 0 { std.sys.Stdio.write_out("  Connecting    ${peer.text()}\n")? }
+            let (success,after) = compete(m,peers,cursor,id,out,mut t,updates,directory)
+            next = after
+            merge(mut peers, t.extra_peers)
+            if success && m.preview {
+                if !TransferControl.commit() { return 3 }
+                let _ = updates.try_send(Update { key, paused: true, name: t.path.clone(), total: t.total, status: "Choose files, then resume" })
+                return 0
+            }
+            if success {
+                if key == 0 { std.sys.Stdio.write_out("\n  Verified all pieces\n")? }
+                if !t.members.is_empty() { report(updates, t, "Saving files", 0, false, false) }
+                let stage = "${tmp}.${std.enc.hex_str(std.sys.Random.bytes(8)?)}.folder"
+                let saved = publish(out, tmp, t, stage) catch {
+                    e => {
+                        if key == 0 { std.sys.Stdio.eprintln("  Could not publish ${t.path}. Verified file retained at $tmp") }
+                        if key != 0 {
+                            report(updates, t, "Cannot save · check filename or permissions", 0, true, true)
+                            return 1
+                        }
+                        fail e
+                    }
+                }
+                if !saved { return 3 }
+                if !finish_publication(t,updates) && key == 0 { std.sys.Stdio.eprintln("Saved ${t.path}, but could not remove $tmp") }
+                if key == 0 { std.sys.Stdio.write_out("  Complete      ${t.path}\n")? }
+                return 0
+            }
+            if t.disk_error {
+                if !TransferControl.commit() { return 3 }
+                if key == 0 { std.sys.Stdio.eprintln("  Write failed at $tmp") }
+                report(updates, t, "Disk error", 0, true, true)
+                return 1
+            }
+            if key == 0 { std.sys.Stdio.eprintln("  Peer unavailable or incompatible. Trying next peer.") }
+        }
+    }
+    if key == 0 { std.sys.Fs.remove(tmp)?; if !t.tree.is_empty() { std.sys.Fs.remove_tree(t.tree)? } }
+    if updates.is_closed() || !TransferControl.commit() {
+        return 3
+    }
+    report(updates, t, "No compatible seed", 0, true, true)
+    if key == 0 { std.sys.Stdio.eprintln("  Download incomplete. Need a reachable Tracker and a compatible seed.") }
+    1
+}
+
+priv fn run() -> u8 needs { Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--make-icon" { make_icon()?; return 0 }
+    if args.len() > 0 && args[0] == "--fixture" {
+        let result: Option<()> = try serve()
+        return if result.is_some() { 0 } else { 1 }
+    }
+    std.sys.Stdio.write_out("\n  TRANSFUSION   /   BitTorrent\n  ──────────────────────────────────────────\n")?
+    let encrypted = !args.is_empty() && args[0] == "--mse"
+    if encrypted { let _ = args.try_remove(0) }
+    if args.is_empty() || args.len() > 2 || (args.len() > 0 && args[0] == "--help") {
+        std.sys.Stdio.write_out("  transfusion 'magnet:?xt=urn:btih:…&tr=udp://…' [output-path]\n  Files and folders • Ctrl-C to stop\n")?
+        return 0
+    }
+    let link = args[0].clone()
+    let .Ok(m) = try read_source(link.trim()) else {
+        std.sys.Stdio.eprintln("  Expected a magnet or a valid .torrent path.")
+        return 2
+    }
+    m.encrypted = encrypted
+    let path = if args.len() == 2 { args[1].clone() } else { "" }
+    if !path.is_empty() && std.sys.Fs.exists(path)? {
+        std.sys.Stdio.eprintln("  Output already exists. Choose another filename.")
+        return 1
+    }
+    std.sys.Stdio.write_out("  Info hash     ${std.enc.hex_str(m.hash)}\n")?
+    let updates = std.sync.Channel.new<Update>(0)
+    defer std.sync.Channel.release(move updates)
+    download(m, path, "", 0, "", "", updates)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        if std.os.args().is_empty() {
+            let home = std.sys.Env.var("HOME") ?? "."
+            provide { Cocoa } {
+            install_handlers()
+            return desktop(std.path.join(home, "Downloads"), std.path.join(home, "Library/Application Support/Transfusion")) ?? 2
+            }
+        }
+        provide { TransferControl.Unrestricted, Traffic.Unlimited } {
+            run() catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("  I/O error $path")
+                    1
+                },
+                std.os.Errno { .. } => {
+                    std.sys.Stdio.eprintln("  Could not initialize random ID")
+                    1
+                },
+            }
+        }
+    }
+}
+
+test "reject unsafe filenames" {
+    assert !safe_name("../escape")
+    assert !safe_name(".profile")
+    assert !safe_name("a\nb")
+    assert safe_name("example.txt")
+}
+
+// Publication owns the final outcome. A cleanup failure cannot turn an
+// already-visible file back into a pending or cancelled transfer.
+priv fn finish_publication(t: Transfer, updates: std.sync.Channel<Update>) -> bool needs { std.sys.Fs } {
+    report(updates,t,"Complete",0,true,false)
+    if (try std.sys.Fs.remove(t.tmp)).is_err() {
+        if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.tmp}" }) }
+        return false
+    }
+    true
+}
+
+test "cleanup failure after publication cannot lose the completion event" {
+    provide { std.sys.MemFs } {
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        assert !finish_publication(Transfer { key: 1, path: "saved", tmp: "missing" },updates)
+        let .Ok(done) = updates.try_recv() else { assert false; return }
+        assert done.finished && !done.failed && done.key == 1
+    }
+}

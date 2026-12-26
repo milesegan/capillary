@@ -1,0 +1,167 @@
+namespace transfusion
+
+priv fn exact(fd: std.os.Fd, mut p: std.sys.Poller, size: u64) -> Vec<u8>
+    needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(size)
+    while b.len() < size {
+        ready(mut p, 12)?
+        let left = size - b.len()
+        if std.sys.Net.recv_upto(fd, mut b, left)? == 0 { fail std.Malformed { at: 0 } }
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn send(fd: std.os.Fd, body: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let packet = std.bytes.Bytes.new()
+    packet.push_u32_be(body.len.to_u32())
+    packet.push_bytes(body)
+    std.sys.Net.send(fd, packet)?
+}
+
+priv struct Session {
+    tx: Stream = Stream {}
+    rx: Stream = Stream {}
+    udp: Utp = Utp {}
+    v2: str = ""
+    bits: Vec<u8> = []
+    window: u64 = 64
+    pex_code: u8 = 0
+    pex: Vec<std.sys.SocketAddr> = []
+    remote: str = ""
+    private_swarm: bool = false
+    unchoked: bool = false
+}
+
+// Preserve choke transitions even while waiting for extension messages.
+priv fn receive(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: u8)
+    -> Vec<u8> needs { std.sys.Clock, TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    for _ in 0..512 {
+        let n = word(wire_read(fd, mut p, mut state, 4)?, 0)
+        if n == 0 { continue }
+        if n > 1048576 { fail std.Malformed { at: 0 } }
+        let msg = wire_read(fd, mut p, mut state, n)?
+        if msg[0] == 23 && kind == 22 { fail std.Malformed { at: 0 } }
+        if msg[0] == 5 && n < 262144 { state.bits = msg.slice(1, n) }
+        if msg[0] == 4 && n == 5 {
+            let index = word(msg, 1)
+            if index/8 < state.bits.len() {
+                let mask: u8 = 128
+                state.bits[index/8] = state.bits[index/8] | (mask >> (index%8).to_u8())
+            }
+        }
+        if msg[0] == 20 && n > 2 && msg[1] == 0 && !state.private_swarm {
+            let payload = msg.view_of()[2..n]
+            state.window = std.num.clamp(number(payload,"reqq") ?? 64,1,128)
+            if (try field(payload,0,"m")) is .Ok(at) {
+                let code = number(payload[at..payload.len],"ut_pex") ?? 0
+                if code < 256 { state.pex_code = code.to_u8() }
+            }
+        }
+        if msg[0] == 20 && n > 2 && msg[1] == 2 {
+            if !state.private_swarm {
+                let dict = msg.view_of()[2..n]
+                if (try binary(dict, "added")) is .Ok(v4) { merge_public(mut state.pex, compact(v4) ?? []) }
+                if (try binary(dict, "added6")) is .Ok(v6) { merge_public(mut state.pex, compact6(v6) ?? []) }
+            }
+            continue
+        }
+        if msg[0] == 0 {
+            state.unchoked = false
+            if kind == 7 { fail std.Malformed { at: 0 } }
+        }
+        if msg[0] == 1 { state.unchoked = true }
+        if msg[0] == kind { return msg }
+    }
+    fail std.Malformed { at: 0 }
+}
+
+priv fn handshake(hash: [u8], id: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(19)
+    b.push_str("BitTorrent protocol")
+    b.push_u64_be(0x100000)
+    b.push_bytes(hash)
+    b.push_bytes(id)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn matches_hash(data: [u8], expected: [u8]) -> bool {
+    let digest = std.crypto.sha1(data)
+    if expected.len != 20 { return false }
+    for i in 0..20 {
+        if digest[i] != expected[i] { return false }
+    }
+    true
+}
+
+// BEP 10 and BEP 9. The two directions use independently negotiated IDs.
+priv fn metadata(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash: [u8], id: [u8], known: Vec<u8>)
+    -> Vec<u8> needs { std.sys.Clock, TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    let hello = handshake(hash, id)
+    wire_write(fd,mut p,mut state,hello,false)?
+    let reply = wire_read(fd, mut p, mut state, 68)?
+    for i in 0..48 {
+        if (i < 20 || i >= 28) && reply[i] != hello[i] { fail std.Malformed { at: 0 } }
+    }
+    state.remote = std.text.from_utf8_slice(reply[48..56]) ?? std.enc.hex_str(reply[48..52])
+    if !known.is_empty() {
+        if !state.private_swarm && reply[25] & 16 != 0 {
+            let opts = std.bytes.Bytes.new()
+            opts.push_bytes([20, 0])
+            opts.push_str("d1:md6:ut_pexi2eee")
+            wire_write(fd,mut p,mut state, opts)?
+        }
+        return known.clone()
+    }
+    if reply[25] & 16 == 0 { fail std.Malformed { at: 0 } }
+    let offer = std.bytes.Bytes.new()
+    offer.push_bytes([20, 0])
+    offer.push_str(if state.private_swarm { "d1:md11:ut_metadatai1eee" } else { "d1:md11:ut_metadatai1e6:ut_pexi2eee" })
+    wire_write(fd,mut p,mut state, offer)?
+    let ext = receive(fd, mut p, mut state, 20)?
+    if ext.len() < 3 || ext[1] != 0 { fail std.Malformed { at: 0 } }
+    let dict = ext.view_of()[2..ext.len()]
+    let offset = field(dict, 0, "m")?
+    let code = number(dict[offset..dict.len], "ut_metadata")?
+    let size = number(dict, "metadata_size")?
+    if code == 0 || code > 255 || size == 0 || size > 4194304 { fail std.Malformed { at: 0 } }
+    let data = Vec.filled<u8>(size,0)
+    let count = (size+16383)/16384
+    let seen = Vec.filled<bool>(count,false)
+    let requested: u64 = 0
+    let received: u64 = 0
+    let skipped: u64 = 0
+    while received < count {
+        while requested < count && requested < received+4 {
+            let q = std.bytes.Bytes.new()
+            q.push_bytes([20,code.to_u8()])
+            q.push_str("d8:msg_typei0e5:piecei${requested}ee")
+            wire_write(fd,mut p,mut state,q)?
+            requested += 1
+        }
+        let msg = receive(fd, mut p, mut state, 20)?
+        if msg.len() < 3 { fail std.Malformed { at: 0 } }
+        if msg[1] != 1 {
+            skipped += 1
+            if skipped > 32 { fail std.Malformed { at: 0 } }
+            continue
+        }
+        let header = msg.view_of()[2..msg.len()]
+        let index = number(header,"piece")?
+        if number(header, "msg_type")? != 1 || index >= requested || seen[index] { fail std.Malformed { at: 0 } }
+        let pos: u64 = 0
+        skip(header, mut pos, 0)?
+        let offset = index*16384
+        if header.len - pos != std.num.min(16384, size-offset) { fail std.Malformed { at: 0 } }
+        data.copy_from_slice(offset,msg,pos+2,header.len-pos)
+        seen[index] = true
+        received += 1
+    }
+    if if state.v2.is_empty() { !matches_hash(data, hash) } else { std.enc.hex_str(std.crypto.sha256(data)) != state.v2 } { fail std.Malformed { at: 0 } }
+    data
+}
+
+test "reject corrupted piece" {
+    assert matches_hash("abc", std.enc.hex_decode_vec("a9993e364706816aba3e25717850c26c9cd0d89d")?)
+    assert !matches_hash("abd", std.crypto.sha1("abc"))
+}

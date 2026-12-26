@@ -1,0 +1,259 @@
+namespace transfusion
+
+priv fn group(row: Update) -> u64 {
+    if row.failed { return 5 }
+    if row.paused { return 2 }
+    if row.seeding { return 4 }
+    if row.finished { return 3 }
+    1
+}
+
+priv fn categories() -> Vec<str> {
+    ["All transfers", "Downloading", "Paused", "Completed", "Seeding", "Errors"]
+}
+
+priv fn sorts() -> Vec<str> {
+    ["Date added", "Name", "Size", "Speed", "Status"]
+}
+
+priv fn title(row: Update) -> str {
+    std.path.file_name(row.name) ?? row.name.clone()
+}
+
+priv fn visible(s: Desktop) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let search = std.text.ascii_lower_str(s.query)
+    for i in 0..s.rows.len() {
+        if s.filter != 0 && group(s.rows[i]) != s.filter { continue }
+        if !search.is_empty() && !std.text.ascii_lower_str(title(s.rows[i])).contains(search) { continue }
+        ids.push(i)
+    }
+    ids.sort_by { a, b =>
+        let left = if s.reverse { b } else { a }
+        let right = if s.reverse { a } else { b }
+        let x = s.rows[left]
+        let y = s.rows[right]
+        match s.sort {
+            1 => std.text.ascii_lower_str(title(x)).cmp(std.text.ascii_lower_str(title(y))),
+            2 => y.total.cmp(x.total),
+            3 => y.rate.cmp(x.rate),
+            4 => group(x).cmp(group(y)),
+            _ => if x.added == y.added { right.cmp(left) } else { y.added.cmp(x.added) },
+        }
+    }
+    ids
+}
+
+priv fn chosen(s: Desktop) -> Option<u64> {
+    if s.selected.is_empty() { return .None }
+    for i in 0..s.rows.len() {
+        if s.selected[s.selected.len()-1] == s.rows[i].token { return .Some(i) }
+    }
+    .None
+}
+
+priv fn eta(r: Update) -> str {
+    if r.rate == 0 || r.total <= r.done { return "—" }
+    let n = (r.total-r.done) / 1024 / r.rate
+    if n > 3600 { return "${n/3600}h ${n%3600/60}m" }
+    if n > 60 { return "${n/60}m ${n%60}s" }
+    "${n+1}s"
+}
+
+priv fn change(mut s: Desktop, field: str, value: str) {
+    if field == "dir" { s.target = value.clone() }
+    if field == "input" { s.input = value.clone() }
+}
+
+priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>) needs { Cocoa, std.sys.Fs } {
+    if op == "confirm" && s.panel != "remove" { return }
+    s.context = false
+    s.hint = ""
+    if op == "choose-files" { s.choose_files = !s.choose_files; return }
+    if op == "context" { s.context = !s.selected.is_empty(); return }
+    if op == "browse" {
+        let folder = choose(true)
+        if !folder.is_empty() { s.target = move folder }
+        return
+    }
+    if op == "open" {
+        let path = choose(false)
+        if !path.is_empty() { s.panel = "open"; s.target = s.prefs.folder.clone(); s.input = move path }
+        return
+    }
+    if op == "move" || op == "reveal" {
+        if s.selected.len() != 1 { s.hint = "Select one transfer."; return }
+        let .Some(i) = chosen(s) else { s.hint = "Select one finished transfer."; return }
+        let r = s.rows[i].clone()
+        if !r.finished || r.failed || !r.name.starts_with("/") { s.hint = "Finish the download first."; return }
+        if op == "reveal" { finder(r.name,true); return }
+        if r.seeding { s.hint = "Stop seeding before moving files."; return }
+        let folder = choose(true)
+        if folder.is_empty() { return }
+        let path = std.path.join(folder,title(r))
+        if call(call(Cocoa.cls(c"NSFileManager"),c"defaultManager"),c"moveItemAtPath:toPath:error:",ns(r.name),ns(path),0) == 0 {
+            s.hint = "Could not move files. Check permissions and existing files."
+        } else { s.rows[i].name = move path; s.rows[i].destination = move folder }
+        return
+    }
+    if op == "save" {
+        if !s.prefs.folder.starts_with("/") || !directory_exists(s.prefs.folder) { s.hint = "Choose an existing download folder."; return }
+        s.prefs.size_width = std.num.clamp(s.prefs.size_width,125,230)
+        s.prefs.speed_width = std.num.clamp(s.prefs.speed_width,85,150)
+        s.panel = ""
+        return
+    }
+    if op == "theme" { s.prefs.theme = (s.prefs.theme+1)%3; return }
+    if op == "density" { s.prefs.compact = !s.prefs.compact; return }
+    if op == "seed" { s.prefs.seed = !s.prefs.seed; return }
+    if op == "mse" { s.prefs.encrypted = !s.prefs.encrypted; return }
+    if op == "dht" { s.prefs.dht = !s.prefs.dht; return }
+    if op == "notify" { s.prefs.notifications = !s.prefs.notifications; return }
+    if op.starts_with("file:") {
+        let index = std.num.parse_u64(op[5..]) ?? std.u64.MAX
+        if index >= s.metadata.len() { return }
+        let count: u64 = 0
+        for file in s.metadata { if !file.padding && file.length != 0 { count += 1 } }
+        if s.panel == "review" { edit_selection(mut s.draft,index,s.metadata,count) }
+        else if chosen(s) is .Some(i) { edit_selection(mut s.rows[i],index,s.metadata,count) }
+        return
+    }
+    if op.starts_with("remove:") { s.selected = [op[7..].clone()]; s.panel = "remove"; return }
+    if op.starts_with("folder:") {
+        let path = op[7..].clone()
+        if s.collapsed.contains(path) {
+            for i in 0..s.collapsed.len() { if s.collapsed[i] == path { let _ = s.collapsed.try_remove(i); break } }
+        } else { s.collapsed.push(move path) }
+        return
+    }
+    if op == "close" { s.panel = ""; if s.inspect { load_details(mut s) }; return }
+    if op == "inspect" {
+        if s.panel == "review" { return }
+        s.inspect = !s.inspect
+        if s.selected.is_empty() {
+            let list = visible(s)
+            if !list.is_empty() { s.selected.push(s.rows[list[0]].token.clone()) }
+        }
+        load_details(mut s)
+        return
+    }
+    if op == "sort" { s.sort = (s.sort + 1) % 5; return }
+    if op == "reverse" { s.reverse = !s.reverse; return }
+    if op == "all" {
+        if s.panel == "remove" { s.panel = "" }
+        s.selected.clear()
+        for index in visible(s) { s.selected.push(s.rows[index].token.clone()) }
+        if s.panel != "review" { load_details(mut s) }
+        return
+    }
+    if op == "new" || op == "open" || op == "settings" { s.panel = op.clone(); s.target = s.prefs.folder.clone(); s.input = ""; return }
+    if s.selected.is_empty() { s.hint = "Select a transfer first."; return }
+    if op == "first" || op == "last" {
+        let waiting = std.sync.Shared.with_mutex(live) { mut entries =>
+            let queued: Vec<u64> = []
+            for i in 0..s.rows.len() {
+                if !(entries.get(s.rows[i].key) ?? true) { queued.push(i) }
+            }
+            let has = false
+            for j in queued { if s.selected.contains(s.rows[j].token) { has = true } }
+            if !has { queued.clear() }
+            for i in queued { let _ = entries.remove(s.rows[i].key) }
+            queued
+        }
+        if waiting.is_empty() { s.hint = "Select a queued transfer."; return }
+        waiting.sort_by { a,b => s.rows[a].key.cmp(s.rows[b].key) }
+        for selected in [op=="first",op=="last"] {
+            for index in waiting {
+                if s.selected.contains(s.rows[index].token) == selected {
+                    s.running -= 1
+                    enqueue(mut s,index,jobs,live)
+                }
+            }
+        }
+        return
+    }
+    if op == "remove" { s.panel = "remove"; return }
+    let i = s.rows.len()
+    while i > 0 {
+        i -= 1
+        if !s.selected.contains(s.rows[i].token) { continue }
+        let key = s.rows[i].key
+        if op == "verify" && s.rows[i].finished && !s.rows[i].failed {
+            let _ = jobs.try_send(Job { key: 0, token: "", cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
+            s.hint = "Verification queued."
+        }
+        if op == "toggle-seed" && s.rows[i].finished && !s.rows[i].failed {
+            if !s.rows[i].omitted.is_empty() { s.hint = "Only complete torrents can be seeded."; return }
+            if !s.rows[i].seeding {
+                let .Ok(m) = try cached(s,s.rows[i]) else { s.hint = "Missing torrent metadata."; return }
+                if (try published(s.rows[i],m)).is_err() { s.hint = "Missing or invalid torrent metadata."; return }
+            }
+            s.rows[i].seeding = !s.rows[i].seeding
+            s.rows[i].status = if s.rows[i].seeding { "Seeding" } else { "Complete" }
+            s.rows[i].last_upload = 0
+            s.rows[i].upload = 0
+        }
+        if op == "pause" && s.rows[i].seeding { s.rows[i].seeding = false; s.rows[i].status = "Complete"; s.rows[i].upload = 0 }
+        if op == "pause" { pause(mut s, live, key) }
+        if op == "start" && (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
+            enqueue(mut s, i, jobs, live)
+        }
+        if op == "confirm" {
+            if s.rows[i].finished && !s.rows[i].failed { remove_cache(s,i); let _ = s.rows.try_remove(i) }
+            else { cancel(mut s, live, key) }
+        }
+    }
+    if op == "confirm" { s.panel = ""; s.selected.clear() }
+}
+
+test "search filters and sorts the transfer library" {
+    let s = Desktop { rows: [Update { key: 1, name: "Alpha.txt" }, Update { key: 2, name: "Beta.iso", paused: true }] }
+    assert visible(s)[0] == 1
+    s.sort = 1
+    assert visible(s)[0] == 0
+    s.query = "BETA"
+    assert visible(s).len() == 1
+    s.filter = 1
+    assert visible(s).is_empty()
+}
+
+test "open 0.4 saved rows" {
+    let r = std.json.decode<Update>(r#"{"key":5,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","link":"","name":"item","status":"Completed","rate":0,"finished":true,"failed":false,"paused":false,"stopping":false,"done":10,"total":10,"cancelling":false,"halted":false}"#)?
+    assert r.peers == 0
+}
+
+priv fn cycle_priority(mut r: Update, index: u64, count: u64) {
+    for i in 0..r.omitted.len() {
+        if r.omitted[i] == index { let _ = r.omitted.try_remove(i); return }
+    }
+    for i in 0..r.priority.len() {
+        if r.priority[i] == index {
+            let _ = r.priority.try_remove(i)
+            if r.omitted.len()+1 < count { r.omitted.push(index) }
+            return
+        }
+    }
+    r.priority.push(index)
+}
+
+priv fn directory_exists(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .Dir
+}
+
+priv fn edit_selection(mut r: Update, index: u64, files: Vec<Member>, count: u64) {
+    let ignored: u64 = 0
+    for i in r.omitted { if i < files.len() && files[i].length == 0 { ignored += 1 } }
+    cycle_priority(mut r,index,if files[index].length == 0 { files.len() } else { count+ignored })
+}
+
+test "selection cannot skip every nonempty file" {
+    let r = Update { key: 1 }
+    let files: Vec<Member> = [Member { relative: "a",length: 1 },Member { relative: "empty",length: 0 }]
+    edit_selection(mut r,0,files,1)
+    edit_selection(mut r,0,files,1)
+    assert r.omitted.is_empty()
+    edit_selection(mut r,1,files,1)
+    edit_selection(mut r,1,files,1)
+    assert r.omitted.contains(1)
+}

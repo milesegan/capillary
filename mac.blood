@@ -1,0 +1,193 @@
+namespace transfusion
+
+// Objective-C runtime bindings for macOS arm64. Only selectors with
+// integer/object arguments and scalar or object results use this entry.
+pub extern service Cocoa {
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn msg(obj: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn floating(obj: u64, sel: u64, length: f64) -> u64 = "objc_msgSend"
+    fn string(obj: u64, @ptr mut bytes: [u8], length: i64, encoding: u32) -> u8 = "CFStringGetCString"
+    fn attach(obj: u64, key: u64, value: u64, mode: u64) = "objc_setAssociatedObject"
+    fn attached(obj: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    fn method(class_id: u64, sel: u64, ptr: u64, types: std.ffi.CStr) -> u8 = "class_addMethod"
+    @c_symbol("tf_urls")
+    fn urls() -> std.ffi.CFn<fn(u64,u64,u64,u64) -> ()>
+    @c_symbol("tf_event")
+    fn event() -> std.ffi.CFn<fn(u64,u64,u64) -> u64>
+}
+
+priv fn call(o: u64, sel: std.ffi.CStr, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0) -> u64 needs { Cocoa } {
+    Cocoa.msg(o,Cocoa.sel(sel),a,b,c,d)
+}
+
+priv fn ns(s: str) -> u64 needs { Cocoa } {
+    provide { std.mem.Arena } {
+        let .Ok(z) = try std.ffi.CStr.from_str(s) else { return 0 }
+        call(Cocoa.cls(c"NSString"),c"stringWithUTF8String:",z.as_ptr())
+    }
+}
+
+priv fn string_value(obj: u64) -> str needs { Cocoa } {
+    if obj == 0 { return "" }
+    let buf = Vec.filled<u8>(65536,0)
+    if Cocoa.string(obj,mut buf.items.slice_mut(0,65536),65536,0x08000100) == 0 { return "" }
+    let n = std.bytes.find_byte(buf,0,65536,0)
+    std.text.from_utf8_slice(buf[0..n]) ?? ""
+}
+
+priv fn choose(folder: bool) -> str needs { Cocoa } {
+    let panel = call(Cocoa.cls(c"NSOpenPanel"),c"openPanel")
+    let _ = call(panel,c"setCanChooseDirectories:",if folder { 1 } else { 0 })
+    let _ = call(panel,c"setCanChooseFiles:",if folder { 0 } else { 1 })
+    let _ = call(panel,c"setAllowsMultipleSelection:",0)
+    let _ = call(panel,c"setCanCreateDirectories:",1)
+    if !folder {
+        let _ = call(panel,c"setAllowedFileTypes:",call(Cocoa.cls(c"NSArray"),c"arrayWithObject:",ns("torrent")))
+    }
+    if call(panel,c"runModal") != 1 { return "" }
+    string_value(call(call(panel,c"URL"),c"path"))
+}
+
+priv fn finder(path: str, reveal: bool) needs { Cocoa } {
+    let workspace = call(Cocoa.cls(c"NSWorkspace"),c"sharedWorkspace")
+    if reveal { let _ = call(workspace,c"selectFile:inFileViewerRootedAtPath:",ns(path),ns("")) }
+    else { let _ = call(workspace,c"openFile:",ns(path)) }
+}
+
+priv fn app_object() -> u64 needs { Cocoa } {
+    call(Cocoa.cls(c"NSApplication"),c"sharedApplication")
+}
+
+priv fn inbox() -> u64 needs { Cocoa } {
+    let app = app_object()
+    let key = Cocoa.sel(c"tfInbox")
+    let box = Cocoa.attached(app,key)
+    if box == 0 {
+        box = call(Cocoa.cls(c"NSMutableArray"),c"array")
+        Cocoa.attach(app,key,box,1)
+    }
+    box
+}
+
+priv fn incoming(value: str) needs { Cocoa } {
+    if value.starts_with("magnet:?") || (value.starts_with("/") && value.ends_with(".torrent")) { post(value) }
+}
+
+priv fn post(value: str) needs { Cocoa } {
+    if value.is_empty() { return }
+    let _ = call(inbox(),c"addObject:",ns(value))
+}
+
+@c_fn("tf_urls")
+pub fn urls_received(_self: u64, _sel: u64, _app: u64, urls: u64) {
+    provide { Cocoa } {
+        for i in 0..std.num.min(64,call(urls,c"count")) {
+            let url = call(urls,c"objectAtIndex:",i)
+            if call(url,c"isFileURL") != 0 { incoming(string_value(call(url,c"path"))) }
+            else { incoming(string_value(call(url,c"absoluteString"))) }
+        }
+    }
+}
+
+@c_fn("tf_event")
+pub fn native_event(view: u64, selector: u64, sender: u64) -> u64 {
+    provide { Cocoa } {
+        if selector == Cocoa.sel(c"draggingEntered:") { return 1 }
+        if selector == Cocoa.sel(c"performDragOperation:") {
+            let pb = call(sender,c"draggingPasteboard")
+            let entries = call(pb,c"propertyListForType:",ns("NSFilenamesPboardType"))
+            if call(entries,c"count") > 0 {
+                for i in 0..std.num.min(64,call(entries,c"count")) { incoming(string_value(call(entries,c"objectAtIndex:",i))) }
+            } else {
+                let file = call(pb,c"stringForType:",ns("public.file-url"))
+                if file != 0 { incoming(string_value(call(call(Cocoa.cls(c"NSURL"),c"URLWithString:",file),c"path"))) }
+                else {
+                    let url = call(pb,c"stringForType:",ns("public.url"))
+                    incoming(string_value(if url == 0 { call(pb,c"stringForType:",ns("public.utf8-plain-text")) } else { url }))
+                }
+            }
+            return 1
+        }
+        if selector == Cocoa.sel(c"rightMouseDown:") {
+            let _ = call(view,c"mouseDown:",sender)
+            let _ = call(view,c"mouseUp:",sender)
+            post("!context")
+            return 0
+        }
+        if selector == Cocoa.sel(c"tfPerform:") { post(string_value(call(sender,c"representedObject"))) }
+        0
+    }
+}
+
+priv fn install_handlers() needs { Cocoa } {
+    let delegate = Cocoa.cls(c"UiAppDelegate")
+    let view = Cocoa.cls(c"UiMetalView")
+    let _ = Cocoa.method(delegate,Cocoa.sel(c"application:openURLs:"),Cocoa.urls().raw(),c"v@:@@")
+    let _ = Cocoa.method(delegate,Cocoa.sel(c"tfPerform:"),Cocoa.event().raw(),c"v@:@")
+    let _ = Cocoa.method(view,Cocoa.sel(c"draggingEntered:"),Cocoa.event().raw(),c"Q@:@")
+    let _ = Cocoa.method(view,Cocoa.sel(c"performDragOperation:"),Cocoa.event().raw(),c"B@:@")
+    let _ = Cocoa.method(view,Cocoa.sel(c"rightMouseDown:"),Cocoa.event().raw(),c"v@:@")
+}
+
+priv fn menu_item(menu: u64, title: str, action: str, key: str) needs { Cocoa } {
+    let item = call(menu,c"addItemWithTitle:action:keyEquivalent:",ns(title),Cocoa.sel(c"tfPerform:"),ns(key))
+    let _ = call(item,c"setTarget:",call(app_object(),c"delegate"))
+    let _ = call(item,c"setRepresentedObject:",ns("!$action"))
+}
+
+priv fn setup_mac() -> u64 needs { Cocoa } {
+    let app = app_object()
+    let window = call(app,c"mainWindow")
+    let view = call(window,c"contentView")
+    let types = call(Cocoa.cls(c"NSMutableArray"),c"array")
+    for name in ["NSFilenamesPboardType","public.file-url","public.utf8-plain-text","public.url"] {
+        let _ = call(types,c"addObject:",ns(name))
+    }
+    let _ = call(view,c"registerForDraggedTypes:",types)
+    let bar = call(app,c"mainMenu")
+    let top = call(bar,c"insertItemWithTitle:action:keyEquivalent:atIndex:",ns("Transfers"),0,ns(""),1)
+    let menu = call(call(Cocoa.cls(c"NSMenu"),c"alloc"),c"initWithTitle:",ns("Transfers"))
+    menu_item(menu,"Add Magnet…","new","n")
+    menu_item(menu,"Open Torrent…","open","o")
+    menu_item(menu,"Resume Selected","start","")
+    menu_item(menu,"Pause Selected","pause","")
+    menu_item(menu,"Show Inspector","inspect","i")
+    menu_item(menu,"Reveal in Finder","reveal","r")
+    menu_item(menu,"Settings…","settings",",")
+    let _ = call(top,c"setSubmenu:",menu)
+    let system = call(Cocoa.cls(c"NSStatusBar"),c"systemStatusBar")
+    let status = Cocoa.floating(system,Cocoa.sel(c"statusItemWithLength:"),-1.0)
+    let _ = call(status,c"retain")
+    let _ = call(status,c"setMenu:",call(menu,c"copy"))
+    status
+}
+
+priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
+    let defaults = call(Cocoa.cls(c"NSUserDefaults"),c"standardUserDefaults")
+    s.system_light = string_value(call(defaults,c"stringForKey:",ns("AppleInterfaceStyle"))) != "Dark"
+    let down: u64 = 0
+    let up: u64 = 0
+    let done: u64 = 0
+    let total: u64 = 0
+    for row in s.rows {
+        down += row.rate
+        up += row.upload
+        if !row.finished && !row.paused { done += row.done; total += row.total }
+    }
+    let title = if down+up == 0 { "TF" } else { "↓$down ↑$up KiB/s" }
+    let _ = call(call(item,c"button"),c"setTitle:",ns(title))
+    let badge = if total == 0 { 0 } else { ns("${done*100/total}%") }
+    let _ = call(call(app_object(),c"dockTile"),c"setBadgeLabel:",badge)
+    let manager = call(Cocoa.cls(c"NSFileManager"),c"defaultManager")
+    let stats = call(manager,c"attributesOfFileSystemForPath:error:",ns(s.prefs.folder),0)
+    s.free = call(call(stats,c"objectForKey:",ns("NSFileSystemFreeSize")),c"unsignedLongLongValue")
+}
+
+priv fn notify_complete(name: str) needs { Cocoa } {
+    let note = call(Cocoa.cls(c"NSUserNotification"),c"new")
+    let _ = call(note,c"setTitle:",ns("Transfer complete"))
+    let _ = call(note,c"setInformativeText:",ns(name))
+    let _ = call(call(Cocoa.cls(c"NSUserNotificationCenter"),c"defaultUserNotificationCenter"),c"deliverNotification:",note)
+    let _ = call(note,c"release")
+}

@@ -1,0 +1,69 @@
+namespace transfusion
+
+priv fn chunk(mut png: std.bytes.Bytes, tag: str, data: [u8]) {
+    png.push_u32_be(data.len.to_u32())
+    png.push_str(tag)
+    png.push_bytes(data)
+    png.push_u32_be(std.hash.crc32_from(std.hash.crc32(tag),data))
+}
+
+priv fn artwork(n: u64) -> Vec<u8> {
+    let raw = std.bytes.Bytes.new()
+    for row in 0..n {
+        raw.push_byte(0)
+        let y = (row*1024+512)/n
+        for col in 0..n {
+            let x = (col*1024+512)/n
+            let a = std.num.max(x,1024-x)-512
+            let b = std.num.max(y,1024-y)-512
+            let u = std.num.max(a,225)-225
+            let v = std.num.max(b,225)-225
+            let dy = std.num.max(y,590)-std.num.min(y,590)
+            let drop = if y < 465 { y > 190 && a*3 < (y-190)*2 } else { a*a+dy*dy < 222*222 }
+            if u*u+v*v > 190*190 { raw.push_u32_be(0) }
+            else if drop {
+                if (a < 24 && y > 416 && y < 640) || (a < 104 && y+a >= 648 && y+a < 716) || (a < 24 && y >= 638 && y < 665) {
+                    raw.push_u32_be(0xffffffff)
+                } else {
+                    raw.push_byte(255)
+                    raw.push_byte((170-y/6).to_u8())
+                    raw.push_byte((190-y/8).to_u8())
+                    raw.push_byte(255)
+                }
+            } else {
+                let shade = (51-y/26).to_u8()
+                raw.push_byte(shade)
+                raw.push_byte(shade+2)
+                raw.push_byte(shade+17)
+                raw.push_byte(255)
+            }
+        }
+    }
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(n.to_u32())
+    header.push_u32_be(n.to_u32())
+    header.push_bytes([8,6,0,0,0])
+    let png = std.bytes.Bytes.new()
+    png.push_bytes([137,80,78,71,13,10,26,10])
+    chunk(mut png,"IHDR",header)
+    chunk(mut png,"IDAT",std.compress.deflate.deflate_zlib(raw))
+    chunk(mut png,"IEND",[])
+    std.bytes.Bytes.into_vec(move png)
+}
+
+priv fn make_icon() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let body = std.bytes.Bytes.new()
+    let n: u64 = 128
+    for tag in ["ic07","ic08","ic09","ic10"] {
+        let image = artwork(n)
+        body.push_str(tag)
+        body.push_u32_be((image.len()+8).to_u32())
+        body.push_bytes(image)
+        n *= 2
+    }
+    let icon = std.bytes.Bytes.new()
+    icon.push_str("icns")
+    icon.push_u32_be((body.view_of().len+8).to_u32())
+    icon.push_bytes(body)
+    std.sys.Fs.write_atomic("Transfusion.icns",icon)?
+}

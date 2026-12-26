@@ -1,0 +1,104 @@
+namespace transfusion
+
+// A queued entry is false, a claimed entry true. Removal gives either
+// cancellation or publication exclusive ownership of the final outcome.
+pub shareable service TransferControl {
+    fn stopped() -> bool;
+    fn commit() -> bool;
+}
+
+pub layer TransferControl.Unrestricted: TransferControl {
+    fn stopped() -> bool { false }
+    fn commit() -> bool { true }
+}
+
+pub layer TransferControl.Tracked(move live: std.sync.Shared<Mutex<Map<u64, bool>>>, move key: u64): TransferControl {
+    fn stopped() -> bool {
+        std.sync.Shared.with_mutex(live) { mut entries => !entries.contains(key) }
+    }
+    fn commit() -> bool {
+        std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key).is_some() }
+    }
+}
+
+priv fn claim(live: std.sync.Shared<Mutex<Map<u64, bool>>>, key: u64) -> bool {
+    std.sync.Shared.with_mutex(live) { mut entries =>
+        if entries.contains(key) {
+            entries.insert(key, true)
+            true
+        } else { false }
+    }
+}
+
+priv fn pause(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, bool>>>, key: u64) {
+    let state = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key) }
+    let .Some(started) = state else { return }
+    for row in mut s.rows {
+        if row.key != key { continue }
+        row.peers = 0
+        row.connected.clear()
+        row.paused = true
+        row.stopping = started
+        row.status = if started { "Pausing…" } else { "Paused" }
+        row.rate = 0
+        if !started { s.running -= 1 }
+        break
+    }
+}
+
+priv fn cancel(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, bool>>>, key: u64) needs { std.sys.Fs } {
+    for i in 0..s.rows.len() {
+        if s.rows[i].key != key || s.rows[i].stopping { continue }
+        if s.rows[i].paused || s.rows[i].failed { forget(mut s, i); return }
+        let state = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key) }
+        let .Some(started) = state else { return }
+        if started {
+            s.rows[i].cancelling = true
+            s.rows[i].status = "Cancelling…"
+            s.rows[i].rate = 0
+        } else {
+            s.running -= 1
+            forget(mut s, i)
+        }
+        break
+    }
+}
+
+test "cancel queued job before any path is created" {
+    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, false) }
+    let s = Desktop { running: 1, rows: [Update { key: 1, token: "12345678901234567890123456789012" }] }
+    provide { std.sys.MemFs } { cancel(mut s, live, 1) }
+    assert !claim(live, 1)
+    assert s.rows.is_empty()
+    assert s.running == 0
+    std.sync.Shared.release_mutex(move live)
+}
+
+test "cancel only the selected worker and ignore stale progress" {
+    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    std.sync.Shared.with_mutex(live) { mut entries =>
+        entries.insert(1, true)
+        entries.insert(2, true)
+    }
+    let s = Desktop { running: 2, rows: [Update { key: 1, token: "12345678901234567890123456789012" }, Update { key: 2 }] }
+    provide { std.sys.MemFs } { cancel(mut s, live, 1) }
+    apply(mut s, Update { key: 1, done: 5, total: 10 })
+    assert s.rows[0].cancelling
+    provide { TransferControl.Tracked(live.share(), 1) } {
+        assert TransferControl.stopped()
+        assert !TransferControl.commit()
+    }
+    let updates = std.sync.Channel.new<Update>(0)
+    defer std.sync.Channel.release(move updates)
+    let _ = updates.try_send(Update { key: 1, finished: true, halted: true })
+    provide { std.sys.MemFs } { assert drain(mut s, updates) }
+    assert s.rows.len() == 1 && s.rows[0].key == 2 && s.running == 1
+    provide { TransferControl.Tracked(live.share(), 2) } {
+        assert !TransferControl.stopped()
+        assert TransferControl.commit()
+    }
+    provide { std.sys.MemFs } { cancel(mut s, live, 2) }
+    assert !s.rows[0].cancelling
+    std.sync.Shared.release_mutex(move live)
+}

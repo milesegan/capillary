@@ -1,0 +1,213 @@
+namespace transfusion
+
+priv fn label(mut v: ui.View<Action>, key: str, text: str, size: f32, color: u32) needs { Palette } {
+    v.text(key, text, v.style(font(size, ui.FACE_MEDIUM, color)))
+}
+
+priv fn button(mut v: ui.View<Action>, key: str, text: str, width: f32, primary: bool, move action: Action) needs { Palette } {
+    let st = v.style(ui.Style {
+        text_align: .Some(.Center), radius: 7.0,
+        bg: .Some(rgb(if primary { ROSE } else { 0x30313b })),
+        hover_bg: .Some(rgb(if primary { 0xff8fa0 } else { 0x424450 })),
+        pressed_bg: .Some(rgb(if primary { 0xe85670 } else { 0x515362 })),
+        ..font(12.5, ui.FACE_SEMIBOLD, if primary { 0x26111b } else { INK })
+    })
+    v.button_box(key, text, if width == 0.0 { .Fill } else { .Fixed(width) }, .Fixed(30.0), st, move action)
+}
+
+priv fn tool(mut v: ui.View<Action>, op: str, text: str, width: f32) needs { Palette } {
+    button(mut v, op, text, width, op == "new" || op == "confirm", .Command(op.clone()))
+}
+
+priv fn input_style(mut v: ui.View<Action>) -> ui.FieldSpec needs { Palette } {
+    let st = v.style(ui.Style { bg: .Some(rgb(0x15161c)), border: .Some(rgb(0x3f414c)), border_w: 1.0,
+        radius: 7.0, caret_ink: .Some(rgb(ROSE)), ..font(13.0, ui.FACE_REGULAR, INK) })
+    ui.FieldSpec { h: .Fixed(32.0), style: st }
+}
+
+priv fn rule(mut v: ui.View<Action>, key: str) needs { Palette } {
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(LINE)) }) })
+}
+
+priv fn space(mut v: ui.View<Action>) { v.spacer("space", .Fill, .Fixed(1.0)) }
+
+priv fn sidebar(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    let names = categories()
+    let icons: Vec<str> = ["square.stack", "arrow.down.circle", "pause.circle", "checkmark.circle", "arrow.up.circle", "exclamationmark.triangle"]
+    let totals = Vec.filled<u64>(6, 0)
+    totals[0] = s.rows.len()
+    for row in s.rows { totals[group(row)] += 1 }
+    let bg = v.style(ui.Style { bg: .Some(rgb(0x1d1e26)) })
+    v.col("sidebar", ui.Box { w: .Fixed(191.0), h: .Fill, style: bg, gap: 4.0, pad: ui.Insets { top: 43.0, left: 12.0, right: 12.0, bottom: 16.0 } }) { mut v =>
+        v.row("logo", ui.Box { align: .Center, gap: 7.0 }.with_pad_xy(7.0, 7.0)) { mut v =>
+            icon(mut v, "drop.fill", 20.0, ROSE)
+            v.text("brand", "Transfusion", v.style(font(19.0, ui.FACE_SEMIBOLD, INK)))
+        }
+        v.spacer("gap", .Fill, .Fixed(18.0))
+        for i in 0..names.len() {
+            let active = s.filter == i
+            let style = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(if active { 0x422833 } else { 0x1d1e26 })), hover_bg: .Some(rgb(0x36343f)) })
+            v.row_ix(i, ui.Box { gap: 9.0, align: .Center, h: .Fixed(37.0), style }.with_pad_xy(9.0, 0.0)) { mut v =>
+                icon(mut v, icons[i], 16.0, if active { ROSE } else { SUB })
+                label(mut v, "group", names[i], 13.0, if active { 0xffadba } else { INK })
+                space(mut v)
+                label(mut v, "count", "${totals[i]}", 12.0, SUB)
+            }
+            v.on_click(.Filter(i))
+        }
+        v.spacer("stretch", .Fill, .Fill)
+        tool(mut v, "settings", "Settings", 0.0)
+    }
+}
+
+priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update) needs { Palette } {
+    let color = if row.failed { 0xffac78u32 } else if row.paused { SUB } else if row.finished || row.seeding { GREEN } else { ROSE }
+    let selected = s.selected.contains(row.token)
+    let st = v.style(ui.Style { radius: 9.0, bg: .Some(rgb(if selected { 0x352731 } else { 0x23242c })),
+        border: .Some(rgb(if selected { 0xa64f66 } else { 0x2e2f39 })), border_w: 1.0, hover_bg: .Some(rgb(0x30313c)) })
+    v.col_ix(row.key, ui.Box { style: st, gap: if s.prefs.compact { 2.0 } else { 7.0 } }.with_pad_xy(14.0, if s.prefs.compact { 4.0 } else { 10.0 })) { mut v =>
+        v.row("select", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+            icon(mut v, if row.failed { "exclamationmark.circle" } else if row.paused { "pause.circle" } else if row.seeding { "arrow.up.circle" } else { file_symbol(row) }, 18.0, color)
+            v.text_box("title", title(row), .Fill, .Fixed(22.0), v.style(font(14.0, ui.FACE_SEMIBOLD, INK)))
+            v.on_input { move event =>
+                if event.kind is .Down { button, .. } {
+                    ui.Reply.Send(Action.Select { token: row.token.clone(), extend: event.mods.cmd || event.mods.shift, context: button == .Right || event.mods.ctrl })
+                } else { ui.Reply.Pass }
+            }
+            if row.total > 0 { label(mut v, "percent", "${row.done * 100 / row.total}%", 13.0, color) }
+            if !row.stopping && !row.cancelling && (!row.finished || row.failed) {
+                let resume = row.paused || row.failed
+                button(mut v, "toggle", if resume { "Resume" } else { "Pause" }, 68.0, false, if resume { .Resume(row.key) } else { .Pause(row.key) })
+            }
+            if !row.stopping && !row.cancelling {
+                button(mut v, "remove", if row.finished && !row.failed { "Remove" } else { "Cancel & Delete" }, if row.finished && !row.failed { 70.0 } else { 114.0 }, false, .Command("remove:${row.token}"))
+            }
+        }
+        meter(mut v, row, color)
+        v.row("stats", ui.Box { align: .Center, gap: 14.0 }) { mut v =>
+            v.text_box("status", row.status, .Fill, .Fixed(17.0), v.style(font(12.0, ui.FACE_MEDIUM, color)))
+            if row.total > 0 { v.text_box("bytes","${amount(row.done)} / ${amount(row.total)}",.Fixed(std.num.clamp(s.prefs.size_width,125,230).to_f32()),.Fixed(17.0),v.style(font(12.0,ui.FACE_MEDIUM,SUB))) }
+            if row.seeding { label(mut v,"up","↑ ${amount(row.upload*1024)}/s",12.0,GREEN) }
+            if !row.finished && !row.paused {
+                label(mut v, "peers", "${row.peers} peers", 12.0, SUB)
+                v.text_box("rate","↓ ${amount(row.rate*1024)}/s",.Fixed(std.num.clamp(s.prefs.speed_width,85,150).to_f32()),.Fixed(17.0),v.style(font(12.0,ui.FACE_MEDIUM,INK)))
+                label(mut v, "eta", "ETA ${eta(row)}", 12.0, SUB)
+            }
+        }
+        v.on_click(.Select { token: row.token.clone(), extend: false, context: false })
+    }
+}
+
+priv fn toolbar(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    v.row("tools", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        tool(mut v, "new", "+  Magnet", 88.0)
+        tool(mut v, "open", "Open torrent", 103.0)
+        if v.width() >= 875.0 {
+            tool(mut v, "start", "Start", 55.0)
+            tool(mut v, "pause", "Pause", 60.0)
+            tool(mut v, "remove", "Remove", 72.0)
+        }
+        tool(mut v, "inspect", if s.inspect { "Hide details" } else { "Inspector" }, 94.0)
+        v.field("search", "Search transfers", s.query, input_style(mut v)) { move value => Action.Search(move value) }
+    }
+}
+
+priv fn draw(s: Desktop, mut v: ui.View<Action>) {
+    provide { Palette.Display(s.prefs.theme == 1 || (s.prefs.theme == 2 && s.system_light)) } { paint(s,mut v) }
+}
+
+priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    let bg = v.style(ui.Style { bg: .Some(rgb(0x16171d)) })
+    v.row("root", ui.Box { h: .Fill, style: bg }) { mut v =>
+        sidebar(s, mut v)
+        v.col("main", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets { top: 42.0, left: 19.0, right: 19.0, bottom: 13.0 } }) { mut v =>
+            toolbar(s, mut v)
+            if !s.panel.is_empty() { dialog(s, mut v) }
+            if !s.hint.is_empty() { label(mut v, "hint", s.hint, 13.0, 0xffb488) }
+            let list = visible(s)
+            v.row("head", ui.Box { align: .Center, gap: 9.0 }) { mut v =>
+                v.text("section", categories()[s.filter], v.style(font(21.0, ui.FACE_SEMIBOLD, INK)))
+                label(mut v, "count", "${list.len()}", 13.0, SUB)
+                space(mut v)
+                if !s.selected.is_empty() { label(mut v, "selected", "${s.selected.len()} selected", 12.0, SUB) }
+                tool(mut v, "sort", "Sort · ${sorts()[s.sort]}", 133.0)
+                tool(mut v, "reverse", if s.reverse { "↑" } else { "↓" }, 32.0)
+            }
+            if s.context { context_menu(mut v) }
+            if list.is_empty() {
+                v.col("empty", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 12.0 }) { mut v =>
+                    icon(mut v, "tray.and.arrow.down", 43.0, ROSE)
+                    label(mut v, "empty-title", if s.rows.is_empty() { "Your transfer list is empty" } else { "No matching transfers" }, 19.0, INK)
+                    if s.rows.is_empty() { label(mut v, "tip", "Add a magnet link or open a torrent file to get started.", 14.0, SUB) }
+                }
+            } else {
+                v.scroll("transfers", ui.Box { h: .Fill, gap: 7.0 }) { mut v =>
+                    for i in list { transfer_row(s, mut v, s.rows[i]) }
+                }
+            }
+            if s.inspect && s.panel.is_empty() { inspector(s, mut v) }
+            rule(mut v, "divider")
+            footer(s, mut v)
+        }
+    }
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char(110), cmd, .Command("new"))
+    v.key(.Char(111), cmd, .Command("open"))
+    v.key(.Char(105), cmd, .Command("inspect"))
+    v.key(.Char(44), cmd, .Command("settings"))
+    v.key(.Char(97), cmd, .Command("all"))
+    v.key(.Escape, ui.Mods {}, .Command("close"))
+    if s.panel == "new" || s.panel == "open" { v.key(.Enter, ui.Mods {}, .Add) }
+}
+
+priv fn footer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    let down: u64 = 0
+    let up: u64 = 0
+    let peers: u64 = 0
+    for r in s.rows { down += r.rate; up += r.upload; peers += r.peers }
+    v.row("footer", ui.Box { align: .Center, gap: 13.0 }) { mut v =>
+        icon(mut v, "circle.fill", 8.0, if peers > 0 { GREEN } else { SUB })
+        label(mut v, "network", if s.running == 0 { "Idle" } else { "${s.running} active · $peers peers" }, 12.0, SUB)
+        if s.free > 0 { label(mut v, "disk", "${amount(s.free)} free", 12.0, SUB) }
+        space(mut v)
+        label(mut v, "down", "↓ ${amount(down*1024)}/s", 13.0, GREEN)
+        label(mut v, "up", "↑ ${amount(up*1024)}/s", 13.0, ROSE)
+    }
+}
+
+priv service Palette {
+    fn color(value: u32) -> u32;
+}
+
+priv layer Palette.Display(move light: bool): Palette {
+    fn color(value: u32) -> u32 {
+        if !light { return value }
+        match value {
+            0xffadba => 0xa63154,
+            0xffb488 => 0x8d4623,
+            0x26111b => 0xffffff,
+            0xf5f5fa => 0x151622,
+            0xa4a5b3 => 0x575965,
+            0x57d8ae => 0x087455,
+            0xff647c => 0xc72d50,
+            0x16171d => 0xf5f6fb,
+            0x1d1e26 => 0xe9eaf1,
+            0x352731 | 0x422833 => 0xffe2e9,
+            0x30313c | 0x30313b => 0xe1e3ec,
+            0x424450 | 0x36343f => 0xd6d9e4,
+            0x35363f | 0x3f414c | 0x2e2f39 => 0xcacdd7,
+            0x15161c | 0x23242c | 0x24252f => 0xffffff,
+            _ => value
+        }
+    }
+}
+
+priv fn file_symbol(row: Update) -> str {
+    if row.status.contains("files") || row.file_done.len() > 1 { return "folder.fill" }
+    let name = std.text.ascii_lower_str(row.name)
+    if name.ends_with(".iso") || name.ends_with(".dmg") { return "opticaldisc" }
+    if name.ends_with(".mp4") || name.ends_with(".mkv") { return "film" }
+    if name.ends_with(".zip") || name.ends_with(".gz") { return "archivebox" }
+    if row.finished { return "checkmark.circle.fill" }
+    "arrow.down.circle"
+}

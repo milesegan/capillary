@@ -1,0 +1,121 @@
+namespace transfusion
+
+// BEP 52 files start on piece boundaries. Authenticated layer entries are
+// flattened into wire-piece order, with a separate length for each tail.
+priv fn pair_hash(a: [u8], b: [u8]) -> Vec<u8> {
+    let pair = std.bytes.Bytes.new()
+    pair.push_bytes(a)
+    pair.push_bytes(b)
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(std.crypto.sha256(pair))
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn merkle(move level: Vec<u8>, width: u64, pad: [u8]) -> Vec<u8> {
+    let n: u64 = 1
+    while n < width { n *= 2 }
+    while level.len() < 32*n { level.push_bytes(pad) }
+    while n > 1 {
+        let next: Vec<u8> = []
+        for i in 0..n/2 {
+            let j = i*64
+            next.push_bytes(pair_hash(level[j..j+32], level[j+32..j+64]))
+        }
+        level = move next
+        n /= 2
+    }
+    level
+}
+
+priv fn piece_root(data: [u8], width: u64) -> Vec<u8> {
+    let hashes: Vec<u8> = []
+    for i in 0..(data.len+16383)/16384 {
+        hashes.push_bytes(std.crypto.sha256(data[i*16384..std.num.min(data.len, (i+1)*16384)]))
+    }
+    merkle(move hashes, (width+16383)/16384, Vec.filled<u8>(32,0))
+}
+
+priv fn layers_map(layers: Vec<u8>) -> Map<str,Vec<u8>> fails { std.Malformed } {
+    let table = Map.new<str,Vec<u8>>()
+    if layers.is_empty() { return table }
+    let p: u64 = 1
+    while p < layers.len() && layers[p] != 101 {
+        let key = std.enc.hex_str(blob(layers, mut p)?)
+        let value: Vec<u8> = []
+        value.push_bytes(blob(layers, mut p)?)
+        table.insert(move key, move value)
+    }
+    table
+}
+
+priv fn tree_entry(b: [u8], mut p: u64, path: str, depth: u64, size: u64, layers: Map<str,Vec<u8>>, mut plan: Layout) fails { std.Malformed } {
+    if p >= b.len || b[p] != 100 || depth > 64 || path.len() > 900 { fail std.Malformed { at: p } }
+    p += 1
+    let names = Set.new<str>()
+    let children: u64 = 0
+    while p < b.len && b[p] != 101 {
+        let name = std.text.from_utf8_slice(blob(b, mut p)?)?
+        if name.is_empty() {
+            if path.is_empty() || children > 0 { fail std.Malformed { at: p } }
+            let start = p
+            skip(b, mut p, 0)?
+            let f = b[start..p]
+            if p >= b.len || b[p] != 101 || (try field(f,0,"symlink path")).is_ok() { fail std.Malformed { at: p } }
+            let len = number(f, "length")?
+            if len > 4000000000000 || plan.lengths.len() + (len+size-1)/size > 209715 { fail std.Malformed { at: p } }
+            if len > 0 {
+                let root = binary(f,"pieces root")?
+                if root.len != 32 { fail std.Malformed { at: p } }
+                if len <= size {
+                    plan.digests.push_bytes(root)
+                } else if plan.collect {
+                    plan.missing.insert(std.enc.hex_str(root),(len+size-1)/size)
+                } else {
+                    let .Some(layer) = layers.lookup(std.enc.hex_str(root)) else { fail std.Malformed { at: p } }
+                    let count = (len+size-1)/size
+                    if layer.len() != 32*count { fail std.Malformed { at: p } }
+                    let pad = Vec.filled<u8>(32,0)
+                    let width: u64 = 16384
+                    while width < size { pad = pair_hash(pad,pad); width *= 2 }
+                    if std.enc.hex_str(merkle(layer.clone(),count,pad)) != std.enc.hex_str(root) { fail std.Malformed { at: p } }
+                    plan.digests.push_bytes(layer)
+                }
+                for i in 0..(len+size-1)/size {
+                    plan.lengths.push(std.num.min(size,len-i*size))
+                    plan.widths.push(std.num.min(len,size))
+                }
+            }
+            plan.members.push(Member { relative: path.clone(), length: len })
+            plan.total += len
+        } else {
+            if !component(name) || !names.insert(name.clone()) { fail std.Malformed { at: p } }
+            let child = if path.is_empty() { name.clone() } else { "$path/$name" }
+            tree_entry(b, mut p, child, depth+1, size, layers, mut plan)?
+        }
+        children += 1
+    }
+    if p >= b.len || children == 0 { fail std.Malformed { at: p } }
+    p += 1
+}
+
+priv fn tree_layout(info: Vec<u8>, size: u64, layers: Vec<u8>) -> Layout fails { std.Malformed } {
+    if size < 16384 || size & (size-1) != 0 { fail std.Malformed { at: 0 } }
+    let plan = Layout {}
+    let p = field(info,0,"file tree")?
+    tree_entry(info, mut p, "", 0, size, layers_map(layers)?, mut plan)?
+    if plan.total == 0 { fail std.Malformed { at: 0 } }
+    if plan.members.len() == 1 && plan.members[0].relative == std.text.from_utf8_slice(binary(info,"name")?)? {
+        plan.members.clear()
+    }
+    plan
+}
+
+test "v2 single leaf and truncated wire identifier" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("d4:infod9:file treed3:abcd0:d6:lengthi3e11:pieces root32:")
+    buf.push_bytes(std.crypto.sha256("abc"))
+    buf.push_str("eee12:meta versioni2e4:name3:abc12:piece lengthi16384eee")
+    let m = torrent(std.bytes.Bytes.into_vec(move buf))?
+    assert m.hash.len() == 20 && m.v2.len() == 64
+    assert describe(m.info,m.layers)?.digests == piece_root("abc",3)
+}
