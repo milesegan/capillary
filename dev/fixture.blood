@@ -257,3 +257,65 @@ priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Pol
     std.sys.Net.send(fd,"HTTP/1.1 200 OK\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")?
     std.sys.Net.send(fd,body)?
 }
+
+test "desktop resolves a magnet while the download slot is occupied then downloads from cached metadata" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("perfusion-resolve-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let udp = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move udp)
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let data = fixture_data()
+        let info = fixture_info(data, false)
+        let hash = std.crypto.sha1(info)
+        let port = std.sys.Net.local_port(listener)?
+        let link = "magnet:?xt=urn:btih:${std.enc.hex_str(hash)}&tr=udp%3A%2F%2F127.0.0.1%3A${std.sys.Net.local_port(udp)?}%2Fannounce"
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let pool_io = WorkerChannels {}
+        defer release_channels(move pool_io)
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let s = Desktop { file: "$dir/list", rows: [Update { key: 0, token: "magnet", link: move link }] }
+        let q = Queue { active: 1, workers: 1 }
+        let b = Budget { prefs: Preferences { concurrent: 1 } }
+        assert take_slot(mut b, 99, 0)
+        enqueue(mut s, 0, jobs, live)
+        scope {
+            let server = fork {
+                for _ in 0..2 {
+                    let announced: Option<()> = try tracker(udp, port, hash)
+                    if announced.is_none() { break }
+                    let .Ok(fd) = try std.sys.Net.accept(listener) else { break }
+                    defer std.sys.Net.close_quiet(move fd)
+                    seed(fd, info, data, false, false) ?? ()
+                }
+            }
+            let tasks = fork { pool(pool_io, updates, dir, live) }
+            dispatch(mut q, mut b, 0, jobs, pool_io, live)
+            let resolved = pool_io.done.recv_timeout(10000000000)
+            let _ = drain(mut s, updates, jobs, live)
+            if resolved is .Ok(.None) && s.rows[0].status == "Queued" {
+                assert pool_io.done.try_send(.None).is_ok()
+                dispatch(mut q, mut b, 0, jobs, pool_io, live)
+                assert q.waiting.len() == 1 && q.waiting[0].magnet.info == info
+                let occupied: Vec<Update> = [Update { key: 99, status: "Waiting for seed" }]
+                assert expire_downloads(mut b, mut occupied, STALL_NS)
+                dispatch(mut q, mut b, STALL_NS, jobs, pool_io, live)
+                assert q.active == 2 && b.downloads.len() == 1
+                let _ = pool_io.done.recv_timeout(15000000000)
+                let _ = drain(mut s, updates, jobs, live)
+            }
+            pool_io.ready.close()
+            pool_io.grow.close()
+            std.tasks.Task.cancel(move tasks)
+            std.tasks.Task.cancel(move server)
+        }
+        assert s.rows[0].finished && !s.rows[0].failed && s.running == 0
+        assert std.sys.Fs.read("$dir/fixture.bin")? == data
+    }
+}

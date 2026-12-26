@@ -9,11 +9,7 @@ priv fn group(row: Update) -> u64 {
 }
 
 priv fn is_stalled(row: Update) -> bool {
-    !row.finished && !row.paused && !row.failed && row.rate == 0 && row.peers == 0 &&
-        !row.status.starts_with("Queued") && !row.status.starts_with("Connecting") &&
-        !row.status.starts_with("Checking") && !row.status.starts_with("Finding") &&
-        !row.status.starts_with("Saving") && !row.status.starts_with("Pausing") &&
-        !row.status.starts_with("Cancelling")
+    !row.finished && !row.paused && !row.failed && row.status == "Stalled"
 }
 
 priv fn is_active_row(row: Update) -> bool {
@@ -160,7 +156,7 @@ test "active filter, tracker extraction, stalled detection, and age formatting" 
     assert age_label(1000, 1180) == "3m"
     assert age_label(1000, 11800) == "3h"
     assert age_label(1000, 260200) == "3d"
-    let stalled = Update { key: 1, name: "Stalled.iso", status: "Waiting for seed", rate: 0, peers: 0 }
+    let stalled = Update { key: 1, name: "Stalled.iso", status: "Stalled", rate: 0, peers: 0 }
     let moving = Update { key: 2, name: "Fast.iso", status: "Downloading", rate: 4096, peers: 3, tracker: "https://announce.fedoraproject.org/torrent" }
     let done = Update { key: 3, name: "Done.iso", status: "Complete", finished: true, done: 100, total: 100 }
     assert is_stalled(stalled)

@@ -56,8 +56,17 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
             let j = pending.len()-1
             let offset = pending[j].sent*16384
             let n = std.num.min(16384,pending[j].bytes.len()-offset)
+            // A recovered peer must wait if a queued download took its slot.
+            // Drain any outstanding replies before sleeping.
+            if !Traffic.request_slot(t.key, std.sys.Clock.now()) {
+                if outstanding > 0 { break }
+                if TransferControl.stopped() { return .None }
+                std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+                continue
+            }
             let before = std.sys.Clock.now()
             pace(t.key,false,n,t.limit)?
+            if !Traffic.request_slot(t.key, std.sys.Clock.now()) { continue }
             let q = std.bytes.Bytes.new()
             q.push_byte(6)
             q.push_u32_be(pending[j].index.to_u32())
@@ -85,7 +94,9 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         }
         let msg = receive(fd,mut p,mut state,7)?
         outstanding -= 1
-        if accept_block(mut pending,msg)? is .Some(j) { return pending.try_remove(j) }
+        let completed = accept_block(mut pending,msg)?
+        Traffic.received(t.key, std.sys.Clock.now())
+        if completed is .Some(j) { return pending.try_remove(j) }
     }
     .None
 }

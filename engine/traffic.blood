@@ -9,7 +9,7 @@ pub struct Preferences {
     alt_up: u64 = 0
     start: u64 = 0
     end: u64 = 0
-    concurrent: u64 = 2
+    concurrent: u64 = 10
     connections: u64 = 4
     port: u64 = 6881
     ratio: u64 = 100
@@ -37,7 +37,12 @@ priv fn scheduled(p: Preferences, hour: u64) -> bool {
     hour >= p.start && hour < p.end
 }
 
+// A worker can keep discovering peers after its download slot expires.
+// All peer connections for one transfer share its slot and activity clock.
 pub struct Budget {
+    downloads: Map<u64, u64> = Map.new()
+    recovering: Vec<u64> = []
+    verifying: u64 = 0
     prefs: Preferences
     down_at: u64 = 0
     up_at: u64 = 0
@@ -45,14 +50,28 @@ pub struct Budget {
     next: Map<u64, u64> = Map.new()
 }
 
+priv fn take_slot(mut b: Budget, key: u64, now: u64) -> bool {
+    if b.downloads.contains(key) { return true }
+    if b.downloads.len() + b.verifying >= b.prefs.concurrent { return false }
+    if key == 0 { b.verifying += 1 } else { b.downloads.insert(key, now) }
+    true
+}
+
+priv fn advance_activity(mut b: Budget, key: u64, now: u64) {
+    // An in-flight reply cannot reclaim a slot given to another torrent.
+    if (try b.downloads.get(key)) is .Ok(last) && now > last { b.downloads.insert(key, now) }
+}
+
 pub shareable service Traffic {
+    fn request_slot(key: u64, now: u64) -> bool;
+    fn received(key: u64, now: u64);
     fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64;
-    fn workers() -> u64;
 }
 
 pub layer Traffic.Unlimited: Traffic {
+    fn request_slot(_key: u64, _now: u64) -> bool { true }
+    fn received(_key: u64, _now: u64) {}
     fn delay(_key: u64, _up: bool, _bytes: u64, _local: u64, _now: u64, _hour: u64) -> u64 { 0 }
-    fn workers() -> u64 { 4 }
 }
 
 priv fn duration(n: u64, cap: u64) -> u64 {
@@ -81,10 +100,26 @@ priv fn reserve(mut b: Budget, key: u64, up: bool, n: u64, local: u64, now: u64,
 }
 
 pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
-    fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64 {
-        std.sync.Shared.with_mutex(shared) { mut b => reserve(mut b, key, up, bytes, local, now, hour) }
+    fn request_slot(key: u64, now: u64) -> bool {
+        std.sync.Shared.with_mutex(shared) { mut b =>
+            if take_slot(mut b, key, now) { return true }
+            // Dispatch releases and reassigns slots under this same lock.
+            // Polling alone would starve recovered peers behind the entire queue.
+            if !b.recovering.contains(key) { b.recovering.push(key) }
+            false
+        }
     }
-    fn workers() -> u64 { std.sync.Shared.with_mutex(shared) { mut b => b.prefs.concurrent } }
+    fn received(key: u64, now: u64) {
+        std.sync.Shared.with_mutex(shared) { mut b => advance_activity(mut b, key, now) }
+    }
+    fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64 {
+        std.sync.Shared.with_mutex(shared) { mut b =>
+            let wait = reserve(mut b, key, up, bytes, local, now, hour)
+            // Time spent waiting for our own rate limit is not peer inactivity.
+            if !up && wait > 0 { advance_activity(mut b, key, now + wait) }
+            wait
+        }
+    }
 }
 
 priv fn pace(key: u64, up: bool, bytes: u64, cap: u64)

@@ -244,6 +244,7 @@ priv fn change(mut s: Desktop, field: str, value: str) {
 priv fn change_setting(mut s: Desktop, key: str, value: str) {
     let n = std.num.min(100000000, std.num.parse_u64(value) ?? 0)
     if key == "folder" { s.prefs.folder = value.clone() }
+    if key == "concurrent" { s.prefs.concurrent = std.num.max(1, n) }
     if key == "down" { s.prefs.down = n }
     if key == "up" { s.prefs.up = n }
     if key == "alt_down" { s.prefs.alt_down = n }

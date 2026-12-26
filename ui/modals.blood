@@ -109,6 +109,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
             }
         } else if s.settings_tab == 1 {
+            setting(mut v, "Simultaneous downloads", "concurrent", "${p.concurrent}")
             setting(mut v, "Download limit (KiB/s)", "down", "${p.down}")
             setting(mut v, "Upload limit (KiB/s)", "up", "${p.up}")
             rule(mut v, "b-sep", BORDER)
@@ -116,7 +117,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             setting(mut v, "Schedule ends (0–23)", "end", "${p.end}")
             setting(mut v, "Scheduled download", "alt_down", "${p.alt_down}")
             setting(mut v, "Scheduled upload", "alt_up", "${p.alt_up}")
-            v.text("bw-help", "0 means unlimited. Equal start and end hours disable the schedule.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text("bw-help", "0 KiB/s means unlimited. Equal start and end hours disable the schedule.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else if s.settings_tab == 2 {
             toggle_row(mut v, "tg-dht", "DHT peer discovery", "Allow trackerless peer lookup for public swarms", p.dht, BLUE, "dht")
             toggle_row(mut v, "tg-mse", "Require MSE encryption", "Encrypted TCP peer sessions only (does not provide anonymity)", p.encrypted, AMBER, "mse")
