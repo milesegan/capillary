@@ -1,0 +1,145 @@
+namespace transfusion
+
+// Telemetry Deck palette tokens (Dark values; Light mapped 1-to-1 in Palette.Display)
+priv const BG: u32 = 0x0c0e12
+priv const PANEL: u32 = 0x12151c
+priv const STRIP: u32 = 0x151922
+priv const SURFACE: u32 = 0x1b202b
+priv const SURFACE_HOVER: u32 = 0x242b3a
+priv const ROW_ALT: u32 = 0x101319
+priv const ROW_HOVER: u32 = 0x171c26
+priv const ROW_SEL: u32 = 0x23171c
+priv const ROW_ACTIVE: u32 = 0x151318
+priv const TRACK: u32 = 0x202735
+priv const HAIRLINE: u32 = 0x181d27
+priv const BORDER: u32 = 0x1f2532
+priv const BORDER_STRONG: u32 = 0x2c3446
+
+// 4-Tier Ink Staircase
+priv const INK1: u32 = 0xf0f3f9
+priv const INK2: u32 = 0xa4aec2
+priv const INK3: u32 = 0x6c768b
+priv const INK4: u32 = 0x424b5e
+
+// Semantic Accents
+priv const ROSE: u32 = 0xff4d5a
+priv const ROSE_HOVER: u32 = 0xff6b76
+priv const ROSE_PRESS: u32 = 0xe03445
+priv const ROSE_SOFT: u32 = 0x2b171d
+priv const ROSE_INK: u32 = 0xffffff
+priv const GREEN: u32 = 0x2ee59d
+priv const GREEN_SOFT: u32 = 0x122923
+priv const BLUE: u32 = 0x56b4ff
+priv const BLUE_SOFT: u32 = 0x142233
+priv const AMBER: u32 = 0xf5a524
+priv const AMBER_SOFT: u32 = 0x292114
+
+pub service Palette {
+    fn color(value: u32) -> u32;
+}
+
+pub layer Palette.Display(move light: bool): Palette {
+    fn color(value: u32) -> u32 {
+        if !light { return value }
+        match value {
+            0x0c0e12 => 0xf4f6f9,
+            0x12151c => 0xffffff,
+            0x151922 => 0xf8f9fc,
+            0x1b202b => 0xeaeef5,
+            0x242b3a => 0xdde3ee,
+            0x101319 => 0xf0f3f7,
+            0x171c26 => 0xedf1f8,
+            0x23171c => 0xfff0f2,
+            0x151318 => 0xfdf5f6,
+            0x202735 => 0xe1e6f0,
+            0x181d27 => 0xe6ebf2,
+            0x1f2532 => 0xdce2ec,
+            0x2c3446 => 0xcad3e2,
+            0xf0f3f9 => 0x101521,
+            0xa4aec2 => 0x465066,
+            0x6c768b => 0x748096,
+            0x424b5e => 0xa2acc0,
+            0xff4d5a => 0xdc2645,
+            0xff6b76 => 0xe83b58,
+            0xe03445 => 0xbf1c38,
+            0x2b171d => 0xfde8ec,
+            0x2ee59d => 0x0b8759,
+            0x122923 => 0xe4f7ef,
+            0x56b4ff => 0x1a6cd6,
+            0x142233 => 0xe7f1fc,
+            0xf5a524 => 0xc46c0a,
+            0x292114 => 0xfdf3e2,
+            _ => value
+        }
+    }
+}
+
+priv fn rgb(hex: u32) -> ui.Color needs { Palette } { ui.Color.from_rgb(Palette.color(hex), 1.0) }
+
+priv fn rgba(hex: u32, alpha: f32) -> ui.Color needs { Palette } { ui.Color.from_rgb(Palette.color(hex), alpha) }
+
+priv fn font(size: f32, weight: u8, color: u32) -> ui.Style needs { Palette } {
+    ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, weight) }
+}
+
+priv fn font_tnum(size: f32, weight: u8, color: u32, align: ui.TextAlign) -> ui.Style needs { Palette } {
+    // ui.Font.tabular_digits sets bit 17 in Font.measure_key(), which exceeds macOS's
+    // FACE_SLOTS (256) and makes layout measure as FACE_REGULAR while Metal draws `weight`.
+    // Use FACE_TABULAR_MONO for regular tabular figures and plain aligned faces for heavier weights.
+    let face = if weight == ui.FACE_REGULAR { ui.FACE_TABULAR_MONO } else { weight }
+    ui.Style { color: .Some(rgb(color)), text_align: .Some(align), font: ui.Font.aligned(size, face, align) }
+}
+
+priv fn font_mono(size: f32, color: u32) -> ui.Style needs { Palette } {
+    ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, ui.FACE_MONO) }
+}
+
+priv fn icon(mut v: ui.View<Action>, symbol: str, size: f32, color: u32) needs { Palette } {
+    v.icon(symbol, symbol, ui.Size { w: size, h: size }, ui.IconSpec { tint: .Color(rgb(color)) })
+    v.decorative()
+}
+
+priv fn amount(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    if n >= 1073741824 {
+        let hundredths = n % 1073741824 * 100 / 1073741824
+        return "${n / 1073741824}.${hundredths / 10}${hundredths % 10} GiB"
+    }
+    if n < 1048576 { return "${n / 1024} KiB" }
+    let tenths = n * 10 / 1048576
+    "${tenths / 10}.${tenths % 10} MiB"
+}
+
+priv fn rate_short(kib: u64) -> str {
+    if kib == 0 { return "—" }
+    if kib >= 1024 {
+        let tenths = kib * 10 / 1024
+        return "${tenths / 10}.${tenths % 10} M/s"
+    }
+    "$kib K/s"
+}
+
+priv fn rate_full(kib: u64) -> str {
+    if kib == 0 { return "0 B/s" }
+    if kib >= 1024 {
+        let tenths = kib * 10 / 1024
+        return "${tenths / 10}.${tenths % 10} MiB/s"
+    }
+    "$kib KiB/s"
+}
+
+priv fn ratio_text(sent: u64, done: u64) -> str {
+    let r = sent * 100 / std.num.max(1, done)
+    "${r / 100}.${r / 10 % 10}${r % 10}×"
+}
+
+test "font_tnum keeps macOS face slots valid so layout never under-measures semibold/medium" {
+    provide { Palette.Display(false) } {
+        let reg = font_tnum(13.0, ui.FACE_REGULAR, INK1, .Left)
+        let med = font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right)
+        let semi = font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)
+        assert !reg.font.tabular_digits && reg.font.face == ui.FACE_TABULAR_MONO
+        assert !med.font.tabular_digits && med.font.face == ui.FACE_MEDIUM
+        assert !semi.font.tabular_digits && semi.font.face == ui.FACE_SEMIBOLD
+    }
+}

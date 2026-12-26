@@ -1,0 +1,120 @@
+namespace transfusion
+
+@derive(std.Json)
+pub struct Preferences {
+    folder: str = ""
+    down: u64 = 0
+    up: u64 = 0
+    alt_down: u64 = 0
+    alt_up: u64 = 0
+    start: u64 = 0
+    end: u64 = 0
+    concurrent: u64 = 2
+    connections: u64 = 4
+    port: u64 = 6881
+    ratio: u64 = 100
+    idle: u64 = 60
+    seed: bool = false
+    notifications: bool = false
+    encrypted: bool = false
+    dht: bool = true
+    gateway: str = ""
+    theme: u64 = 0
+    width: u64 = 1080
+    height: u64 = 714
+    sort: u64 = 0
+    reverse: bool = false
+    inspect: bool = false
+    tab: u64 = 0
+    size_width: u64 = 155
+    speed_width: u64 = 104
+    compact: bool = true
+}
+
+priv fn scheduled(p: Preferences, hour: u64) -> bool {
+    if p.start > p.end { return hour >= p.start || hour < p.end }
+    hour >= p.start && hour < p.end
+}
+
+pub struct Budget {
+    prefs: Preferences
+    down_at: u64 = 0
+    up_at: u64 = 0
+    upload_next: Map<u64, u64> = Map.new()
+    next: Map<u64, u64> = Map.new()
+}
+
+pub shareable service Traffic {
+    fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64;
+    fn workers() -> u64;
+}
+
+pub layer Traffic.Unlimited: Traffic {
+    fn delay(_key: u64, _up: bool, _bytes: u64, _local: u64, _now: u64, _hour: u64) -> u64 { 0 }
+    fn workers() -> u64 { 4 }
+}
+
+priv fn duration(n: u64, cap: u64) -> u64 {
+    if cap == 0 { return 0 }
+    n * 1000000000 / 1024 / cap
+}
+
+priv fn reserve(mut b: Budget, key: u64, up: bool, n: u64, local: u64, now: u64, hour: u64) -> u64 {
+    let alt = scheduled(b.prefs, hour)
+    let limit = if up {
+        if alt { b.prefs.alt_up } else { b.prefs.up }
+    } else if alt { b.prefs.alt_down } else { b.prefs.down }
+    let at = if up { b.up_at } else { b.down_at }
+    let slot = if limit == 0 { now } else { std.num.max(at, now) }
+    // Reserve the per-transfer slot first. Waiting for a slow transfer
+    // must not consume future bandwidth from other transfers.
+    if local > 0 {
+        let personal = if up { b.upload_next.get(key) ?? now } else { b.next.get(key) ?? now }
+        let start = std.num.max(now, personal)
+        let next = start + duration(n, local)
+        if up { b.upload_next.insert(key, next) } else { b.next.insert(key, next) }
+        return start - now
+    }
+    if up { b.up_at = slot + duration(n, limit) } else { b.down_at = slot + duration(n, limit) }
+    slot - now
+}
+
+pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
+    fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64 {
+        std.sync.Shared.with_mutex(shared) { mut b => reserve(mut b, key, up, bytes, local, now, hour) }
+    }
+    fn workers() -> u64 { std.sync.Shared.with_mutex(shared) { mut b => b.prefs.concurrent } }
+}
+
+priv fn pace(key: u64, up: bool, bytes: u64, cap: u64)
+    needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
+    if cap > 0 { wait_budget(key, up, bytes, cap)? }
+    wait_budget(key, up, bytes, 0)?
+}
+
+priv fn wait_budget(key: u64, up: bool, bytes: u64, cap: u64)
+    needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
+    let hour = if (try std.time.local(std.sys.Clock.wall())) is .Ok(dt) { dt.time.hour.to_u64() } else { 0 }
+    let wait = Traffic.delay(key, up, bytes, cap, std.sys.Clock.now(), hour)
+    while wait > 0 {
+        if TransferControl.stopped() { fail std.Malformed { at: 0 } }
+        let slice = std.num.min(wait, 100000000)
+        std.sys.Clock.sleep(std.time.Duration { ns: slice.to_i64() })
+        wait -= slice
+    }
+}
+
+test "limits are shared across workers and schedules cross midnight" {
+    let b = Budget { prefs: Preferences { down: 8, start: 21, end: 6, alt_down: 1 } }
+    assert reserve(mut b, 1, false, 1024, 0, 0, 23) == 0
+    assert reserve(mut b, 2, false, 1024, 0, 0, 2) == 1000000000
+    assert !scheduled(b.prefs, 14)
+}
+
+test "per-transfer reservations do not block uploads or other downloads" {
+    let b = Budget { prefs: Preferences { down: 1 } }
+    assert reserve(mut b, 1, false, 1024, 1, 0, 0) == 0
+    assert reserve(mut b, 1, false, 1024, 1, 0, 0) == 1000000000
+    assert reserve(mut b, 1, true, 1024, 1, 0, 0) == 0
+    assert reserve(mut b, 2, false, 1024, 0, 0, 0) == 0
+}

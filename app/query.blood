@@ -1,0 +1,174 @@
+namespace transfusion
+
+priv fn group(row: Update) -> u64 {
+    if row.failed { return 5 }
+    if row.paused { return 2 }
+    if row.seeding { return 4 }
+    if row.finished { return 3 }
+    1
+}
+
+priv fn is_stalled(row: Update) -> bool {
+    !row.finished && !row.paused && !row.failed && row.rate == 0 && row.peers == 0 &&
+        !row.status.starts_with("Queued") && !row.status.starts_with("Connecting") &&
+        !row.status.starts_with("Checking") && !row.status.starts_with("Finding") &&
+        !row.status.starts_with("Saving") && !row.status.starts_with("Pausing") &&
+        !row.status.starts_with("Cancelling")
+}
+
+priv fn is_active_row(row: Update) -> bool {
+    row.rate > 0 || row.upload > 0 || (!row.finished && !row.paused && !row.failed)
+}
+
+priv fn tracker_host(raw: str) -> str {
+    if raw.is_empty() || raw == "DHT" { return "DHT" }
+    let rest = if raw.starts_with("https://") { raw[8..].clone() }
+        else if raw.starts_with("http://") { raw[7..].clone() }
+        else if raw.starts_with("udp://") { raw[6..].clone() }
+        else { raw.clone() }
+    let host_port = rest.split("/")[0].clone()
+    let host = host_port.split(":")[0].clone()
+    if host.is_empty() { "DHT" } else { host }
+}
+
+priv fn row_tracker(row: Update) -> str {
+    if !row.tracker.is_empty() { return tracker_host(row.tracker) }
+    if (try parse(row.link)) is .Ok(m) {
+        if !m.trackers.is_empty() { return tracker_host(m.trackers[0]) }
+    }
+    "DHT"
+}
+
+priv fn short_tracker(host: str) -> str {
+    if host.starts_with("tracker.") { return host[8..].clone() }
+    if host.starts_with("announce.") { return host[9..].clone() }
+    host.clone()
+}
+
+priv fn age_label(added: u64, now: u64) -> str {
+    if added == 0 || now == 0 || added > now { return "—" }
+    let diff = now - added
+    if diff < 60 { return "now" }
+    if diff < 3600 { return "${diff / 60}m" }
+    if diff < 86400 { return "${diff / 3600}h" }
+    if diff < 604800 { return "${diff / 86400}d" }
+    "${diff / 604800}w"
+}
+
+priv fn tracker_counts(s: Desktop) -> Vec<(str, u64)> {
+    let counts = Map.new<str, u64>()
+    for r in s.rows {
+        let host = row_tracker(r)
+        counts.insert(host.clone(), (counts.get(host) ?? 0) + 1)
+    }
+    let out: Vec<(str, u64)> = []
+    for k in counts.keys_view() {
+        out.push((k.clone(), counts.get(k) ?? 0))
+    }
+    out.sort_by { a, b =>
+        let c = b.1.cmp(a.1)
+        if c == .Equal { a.0.cmp(b.0) } else { c }
+    }
+    out
+}
+
+priv fn row_progress_permille(r: Update) -> u64 {
+    if r.finished && !r.failed { return 1000 + r.sent * 100 / std.num.max(1, r.done) }
+    if r.total == 0 { return 0 }
+    r.done * 1000 / r.total
+}
+
+priv fn row_eta_secs(r: Update) -> u64 {
+    if r.rate == 0 || r.total <= r.done { return std.u64.MAX }
+    (r.total - r.done) / 1024 / r.rate
+}
+
+priv fn title(row: Update) -> str {
+    std.path.file_name(row.name) ?? row.name.clone()
+}
+
+priv fn visible(s: Desktop) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    let search = std.text.ascii_lower_str(s.query)
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        if s.filter == 6 {
+            if !is_active_row(r) { continue }
+        } else if s.filter != 0 && group(r) != s.filter { continue }
+        if !s.tracker_filter.is_empty() && row_tracker(r) != s.tracker_filter { continue }
+        if !search.is_empty() {
+            let matches_name = std.text.ascii_lower_str(title(r)).contains(search)
+            let matches_tracker = std.text.ascii_lower_str(row_tracker(r)).contains(search)
+            let matches_status = std.text.ascii_lower_str(r.status).contains(search)
+            if !matches_name && !matches_tracker && !matches_status { continue }
+        }
+        ids.push(i)
+    }
+    ids.sort_by { a, b =>
+        let left = if s.reverse { b } else { a }
+        let right = if s.reverse { a } else { b }
+        let x = s.rows[left]
+        let y = s.rows[right]
+        match s.sort {
+            1 => std.text.ascii_lower_str(title(x)).cmp(std.text.ascii_lower_str(title(y))),
+            2 => y.total.cmp(x.total),
+            3 => y.rate.cmp(x.rate),
+            4 => group(x).cmp(group(y)),
+            5 => row_progress_permille(y).cmp(row_progress_permille(x)),
+            6 => y.upload.cmp(x.upload),
+            7 => y.peers.cmp(x.peers),
+            8 => row_eta_secs(x).cmp(row_eta_secs(y)),
+            9 => row_tracker(x).cmp(row_tracker(y)),
+            _ => if x.added == y.added { right.cmp(left) } else { y.added.cmp(x.added) },
+        }
+    }
+    ids
+}
+
+priv fn chosen(s: Desktop) -> Option<u64> {
+    if s.selected.is_empty() { return .None }
+    for i in 0..s.rows.len() {
+        if s.selected[s.selected.len() - 1] == s.rows[i].token { return .Some(i) }
+    }
+    .None
+}
+
+priv fn eta(r: Update) -> str {
+    if r.rate == 0 || r.total <= r.done { return "—" }
+    let n = (r.total - r.done) / 1024 / r.rate
+    if n > 3600 { return "${n / 3600}h ${n % 3600 / 60}m" }
+    if n > 60 { return "${n / 60}m ${n % 60}s" }
+    "${n + 1}s"
+}
+
+test "search filters and sorts the transfer library" {
+    let s = Desktop { rows: [Update { key: 1, name: "Alpha.txt" }, Update { key: 2, name: "Beta.iso", paused: true }] }
+    assert visible(s)[0] == 1
+    s.sort = 1
+    assert visible(s)[0] == 0
+    s.query = "BETA"
+    assert visible(s).len() == 1
+    s.filter = 1
+    assert visible(s).is_empty()
+}
+
+test "active filter, tracker extraction, stalled detection, and age formatting" {
+    assert tracker_host("udp://tracker.opentrackr.org:1337/announce") == "tracker.opentrackr.org"
+    assert short_tracker("announce.fedoraproject.org") == "fedoraproject.org"
+    assert tracker_host("") == "DHT"
+    assert age_label(1000, 1030) == "now"
+    assert age_label(1000, 1180) == "3m"
+    assert age_label(1000, 11800) == "3h"
+    assert age_label(1000, 260200) == "3d"
+    let stalled = Update { key: 1, name: "Stalled.iso", status: "Waiting for seed", rate: 0, peers: 0 }
+    let moving = Update { key: 2, name: "Fast.iso", status: "Downloading", rate: 4096, peers: 3, tracker: "https://announce.fedoraproject.org/torrent" }
+    let done = Update { key: 3, name: "Done.iso", status: "Complete", finished: true, done: 100, total: 100 }
+    assert is_stalled(stalled)
+    assert !is_stalled(moving)
+    assert !is_stalled(done)
+    let s = Desktop { rows: [stalled, moving, done], filter: 6 }
+    assert visible(s).len() == 2
+    s.filter = 0
+    s.tracker_filter = "announce.fedoraproject.org"
+    assert visible(s).len() == 1 && visible(s)[0] == 1
+}

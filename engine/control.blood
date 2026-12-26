@@ -1,0 +1,31 @@
+namespace transfusion
+
+// A queued entry is false, a claimed entry true. Removal gives either
+// cancellation or publication exclusive ownership of the final outcome.
+pub shareable service TransferControl {
+    fn stopped() -> bool;
+    fn commit() -> bool;
+}
+
+pub layer TransferControl.Unrestricted: TransferControl {
+    fn stopped() -> bool { false }
+    fn commit() -> bool { true }
+}
+
+pub layer TransferControl.Tracked(move live: std.sync.Shared<Mutex<Map<u64, bool>>>, move key: u64): TransferControl {
+    fn stopped() -> bool {
+        std.sync.Shared.with_mutex(live) { mut entries => !entries.contains(key) }
+    }
+    fn commit() -> bool {
+        std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key).is_some() }
+    }
+}
+
+priv fn claim(live: std.sync.Shared<Mutex<Map<u64, bool>>>, key: u64) -> bool {
+    std.sync.Shared.with_mutex(live) { mut entries =>
+        if entries.contains(key) {
+            entries.insert(key, true)
+            true
+        } else { false }
+    }
+}

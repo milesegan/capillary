@@ -11,13 +11,6 @@ priv fn exact(fd: std.os.Fd, mut p: std.sys.Poller, size: u64) -> Vec<u8>
     std.bytes.Bytes.into_vec(move b)
 }
 
-priv fn send(fd: std.os.Fd, body: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
-    let packet = std.bytes.Bytes.new()
-    packet.push_u32_be(body.len.to_u32())
-    packet.push_bytes(body)
-    std.sys.Net.send(fd, packet)?
-}
-
 priv struct Session {
     tx: Stream = Stream {}
     rx: Stream = Stream {}

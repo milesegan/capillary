@@ -31,7 +31,7 @@ priv struct Transfer {
 
 priv fn progress(t: Transfer, rate: u64, updates: std.sync.Channel<Update>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let bar = ""
-    let pct = t.done * 100 / std.num.max(1,t.goal)
+    let pct = t.done * 100 / std.num.max(1, t.goal)
     for i in 0..25 {
         bar.push(if i < pct / 4 { "█" } else { "·" })
     }
@@ -61,13 +61,13 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
             if r.winner != std.u64.MAX || r.next >= peers.len() { return peers.len() }
             r.pending.push(r.next)
             r.next += 1
-            r.next-1
+            r.next - 1
         }
         if cursor == peers.len() { return }
         let t = base.clone()
         t.peer = peers[cursor].text()
-        if t.key != 0 { report(updates,t,"Connecting · ${cursor+1}/${peers.len()}",0,false,false) }
-        let result: Option<()> = try fetch(peers[cursor],m,peers,cursor,id,out,mut t,updates,directory,race)
+        if t.key != 0 { report(updates, t, "Connecting · ${cursor + 1}/${peers.len()}", 0, false, false) }
+        let result: Option<()> = try fetch(peers[cursor], m, peers, cursor, id, out, mut t, updates, directory, race)
         let stop = race.with { mut r =>
             if r.winner == std.u64.MAX {
                 for i in 0..r.pending.len() {
@@ -84,22 +84,22 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
     }
 }
 
-priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], out: std.os.Fd, mut t: Transfer, updates: std.sync.Channel<Update>, directory: str) -> (bool,u64)
+priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], out: std.os.Fd, mut t: Transfer, updates: std.sync.Channel<Update>, directory: str) -> (bool, u64)
     needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let race = Mutex.new(Contest { next: cursor })
     let base = t.clone()
     scope {
-        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race,m,peers,id,out,base,updates,directory) } }
-        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race,m,peers,id,out,base,updates,directory) } }
-        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race,m,peers,id,out,base,updates,directory) } }
-        lane(race,m,peers,id,out,base,updates,directory)
+        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race, m, peers, id, out, base, updates, directory) } }
+        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race, m, peers, id, out, base, updates, directory) } }
+        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race, m, peers, id, out, base, updates, directory) } }
+        lane(race, m, peers, id, out, base, updates, directory)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move b)
         std.tasks.Task.join_ok(move c)
     }
     let end = Mutex.into_inner(move race)
     if end.result is .Some(last) { t = last.clone() }
-    (end.ok,end.next)
+    (end.ok, end.next)
 }
 
 priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], out: std.os.Fd, mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>)
@@ -114,28 +114,28 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     let state = Session { v2: m.v2.clone(), private_swarm: m.private_swarm }
     if m.encrypted {
         let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
-        negotiate(fd,mut p,mut state,m.hash,secret)?
+        negotiate(fd, mut p, mut state, m.hash, secret)?
     }
     if udp {
         state.udp.enabled = true
-        state.udp.id = (word(id,8)+stamp())%65536
+        state.udp.id = (word(id, 8) + stamp()) % 65536
         if peers.len() > 4 {
-            packet_out(fd,state.udp,4,[])?
-            if !packet_in(fd,mut p,mut state.udp,true,1)? { fail std.Malformed { at: 0 } }
+            packet_out(fd, state.udp, 4, [])?
+            if !packet_in(fd, mut p, mut state.udp, true, 1)? { fail std.Malformed { at: 0 } }
             state.udp.seq += 1
-        } else { transmit(fd,mut p,mut state.udp,4,[])? }
+        } else { transmit(fd, mut p, mut state.udp, 4, [])? }
     }
-    defer { if udp { packet_out(fd,state.udp,1,[]) ?? () } }
+    defer { if udp { packet_out(fd, state.udp, 1, []) ?? () } }
     let info = metadata(fd, mut p, mut state, m.hash, id, m.info)?
     let end: u64 = 0
     skip(info, mut end, 0)?
     if end != info.len() { fail std.Malformed { at: 0 } }
-    state.private_swarm = (number(info,"private") ?? 0) == 1
+    state.private_swarm = (number(info, "private") ?? 0) == 1
     let size = number(info, "piece length")?
     let layers = if !m.v2.is_empty() && m.layers.is_empty() {
-        request_layers(fd,mut p,mut state,info,size)?
+        request_layers(fd, mut p, mut state, info, size)?
     } else { m.layers.clone() }
-    let plan = describe(info,layers)?
+    let plan = describe(info, layers)?
     let first = race.with { mut r =>
         if r.winner != std.u64.MAX { return false }
         r.winner = cursor
@@ -147,7 +147,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     let hashes: Vec<u8> = []
     if plan.lengths.is_empty() { hashes.push_bytes(binary(info, "pieces")?) }
     else { hashes = move plan.digests }
-    let count = if plan.lengths.is_empty() { (total-1)/size+1 } else { plan.lengths.len() }
+    let count = if plan.lengths.is_empty() { (total - 1) / size + 1 } else { plan.lengths.len() }
     if count > 209715 { fail std.Malformed { at: 0 } }
     t.lengths = move plan.lengths
     t.widths = move plan.widths
@@ -158,7 +158,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     }
     if t.key != 0 && !t.path.starts_with("/") { t.path = std.path.join(directory, t.path) }
     t.disk_error = true
-    if !t.cache.is_empty() && !layers.is_empty() { write_private("${t.cache}.layers",layers)? }
+    if !t.cache.is_empty() && !layers.is_empty() { write_private("${t.cache}.layers", layers)? }
     if !t.cache.is_empty() { write_private(t.cache, info)? }
     t.disk_error = false
     t.members = move plan.members
@@ -181,7 +181,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     t.file_done = b.file_done.clone()
     if b.done == b.goal {
         t.disk_error = true
-        if !b.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs",b.proofs)? }
+        if !b.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs", b.proofs)? }
         t.disk_error = false
         return
     }
@@ -210,7 +210,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
         let c = fork { if m.parallel > 2 { helper(m, id, book, snapshot, info, hashes, updates) } }
         let d = fork { if m.parallel > 3 { helper(m, id, book, snapshot, info, hashes, updates) } }
         pump_peer(fd, mut p, mut state, out, book, snapshot, hashes, updates, addr.text()) ?? ()
-        helper(m,id,book,snapshot,info,hashes,updates)
+        helper(m, id, book, snapshot, info, hashes, updates)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move c)
         std.tasks.Task.join_ok(move d)
@@ -224,7 +224,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     if !state.private_swarm { merge(mut t.extra_peers, end_state.pex) }
     if t.done < end_state.goal { fail std.Malformed { at: 0 } }
     t.disk_error = true
-    if !end_state.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs",end_state.proofs)? }
+    if !end_state.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs", end_state.proofs)? }
     t.disk_error = false
 }
 
@@ -257,7 +257,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
         if peers.len() > 4 {
             let entropy = std.sys.Random.bytes(peers.len())?
             for i in 1..peers.len() {
-                let j = entropy[i].to_u64()%(i+1)
+                let j = entropy[i].to_u64() % (i + 1)
                 let temp = peers[i]
                 peers[i] = peers[j]
                 peers[j] = temp
@@ -275,7 +275,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
             if TransferControl.stopped() || updates.is_closed() { break }
             report(updates, t, "Connecting", 0, false, false)
             if key == 0 { std.sys.Stdio.write_out("  Connecting    ${peer.text()}\n")? }
-            let (success,after) = compete(m,peers,cursor,id,out,mut t,updates,directory)
+            let (success, after) = compete(m, peers, cursor, id, out, mut t, updates, directory)
             next = after
             merge(mut peers, t.extra_peers)
             if success && m.preview {
@@ -298,7 +298,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
                     }
                 }
                 if !saved { return 3 }
-                if !finish_publication(t,updates) && key == 0 { std.sys.Stdio.eprintln("Saved ${t.path}, but could not remove $tmp") }
+                if !finish_publication(t, updates) && key == 0 { std.sys.Stdio.eprintln("Saved ${t.path}, but could not remove $tmp") }
                 if key == 0 { std.sys.Stdio.write_out("  Complete      ${t.path}\n")? }
                 return 0
             }
@@ -320,64 +320,6 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
     1
 }
 
-priv fn run() -> u8 needs { ui.WindowHost, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
-    let args = std.os.args()
-    if args.len() == 1 && args[0] == "--make-icon" { make_icon()?; return 0 }
-    if args.len() > 0 && (args[0] == "--screenshot" || args[0] == "--screenshot-all") {
-        return screenshot_cli(args)?
-    }
-    if args.len() > 0 && args[0] == "--fixture" {
-        let result: Option<()> = try serve()
-        return if result.is_some() { 0 } else { 1 }
-    }
-    std.sys.Stdio.write_out("\n  TRANSFUSION   /   BitTorrent\n  ──────────────────────────────────────────\n")?
-    let encrypted = !args.is_empty() && args[0] == "--mse"
-    if encrypted { let _ = args.try_remove(0) }
-    if args.is_empty() || args.len() > 2 || (args.len() > 0 && args[0] == "--help") {
-        std.sys.Stdio.write_out("  transfusion 'magnet:?xt=urn:btih:…&tr=udp://…' [output-path]\n  Files and folders • Ctrl-C to stop\n")?
-        return 0
-    }
-    let link = args[0].clone()
-    let .Ok(m) = try read_source(link.trim()) else {
-        std.sys.Stdio.eprintln("  Expected a magnet or a valid .torrent path.")
-        return 2
-    }
-    m.encrypted = encrypted
-    let path = if args.len() == 2 { args[1].clone() } else { "" }
-    if !path.is_empty() && std.sys.Fs.exists(path)? {
-        std.sys.Stdio.eprintln("  Output already exists. Choose another filename.")
-        return 1
-    }
-    std.sys.Stdio.write_out("  Info hash     ${std.enc.hex_str(m.hash)}\n")?
-    let updates = std.sync.Channel.new<Update>(0)
-    defer std.sync.Channel.release(move updates)
-    download(m, path, "", 0, "", "", updates)?
-}
-
-pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
-        if std.os.args().is_empty() {
-            let home = std.sys.Env.var("HOME") ?? "."
-            provide { Cocoa } {
-            install_handlers()
-            return desktop(std.path.join(home, "Downloads"), std.path.join(home, "Library/Application Support/Transfusion")) ?? 2
-            }
-        }
-        provide { TransferControl.Unrestricted, Traffic.Unlimited } {
-            run() catch {
-                std.sys.IoError { path, .. } => {
-                    std.sys.Stdio.eprintln("  I/O error $path")
-                    1
-                },
-                std.os.Errno { .. } => {
-                    std.sys.Stdio.eprintln("  Could not initialize random ID")
-                    1
-                },
-            }
-        }
-    }
-}
-
 test "reject unsafe filenames" {
     assert !safe_name("../escape")
     assert !safe_name(".profile")
@@ -388,7 +330,7 @@ test "reject unsafe filenames" {
 // Publication owns the final outcome. A cleanup failure cannot turn an
 // already-visible file back into a pending or cancelled transfer.
 priv fn finish_publication(t: Transfer, updates: std.sync.Channel<Update>) -> bool needs { std.sys.Fs } {
-    report(updates,t,"Complete",0,true,false)
+    report(updates, t, "Complete", 0, true, false)
     if (try std.sys.Fs.remove(t.tmp)).is_err() {
         if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.tmp}" }) }
         return false
@@ -400,7 +342,7 @@ test "cleanup failure after publication cannot lose the completion event" {
     provide { std.sys.MemFs } {
         let updates = std.sync.Channel.new<Update>(0)
         defer std.sync.Channel.release(move updates)
-        assert !finish_publication(Transfer { key: 1, path: "saved", tmp: "missing" },updates)
+        assert !finish_publication(Transfer { key: 1, path: "saved", tmp: "missing" }, updates)
         let .Ok(done) = updates.try_recv() else { assert false; return }
         assert done.finished && !done.failed && done.key == 1
     }

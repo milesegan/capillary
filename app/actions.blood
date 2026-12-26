@@ -1,0 +1,530 @@
+namespace transfusion
+
+priv fn toast(mut s: Desktop, msg: str) {
+    s.hint = msg.clone()
+    s.toast_until = std.num.max(1, s.now_sec) + 4
+}
+
+priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
+    needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.locked { return }
+    if !s.panel.is_empty() && (action is .Nav || action is .QuickToggle) { return }
+    if s.panel == "review" && action is .Select { return }
+    if s.panel == "remove" && action is .Select { s.panel = "" }
+    match move action {
+        .Search(query) => { s.query = move query; s.selected.clear(); s.context = false; s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
+        .Filter(index) => { s.filter = index; s.selected.clear(); s.context = false; s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
+        .Tracker(host) => { s.tracker_filter = move host; s.popover = ""; s.selected.clear(); return },
+        .Sort(col) => {
+            if s.sort == col { s.reverse = !s.reverse } else { s.sort = col; s.reverse = false }
+            save_prefs(mut s)
+            return
+        },
+        .Tab(index) => { s.tab = index; s.inspect = true; save_prefs(mut s); return },
+        .SettingsTab(index) => { s.settings_tab = index; return },
+        .SetCap { upload, rate } => {
+            if upload { s.prefs.up = rate } else { s.prefs.down = rate }
+            let kind = if upload { "Upload" } else { "Download" }
+            toast(mut s, if rate == 0 { "$kind limit removed." } else { "$kind capped at ${rate_full(rate)}." })
+            save_prefs(mut s)
+            return
+        },
+        .QuickToggle(key) => {
+            s.popover = ""
+            s.hint = ""
+            for i in 0..s.rows.len() {
+                if s.rows[i].key != key { continue }
+                if s.rows[i].finished && !s.rows[i].failed {
+                    if s.rows[i].seeding {
+                        s.rows[i].seeding = false
+                        s.rows[i].status = "Complete"
+                        s.rows[i].upload = 0
+                    } else if !s.rows[i].omitted.is_empty() {
+                        s.hint = "Only complete torrents can be seeded."
+                    } else {
+                        let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; break }
+                        if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; break }
+                        s.rows[i].seeding = true
+                        s.rows[i].status = "Seeding"
+                        s.rows[i].last_upload = 0
+                    }
+                } else if (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
+                    enqueue(mut s, i, jobs, live)
+                } else if !s.rows[i].stopping && !s.rows[i].cancelling {
+                    pause(mut s, live, key)
+                }
+                break
+            }
+            if !s.hint.is_empty() { s.toast_until = std.num.max(1, s.now_sec) + 4 }
+            save(mut s)
+            return
+        },
+        .HeaderMenu { x, y } => {
+            s.menu_x = x
+            s.menu_y = y
+            s.popover = if s.popover == "columns" { "" } else { "columns" }
+            return
+        },
+        .OpenPopover { name, x, y } => {
+            s.menu_x = x
+            s.menu_y = y
+            s.popover = if s.popover == name { "" } else { move name }
+            return
+        },
+        .Nav { delta, extend } => {
+            s.popover = ""
+            let list = visible(s)
+            if list.is_empty() { return }
+            let cur: i64 = -1
+            let target_tok = if s.selected.is_empty() { "" } else { s.selected[s.selected.len() - 1].clone() }
+            for i in 0..list.len() {
+                if s.rows[list[i]].token == target_tok { cur = i.to_i64(); break }
+            }
+            let next_i = if cur < 0 {
+                if delta > 0 { 0i64 } else { (list.len() - 1).to_i64() }
+            } else {
+                std.num.clamp(cur + delta, 0, (list.len() - 1).to_i64())
+            }
+            let tok = s.rows[list[next_i.to_u64()]].token.clone()
+            if !extend {
+                s.selected = [tok.clone()]
+                s.anchor = tok.clone()
+            } else if !s.selected.contains(tok) {
+                s.selected.push(tok.clone())
+            }
+            load_details(mut s)
+            return
+        },
+        .Select { token, extend, range, context, x, y, clicks } => {
+            s.menu_x = x
+            s.menu_y = y
+            if range && !s.anchor.is_empty() {
+                let list = visible(s)
+                let a = list.len()
+                let b = list.len()
+                for i in 0..list.len() {
+                    if s.rows[list[i]].token == s.anchor { a = i }
+                    if s.rows[list[i]].token == token { b = i }
+                }
+                if a < list.len() && b < list.len() {
+                    let lo = std.num.min(a, b)
+                    let hi = std.num.max(a, b)
+                    s.selected.clear()
+                    for i in lo..=hi { s.selected.push(s.rows[list[i]].token.clone()) }
+                }
+            } else {
+                if !extend && !(context && s.selected.contains(token)) { s.selected.clear() }
+                if extend && s.selected.contains(token) {
+                    if s.selected.len() > 1 {
+                        for i in 0..s.selected.len() {
+                            if s.selected[i] == token { let _ = s.selected.try_remove(i); break }
+                        }
+                    }
+                } else if !s.selected.contains(token) {
+                    s.selected.push(token.clone())
+                }
+                s.anchor = token.clone()
+            }
+            s.context = context
+            s.popover = if context { "context" } else { "" }
+            load_details(mut s)
+            if clicks >= 2 && !context {
+                if chosen(s) is .Some(ci) {
+                    let r = s.rows[ci]
+                    if r.finished && !r.failed && r.name.starts_with("/") { finder(r.name, true) }
+                    else { s.inspect = true }
+                }
+            }
+            return
+        },
+        .Change { field, value } => { change(mut s, field, value); change_setting(mut s, field, value) },
+        .Command(op) => { command(mut s, op, jobs, live) },
+        .Edit(value) => {
+            s.input = move value
+            s.hint = ""
+            return
+        },
+        .Add => {
+            let source = s.input.trim()
+            let .Ok(m) = try read_source(source) else {
+                toast(mut s, "Enter a magnet or the path of a valid .torrent file.")
+                return
+            }
+            let folder = if s.target.is_empty() { s.directory.clone() } else { s.target.trim() }
+            if !folder.starts_with("/") || !directory_exists(folder) {
+                toast(mut s, "Choose an existing destination folder.")
+                return
+            }
+            if !m.info.is_empty() && s.panel == "review" && s.draft.link != m.uri { s.panel = "open"; toast(mut s, "Torrent changed. Review again."); return }
+            if !m.info.is_empty() && s.panel != "review" {
+                let .Ok(plan) = try describe(m.info, m.layers) else { return }
+                s.metadata = move plan.members
+                if s.metadata.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
+                    s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
+                }
+                s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
+                s.panel = "review"
+                return
+            }
+            for r in s.rows {
+                if (try parse(r.link)) is .Ok(existing) && existing.hash == m.hash && destination(s, r) == folder {
+                    toast(mut s, "This transfer is already listed for this folder.")
+                    return
+                }
+            }
+            let .Ok(bytes) = try std.sys.Random.bytes(16) else { toast(mut s, "Unable to create transfer ID."); return }
+            let hash = std.enc.hex_str(m.hash)
+            let index = s.rows.len()
+            let token = std.enc.hex_str(bytes)
+            let row = Update { key: 0, preview: m.info.is_empty() && s.choose_files, token: token.clone(), link: m.uri.clone(), name: "Magnet · ${hash[0..12]}…",
+                destination: folder.clone(), added: std.sys.Clock.wall().ns.to_u64() / 1000000000 }
+            if !m.info.is_empty() {
+                let path = cache_path(s, token)
+                if (try write_private(path, m.info)).is_err() || (!m.layers.is_empty() && (try write_private("$path.layers", m.layers)).is_err()) {
+                    remove_cache_token(s, token)
+                    toast(mut s, "Cannot save torrent metadata.")
+                    return
+                }
+                row.source = source.clone()
+                row.omitted = s.draft.omitted.clone()
+                row.priority = s.draft.priority.clone()
+                if (try binary(m.info, "name")) is .Ok(name) { row.name = std.text.from_utf8_slice(name) ?? "Torrent" }
+            }
+            s.rows.push(move row)
+            s.selected = [s.rows[index].token.clone()]
+            s.anchor = s.rows[index].token.clone()
+            s.metadata.clear()
+            s.panel = ""
+            s.popover = ""
+            s.filter = 0
+            s.tracker_filter = ""
+            s.query = ""
+            enqueue(mut s, index, jobs, live)
+            s.input = ""
+            s.hint = ""
+        },
+        .Pause(key) => pause(mut s, live, key),
+        .Resume(key) => {
+            for i in 0..s.rows.len() {
+                if s.rows[i].key == key && (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
+                    enqueue(mut s, i, jobs, live)
+                    break
+                }
+            }
+        },
+    }
+    if !s.hint.is_empty() { s.toast_until = std.num.max(1, s.now_sec) + 4 }
+    save(mut s)
+    save_prefs(mut s)
+}
+
+priv fn change(mut s: Desktop, field: str, value: str) {
+    if field == "dir" { s.target = value.clone() }
+    if field == "input" { s.input = value.clone() }
+}
+
+priv fn change_setting(mut s: Desktop, key: str, value: str) {
+    let n = std.num.min(100000000, std.num.parse_u64(value) ?? 0)
+    if key == "folder" { s.prefs.folder = value.clone() }
+    if key == "down" { s.prefs.down = n }
+    if key == "up" { s.prefs.up = n }
+    if key == "alt_down" { s.prefs.alt_down = n }
+    if key == "alt_up" { s.prefs.alt_up = n }
+    if key == "start" { s.prefs.start = std.num.min(23, n) }
+    if key == "end" { s.prefs.end = std.num.min(23, n) }
+    if key == "port" { s.prefs.port = std.num.clamp(n, 1, 65535) }
+    if key == "ratio" { s.prefs.ratio = n }
+    if key == "idle" { s.prefs.idle = n }
+    if key == "gateway" { s.prefs.gateway = value.clone() }
+    if chosen(s) is .Some(i) {
+        if key == "row_down" { s.rows[i].down_limit = n }
+        if key == "row_up" { s.rows[i].up_limit = n }
+        if key == "row_ratio" { s.rows[i].ratio = n }
+    }
+}
+
+priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>) needs { Cocoa, std.sys.Fs } {
+    if op == "confirm" && s.panel != "remove" { return }
+    s.context = false
+    if op != "context" { s.popover = "" }
+    s.hint = ""
+    if op == "choose-files" { s.choose_files = !s.choose_files; return }
+    if op == "expand-deck" { s.deck_expanded = !s.deck_expanded; return }
+    if op == "col-added" { s.show_added = !s.show_added; return }
+    if op == "col-tracker" { s.show_tracker = !s.show_tracker; return }
+    if op == "clear-sel" {
+        if !s.selected.is_empty() {
+            let last = s.selected[s.selected.len() - 1].clone()
+            s.selected = [last]
+        }
+        return
+    }
+    if op == "clear-search" { s.query = ""; return }
+    if op == "clear-filters" { s.query = ""; s.filter = 0; s.tracker_filter = ""; return }
+    if op == "clear-toast" { s.hint = ""; s.toast_until = 0; return }
+    if op == "review-all" {
+        s.draft.omitted.clear()
+        return
+    }
+    if op == "review-skip" {
+        s.draft.omitted.clear()
+        let kept = false
+        for i in 0..s.metadata.len() {
+            if !s.metadata[i].padding && s.metadata[i].length > 0 {
+                if !kept { kept = true } else { s.draft.omitted.push(i) }
+            }
+        }
+        return
+    }
+    if op == "space" {
+        if s.selected.is_empty() { return }
+        let any_active = false
+        for r in s.rows {
+            if s.selected.contains(r.token) && ((!r.finished && !r.paused) || r.seeding) { any_active = true }
+        }
+        command(mut s, if any_active { "pause" } else { "start" }, jobs, live)
+        return
+    }
+    if op == "context" {
+        if !s.selected.is_empty() { s.popover = "context"; s.context = true }
+        return
+    }
+    if op == "sched-toggle" {
+        if s.prefs.start == s.prefs.end { s.prefs.start = 21; s.prefs.end = 6; s.hint = "Scheduled cap enabled (21:00–06:00)." }
+        else { s.prefs.start = 0; s.prefs.end = 0; s.hint = "Scheduled cap disabled." }
+        return
+    }
+    if op == "browse" {
+        let folder = choose(true)
+        if !folder.is_empty() { s.target = move folder }
+        return
+    }
+    if op == "browse-default" {
+        let folder = choose(true)
+        if !folder.is_empty() { s.prefs.folder = move folder }
+        return
+    }
+    if op == "open" {
+        let path = choose(false)
+        if !path.is_empty() {
+            s.panel = "open"
+            s.target = s.prefs.folder.clone()
+            s.input = move path
+            if (try read_source(s.input)) is .Ok(m) {
+                if !m.info.is_empty() {
+                    if (try describe(m.info, m.layers)) is .Ok(plan) {
+                        s.metadata = move plan.members
+                        if s.metadata.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
+                            s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
+                        }
+                        s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
+                        s.panel = "review"
+                    }
+                }
+            }
+        }
+        return
+    }
+    if op == "move" || op == "reveal" {
+        if s.selected.len() != 1 { s.hint = "Select one transfer."; return }
+        let .Some(i) = chosen(s) else { s.hint = "Select one finished transfer."; return }
+        let r = s.rows[i].clone()
+        if !r.finished || r.failed || !r.name.starts_with("/") { s.hint = "Finish the download first."; return }
+        if op == "reveal" { finder(r.name, true); return }
+        if r.seeding { s.hint = "Stop seeding before moving files."; return }
+        let folder = choose(true)
+        if folder.is_empty() { return }
+        let path = std.path.join(folder, title(r))
+        if call(call(Cocoa.cls(c"NSFileManager"), c"defaultManager"), c"moveItemAtPath:toPath:error:", ns(r.name), ns(path), 0) == 0 {
+            s.hint = "Could not move files. Check permissions and existing files."
+        } else { s.rows[i].name = move path; s.rows[i].destination = move folder }
+        return
+    }
+    if op == "save" {
+        if !s.prefs.folder.starts_with("/") || !directory_exists(s.prefs.folder) { s.hint = "Choose an existing download folder."; return }
+        s.panel = ""
+        return
+    }
+    if op == "seed" { s.prefs.seed = !s.prefs.seed; return }
+    if op == "mse" { s.prefs.encrypted = !s.prefs.encrypted; return }
+    if op == "dht" { s.prefs.dht = !s.prefs.dht; return }
+    if op == "notify" { s.prefs.notifications = !s.prefs.notifications; return }
+    if op.starts_with("file:") {
+        let index = std.num.parse_u64(op[5..]) ?? std.u64.MAX
+        if index >= s.metadata.len() { return }
+        let count: u64 = 0
+        for file in s.metadata { if !file.padding && file.length != 0 { count += 1 } }
+        if s.panel == "review" { edit_selection(mut s.draft, index, s.metadata, count) }
+        else if chosen(s) is .Some(i) { edit_selection(mut s.rows[i], index, s.metadata, count) }
+        return
+    }
+    if op.starts_with("folder:") {
+        let path = op[7..].clone()
+        if s.collapsed.contains(path) {
+            for i in 0..s.collapsed.len() { if s.collapsed[i] == path { let _ = s.collapsed.try_remove(i); break } }
+        } else { s.collapsed.push(move path) }
+        return
+    }
+    if op == "close" {
+        if !s.popover.is_empty() { s.popover = ""; s.context = false; return }
+        if !s.panel.is_empty() {
+            let was_review = s.panel == "review"
+            s.panel = ""
+            if was_review { s.metadata.clear() }
+            if s.inspect { load_details(mut s) }
+            return
+        }
+        if s.selected.len() > 1 {
+            let last = s.selected[s.selected.len() - 1].clone()
+            s.selected = [last]
+        }
+        return
+    }
+    if op == "theme-dark" { s.prefs.theme = 0; return }
+    if op == "theme-light" { s.prefs.theme = 1; return }
+    if op == "theme-system" { s.prefs.theme = 2; return }
+    if op == "density-dense" { s.prefs.compact = true; return }
+    if op == "density-std" { s.prefs.compact = false; return }
+    if op == "inspect" {
+        if s.panel == "review" { return }
+        s.inspect = !s.inspect
+        if s.selected.is_empty() {
+            let list = visible(s)
+            if !list.is_empty() { s.selected.push(s.rows[list[0]].token.clone()) }
+        }
+        load_details(mut s)
+        return
+    }
+    if op == "all" {
+        if s.panel == "remove" { s.panel = "" }
+        s.selected.clear()
+        for index in visible(s) { s.selected.push(s.rows[index].token.clone()) }
+        if s.panel != "review" { load_details(mut s) }
+        return
+    }
+    if op == "new" || op == "settings" { s.panel = op.clone(); s.target = s.prefs.folder.clone(); s.input = ""; return }
+    if s.selected.is_empty() { s.hint = "Select a transfer first."; return }
+    if op == "first" || op == "last" {
+        let waiting = std.sync.Shared.with_mutex(live) { mut entries =>
+            let queued: Vec<u64> = []
+            for i in 0..s.rows.len() {
+                if !(entries.get(s.rows[i].key) ?? true) { queued.push(i) }
+            }
+            let has = false
+            for j in queued { if s.selected.contains(s.rows[j].token) { has = true } }
+            if !has { queued.clear() }
+            for i in queued { let _ = entries.remove(s.rows[i].key) }
+            queued
+        }
+        if waiting.is_empty() { s.hint = "Select a queued transfer."; return }
+        waiting.sort_by { a, b => s.rows[a].key.cmp(s.rows[b].key) }
+        for selected in [op == "first", op == "last"] {
+            for index in waiting {
+                if s.selected.contains(s.rows[index].token) == selected {
+                    s.running -= 1
+                    enqueue(mut s, index, jobs, live)
+                }
+            }
+        }
+        return
+    }
+    if op == "remove" { s.panel = "remove"; return }
+    let i = s.rows.len()
+    while i > 0 {
+        i -= 1
+        if !s.selected.contains(s.rows[i].token) { continue }
+        let key = s.rows[i].key
+        if op == "verify" && s.rows[i].finished && !s.rows[i].failed {
+            let _ = jobs.try_send(Job { key: 0, token: "", cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
+            s.hint = "Verification queued."
+        }
+        if op == "toggle-seed" && s.rows[i].finished && !s.rows[i].failed {
+            if !s.rows[i].omitted.is_empty() { s.hint = "Only complete torrents can be seeded."; continue }
+            if !s.rows[i].seeding {
+                let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; continue }
+                if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; continue }
+            }
+            s.rows[i].seeding = !s.rows[i].seeding
+            s.rows[i].status = if s.rows[i].seeding { "Seeding" } else { "Complete" }
+            s.rows[i].last_upload = 0
+            s.rows[i].upload = 0
+        }
+        if op == "pause" && s.rows[i].seeding { s.rows[i].seeding = false; s.rows[i].status = "Complete"; s.rows[i].upload = 0 }
+        if op == "pause" { pause(mut s, live, key) }
+        if op == "start" && (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
+            enqueue(mut s, i, jobs, live)
+        }
+        if op == "confirm" {
+            if s.rows[i].finished && !s.rows[i].failed { remove_cache(s, i); let _ = s.rows.try_remove(i) }
+            else { cancel(mut s, live, key) }
+        }
+    }
+    if op == "confirm" { s.panel = ""; s.selected.clear() }
+}
+
+priv fn cycle_priority(mut r: Update, index: u64, count: u64) {
+    for i in 0..r.omitted.len() {
+        if r.omitted[i] == index { let _ = r.omitted.try_remove(i); return }
+    }
+    for i in 0..r.priority.len() {
+        if r.priority[i] == index {
+            let _ = r.priority.try_remove(i)
+            if r.omitted.len() + 1 < count { r.omitted.push(index) }
+            return
+        }
+    }
+    r.priority.push(index)
+}
+
+priv fn directory_exists(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .Dir
+}
+
+priv fn edit_selection(mut r: Update, index: u64, files: Vec<Member>, count: u64) {
+    let ignored: u64 = 0
+    for i in r.omitted { if i < files.len() && files[i].length == 0 { ignored += 1 } }
+    cycle_priority(mut r, index, if files[index].length == 0 { files.len() } else { count + ignored })
+}
+
+test "range selection, navigation, bandwidth presets, and quick-toggle metadata guard" {
+    provide { std.sys.Host, Cocoa } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let s = Desktop {
+                now_sec: 1000,
+                sort: 1,
+                rows: [
+                    Update { key: 1, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Alpha.iso", finished: true, done: 10, total: 10 },
+                    Update { key: 2, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "Beta.iso", paused: true },
+                    Update { key: 3, token: "cccccccccccccccccccccccccccccccc", name: "Gamma.iso", paused: true },
+                ],
+            }
+            act(mut s, .Select { token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", extend: false, range: false, context: false, x: 10.0, y: 10.0, clicks: 1 }, jobs, live)
+            assert s.selected.len() == 1
+            act(mut s, .Select { token: "cccccccccccccccccccccccccccccccc", extend: false, range: true, context: false, x: 10.0, y: 80.0, clicks: 1 }, jobs, live)
+            assert s.selected.len() == 3
+            act(mut s, .Nav { delta: -1, extend: false }, jobs, live)
+            assert s.selected.len() == 1 && s.selected[0] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            act(mut s, .SetCap { upload: false, rate: 5120 }, jobs, live)
+            assert s.prefs.down == 5120 && s.toast_until == 1004
+            // QuickToggle on finished row without cached metadata must refuse seeding instead of corrupting state
+            act(mut s, .QuickToggle(1), jobs, live)
+            assert !s.rows[0].seeding && !s.hint.is_empty()
+            std.sync.Shared.release_mutex(move live)
+        }
+    }
+}
+
+test "selection cannot skip every nonempty file" {
+    let r = Update { key: 1 }
+    let files: Vec<Member> = [Member { relative: "a", length: 1 }, Member { relative: "empty", length: 0 }]
+    edit_selection(mut r, 0, files, 1)
+    edit_selection(mut r, 0, files, 1)
+    assert r.omitted.is_empty()
+    edit_selection(mut r, 1, files, 1)
+    edit_selection(mut r, 1, files, 1)
+    assert r.omitted.contains(1)
+}

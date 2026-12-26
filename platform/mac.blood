@@ -175,7 +175,15 @@ priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
         up += row.upload
         if !row.finished && !row.paused { done += row.done; total += row.total }
     }
-    let title = if down+up == 0 { "TF" } else { "↓$down ↑$up KiB/s" }
+    let title = if down + up == 0 {
+        "TF"
+    } else if down > 0 && up > 0 {
+        "↓${rate_short(down)} ↑${rate_short(up)}"
+    } else if down > 0 {
+        "↓${rate_short(down)}"
+    } else {
+        "↑${rate_short(up)}"
+    }
     let _ = call(call(item,c"button"),c"setTitle:",ns(title))
     let badge = if total == 0 { 0 } else { ns("${done*100/total}%") }
     let _ = call(call(app_object(),c"dockTile"),c"setBadgeLabel:",badge)

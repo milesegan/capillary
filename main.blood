@@ -1,140 +1,59 @@
 namespace transfusion
 
-priv fn decimal(b: [u8], mut pos: u64, stop: u8) -> u64 fails { std.Malformed } {
-    let start = pos
-    let n: u64 = 0
-    while pos < b.len && b[pos] != stop {
-        let c = b[pos]
-        if c < 48 || c > 57 || n > 1000000000000000000 { fail std.Malformed { at: 0 } }
-        n = n * 10 + c.to_u64() - 48
-        pos += 1
+priv fn run() -> u8 needs { ui.WindowHost, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "--make-icon" { make_icon()?; return 0 }
+    if args.len() > 0 && (args[0] == "--screenshot" || args[0] == "--screenshot-all") {
+        return screenshot_cli(args)?
     }
-    if pos == start || pos == b.len { fail std.Malformed { at: 0 } }
-    pos += 1
-    n
-}
-
-priv fn blob(b: [u8], mut pos: u64) -> [u8] from { b } fails { std.Malformed } {
-    let n = decimal(b, mut pos, 58)?
-    if n > b.len - pos { fail std.Malformed { at: 0 } }
-    pos += n
-    b[pos - n..pos]
-}
-
-// Skip an arbitrary value without decoding binary fields as text.
-priv fn skip(b: [u8], mut pos: u64, depth: u64) fails { std.Malformed } {
-    if pos >= b.len || depth > 48 { fail std.Malformed { at: 0 } }
-    let tag = b[pos]
-    if tag == 100 || tag == 108 {
-        pos += 1
-        while pos < b.len && b[pos] != 101 {
-            if tag == 100 { let _ = blob(b, mut pos)? }
-            skip(b, mut pos, depth + 1)?
-        }
-        if pos == b.len { fail std.Malformed { at: 0 } }
-        pos += 1
-    } else if tag == 105 {
-        pos += 1
-        if pos < b.len && b[pos] == 45 { pos += 1 }
-        let _ = decimal(b, mut pos, 101)?
-    } else {
-        let _ = blob(b, mut pos)?
+    if args.len() > 0 && args[0] == "--fixture" {
+        let result: Option<()> = try serve()
+        return if result.is_some() { 0 } else { 1 }
     }
-}
-
-priv fn field(b: [u8], start: u64, key: str) -> u64 fails { std.Malformed } {
-    if start >= b.len || b[start] != 100 { fail std.Malformed { at: 0 } }
-    let pos = start + 1
-    while pos < b.len && b[pos] != 101 {
-        let name = blob(b, mut pos)?
-        if std.text.from_utf8_slice(name)? == key { return pos }
-        skip(b, mut pos, 1)?
+    std.sys.Stdio.write_out("\n  TRANSFUSION   /   BitTorrent\n  ──────────────────────────────────────────\n")?
+    let encrypted = !args.is_empty() && args[0] == "--mse"
+    if encrypted { let _ = args.try_remove(0) }
+    if args.is_empty() || args.len() > 2 || (args.len() > 0 && args[0] == "--help") {
+        std.sys.Stdio.write_out("  transfusion 'magnet:?xt=urn:btih:…&tr=udp://…' [output-path]\n  Files and folders • Ctrl-C to stop\n")?
+        return 0
     }
-    fail std.Malformed { at: 0 }
+    let link = args[0].clone()
+    let .Ok(m) = try read_source(link.trim()) else {
+        std.sys.Stdio.eprintln("  Expected a magnet or a valid .torrent path.")
+        return 2
+    }
+    m.encrypted = encrypted
+    let path = if args.len() == 2 { args[1].clone() } else { "" }
+    if !path.is_empty() && std.sys.Fs.exists(path)? {
+        std.sys.Stdio.eprintln("  Output already exists. Choose another filename.")
+        return 1
+    }
+    std.sys.Stdio.write_out("  Info hash     ${std.enc.hex_str(m.hash)}\n")?
+    let updates = std.sync.Channel.new<Update>(0)
+    defer std.sync.Channel.release(move updates)
+    download(m, path, "", 0, "", "", updates)?
 }
 
-priv fn number(b: [u8], key: str) -> u64 fails { std.Malformed } {
-    let pos = field(b, 0, key)?
-    if pos >= b.len || b[pos] != 105 { fail std.Malformed { at: 0 } }
-    pos += 1
-    decimal(b, mut pos, 101)?
-}
-
-priv fn binary(b: [u8], key: str) -> [u8] from { b } fails { std.Malformed } {
-    let pos = field(b, 0, key)?
-    blob(b, mut pos)?
-}
-
-priv struct Magnet {
-    hash: Vec<u8>
-    uri: str = ""
-    preview: bool = false
-    encrypted: bool = false
-    v2: str = ""
-    layers: Vec<u8> = []
-    trackers: Vec<str>
-    info: Vec<u8> = []
-    private_swarm: bool = false
-    port: u16 = 6881
-    omitted: Vec<u64> = []
-    priority: Vec<u64> = []
-    limit: u64 = 0
-    parallel: u64 = 4
-    complete: bool = false
-    sent: u64 = 0
-    dht: bool = true
-}
-
-priv fn parse(link: str) -> Magnet fails { std.Malformed } {
-    if !link.starts_with("magnet:?") { fail std.Malformed { at: 0 } }
-    let m = Magnet { hash: [], trackers: [] }
-    for part in link[8..].clone().split("&") {
-        let s = ""
-        std.enc.push_percent_decode(mut s, part)?
-        if s.starts_with("xt=urn:btih:") {
-            m.hash = if s.len() == 44 {
-                std.enc.base32_decode_vec(std.text.ascii_upper_str(s[12..].clone()), .StandardNoPad)?
-            } else {
-                std.enc.hex_decode_vec(s[12..])?
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        if std.os.args().is_empty() {
+            let home = std.sys.Env.var("HOME") ?? "."
+            provide { Cocoa } {
+                install_handlers()
+                return desktop(std.path.join(home, "Downloads"), std.path.join(home, "Library/Application Support/Transfusion")) ?? 2
             }
         }
-        if s.starts_with("xt=urn:btmh:1220") && s.len() == 80 { m.v2 = std.text.ascii_lower_str(s[16..].clone()) }
-        if s.starts_with("tr=http://") || s.starts_with("tr=https://") { m.trackers.push(s[3..].clone()) }
-        if s.starts_with("tr=udp://") {
-            let host = s[9..].clone().split("/")[0].clone()
-            for c in host.chars() {
-                if c < 33 || c > 126 { fail std.Malformed { at: 0 } }
+        provide { TransferControl.Unrestricted, Traffic.Unlimited } {
+            run() catch {
+                std.sys.IoError { path, .. } => {
+                    std.sys.Stdio.eprintln("  I/O error $path")
+                    1
+                },
+                std.os.Errno { .. } => {
+                    std.sys.Stdio.eprintln("  Could not initialize random ID")
+                    1
+                },
             }
-            m.trackers.push(move host)
         }
     }
-    if m.hash.is_empty() && !m.v2.is_empty() {
-        let full = std.enc.hex_decode_vec(m.v2)?
-        m.hash = full.slice(0,20)
-    }
-    else { m.v2 = "" }
-    m.uri = link.clone()
-    if m.hash.len() != 20 { fail std.Malformed { at: 0 } }
-    m
-}
-
-test "read binary dictionary" {
-    assert number("d1:ali5ee1:bi123ee", "b")? == 123
-    assert (try binary("d1:a4:ab", "a")).is_err()
-}
-
-test "decode tracker" {
-    let m = parse("magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=udp%3A%2F%2Flocalhost%3A80%2Fannounce")?
-    assert m.trackers[0] == "localhost:80"
-}
-
-test "base32 and missing tracker" {
-    let link = "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-    assert parse(link)?.trackers.is_empty()
-    let m = parse("$link&tr=udp://localhost:9876/announce")?
-    assert m.hash == Vec.filled<u8>(20, 0)
-}
-
-test "v2 magnets require a valid full SHA256 identifier" {
-    assert (try parse("magnet:?xt=urn:btmh:12200123456789012345678901234567890123456789xxxxxxxxxxxxxxxxxxxxxxxx")).is_err()
 }

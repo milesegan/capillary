@@ -49,25 +49,6 @@ priv fn read_source(source: str) -> Magnet needs { std.sys.Fs } fails { std.Malf
     torrent(bytes)?
 }
 
-priv fn cached(s: Desktop, r: Update) -> Magnet needs { std.sys.Fs } fails { std.Malformed } {
-    let m = parse(r.link)?
-    let path = cache_path(s, r.token)
-    if (try std.sys.Fs.read(path)) is .Ok(data) {
-        if m.v2.is_empty() && matches_hash(data, m.hash) {
-            m.info = data.clone()
-        } else if !m.v2.is_empty() && std.enc.hex_str(std.crypto.sha256(data)) == m.v2 {
-            m.info = data.clone()
-            m.layers = std.sys.Fs.read("$path.layers") ?? []
-        }
-    }
-    if !r.source.is_empty() && m.info.is_empty() { fail std.Malformed { at: 0 } }
-    m.private_swarm = (number(m.info, "private") ?? 0) == 1
-    m.omitted = r.omitted.clone()
-    m.priority = r.priority.clone()
-    m.limit = r.down_limit
-    m
-}
-
 priv fn piece_layers(data: Vec<u8>) -> Vec<u8> fails { std.Malformed } {
     let .Ok(start) = try field(data, 0, "piece layers") else { return [] }
     let end = start

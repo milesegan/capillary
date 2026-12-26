@@ -1,0 +1,139 @@
+namespace transfusion
+
+priv fn btn_style(mut v: ui.View<Action>, primary: bool, accent: bool, tint_bg: u32, tint_ink: u32, pad_x: f32) -> ui.StyleId needs { Palette } {
+    let bg = if primary { ROSE } else if accent { tint_bg } else { SURFACE }
+    let hbg = if primary { ROSE_HOVER } else { SURFACE_HOVER }
+    let pbg = if primary { ROSE_PRESS } else { BORDER_STRONG }
+    let ink = if primary { ROSE_INK } else if accent { tint_ink } else { INK2 }
+    let weight = if primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }
+    v.style(ui.Style {
+        text_align: .Some(.Center), radius: 7.0,
+        pad: ui.Insets.xy(pad_x, 0.0),
+        bg: .Some(rgb(bg)), hover_bg: .Some(rgb(hbg)), pressed_bg: .Some(rgb(pbg)),
+        ..font(13.0, weight, ink)
+    })
+}
+
+priv fn button(mut v: ui.View<Action>, key: str, text: str, w: ui.Sizing, primary: bool, move action: Action) needs { Palette } {
+    let px = if w is .Fill { 6.0f32 } else { 12.0f32 }
+    let st = btn_style(mut v, primary, false, SURFACE, INK1, px)
+    v.button_box(key, text, w, .Fixed(28.0), st, move action)
+}
+
+priv fn pill_btn(mut v: ui.View<Action>, key: str, text: str, w: ui.Sizing, h: f32, bg: u32, ink: u32, border_col: u32, move action: Action) needs { Palette } {
+    let px = match w {
+        .Fill => 6.0f32
+        .Fixed(pt) => if pt <= 28.0 { 0.0f32 } else { 8.0f32 }
+        .Hug => 10.0f32
+    }
+    let st = v.style(ui.Style {
+        text_align: .Some(.Center), radius: 6.0,
+        pad: ui.Insets.xy(px, 0.0),
+        bg: .Some(rgb(bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
+        border: if border_col == 0 { .None } else { .Some(rgb(border_col)) },
+        border_w: if border_col == 0 { 0.0 } else { 1.0 },
+        ..font(13.0, ui.FACE_MEDIUM, ink)
+    })
+    v.button_box(key, text, w, .Fixed(h), st, move action)
+}
+
+priv fn input_style(mut v: ui.View<Action>, h: f32 = 30.0) -> ui.FieldSpec needs { Palette } {
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
+        radius: 6.0, caret_ink: .Some(rgb(ROSE)),
+        ..font(13.0, ui.FACE_REGULAR, INK1)
+    })
+    ui.FieldSpec { h: .Fixed(h), style: st }
+}
+
+priv fn rule(mut v: ui.View<Action>, key: str, col: u32 = BORDER) needs { Palette } {
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(rgb(col)) }) })
+}
+
+priv fn vrule(mut v: ui.View<Action>, key: str, h: f32 = 16.0) needs { Palette } {
+    v.rect(key, ui.Box { w: .Fixed(1.0), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+}
+
+priv fn space(mut v: ui.View<Action>) { v.spacer("space", .Fill, .Fixed(1.0)) }
+
+priv fn toggle_pill(mut v: ui.View<Action>, key: str, on: bool, active_col: u32, move action: Action) needs { Palette } {
+    let track_st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if on { active_col } else { TRACK })) })
+    let thumb_st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(ROSE_INK)) })
+    v.row(key, ui.Box { w: .Fixed(34.0), h: .Fixed(20.0), align: .Center, justify: if on { .End } else { .Start }, style: track_st }.with_pad_xy(2.0, 0.0)) { mut v =>
+        v.rect("thumb", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: thumb_st })
+    }
+    v.on_click(move action)
+}
+
+priv fn kv_row(mut v: ui.View<Action>, key: str, label_txt: str, value: str, val_col: u32, mono: bool) needs { Palette } {
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text_box("k", label_txt, .Fixed(76.0), .Fixed(15.0), v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+        let vst = if mono { v.style(font_mono(11.0, val_col)) } else { v.style(font_tnum(13.0, ui.FACE_REGULAR, val_col, .Left)) }
+        v.text_box("v", value, .Fill, .Fixed(if mono { 15.0 } else { 18.0 }), vst)
+    }
+}
+
+priv fn draw_spark_series(mut c: ui.canvas.Ctx, samples: [u64], w: f32, h: f32, peak: u64, stroke_col: ui.Color, fill_top: ui.Color, fill_bot: ui.Color, width: f32) {
+    let n = samples.len
+    if n < 2 {
+        let y = h - 2.0
+        c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), ui.canvas.StrokeStyle { width: 1.0, ink: fill_top })
+        return
+    }
+    let denom = (n - 1).to_f64().to_f32()
+    let p_f = std.num.max(1, peak).to_f64().to_f32()
+    let usable = std.num.max(1.0, h - 4.0)
+    let st = ui.canvas.StrokeStyle { width, ink: stroke_col }
+    for i in 0..n - 1 {
+        let x0 = i.to_f64().to_f32() / denom * w
+        let x1 = (i + 1).to_f64().to_f32() / denom * w
+        let y0 = h - 2.0 - samples[i].to_f64().to_f32() / p_f * usable
+        let y1 = h - 2.0 - samples[i + 1].to_f64().to_f32() / p_f * usable
+        let p0 = ui.canvas.Pt.new(x0, y0)
+        let p1 = ui.canvas.Pt.new(x1, y1)
+        let b0 = ui.canvas.Pt.new(x0, h)
+        let b1 = ui.canvas.Pt.new(x1, h)
+        c.tri(p0, p1, b1, fill_top, fill_top, fill_bot, 0u32)
+        c.tri(p0, b1, b0, fill_top, fill_bot, fill_bot, 0u32)
+        c.line(p0, p1, st)
+    }
+}
+
+priv fn dual_sparkline(mut v: ui.View<Action>, key: str, down: [u64], up: [u64], w: f32, h: f32) needs { Palette } {
+    let peak: u64 = 1
+    for x in down { peak = std.num.max(peak, x) }
+    for x in up { peak = std.num.max(peak, x) }
+    let rose_s = rgb(ROSE)
+    let rose_t = rgba(ROSE, 0.22)
+    let rose_b = rgba(ROSE, 0.01)
+    let grn_s = rgb(GREEN)
+    let grn_t = rgba(GREEN, 0.20)
+    let grn_b = rgba(GREEN, 0.01)
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        draw_spark_series(mut c, down, w, h, peak, rose_s, rose_t, rose_b, 1.5)
+        draw_spark_series(mut c, up, w, h, peak, grn_s, grn_t, grn_b, 1.25)
+    }
+}
+
+priv fn single_sparkline(mut v: ui.View<Action>, key: str, samples: [u64], w: f32, h: f32, color: u32) needs { Palette } {
+    let peak: u64 = 1
+    for x in samples { peak = std.num.max(peak, x) }
+    let line_c = rgb(color)
+    let top_c = rgba(color, 0.24)
+    let bot_c = rgba(color, 0.01)
+    v.canvas_static(key, ui.Size { w, h }) { mut c =>
+        draw_spark_series(mut c, samples, w, h, peak, line_c, top_c, bot_c, 1.5)
+    }
+}
+
+priv fn piece_strip(mut v: ui.View<Action>, r: Update, accent: u32) needs { Palette } {
+    let pct = if r.finished && !r.failed { 100u64 } else if r.total == 0 { 0u64 } else { std.num.min(100, r.done * 100 / r.total) }
+    let filled = pct * 32 / 100
+    let on_st = v.style(ui.Style { bg: .Some(rgb(accent)), radius: 1.0 })
+    let off_st = v.style(ui.Style { bg: .Some(rgb(TRACK)), radius: 1.0 })
+    v.row("piece-map", ui.Box { h: .Fixed(7.0), gap: 2.0 }) { mut v =>
+        for b in 0..32u64 {
+            v.rect("b$b", ui.Box { w: .Fill, h: .Fill, style: if b < filled { on_st } else { off_st } })
+        }
+    }
+}
