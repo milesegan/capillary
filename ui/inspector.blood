@@ -5,7 +5,7 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
         v.text("pending", "Waiting for verified metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
         return
     }
-    let row_st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    let row_st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)) })
     let dir_st = v.style(ui.Style {
         text_align: .Some(.Left), pad: ui.Insets.xy(6.0, 0.0),
         radius: 5.0, color: .Some(rgb(INK2)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
@@ -33,8 +33,8 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
             if indent > 0.0 { v.spacer("ind", .Fixed(indent), .Fixed(1.0)) }
             v.text_box("file", chunks[chunks.len() - 1], .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_REGULAR, if skipped { INK3 } else { INK1 })))
             if (s.panel == "review" && r.key == 0 || r.paused || r.failed) && s.metadata.len() > 1 {
-                let p_bg = if high { ROSE_SOFT } else if skipped { SURFACE } else { GREEN_SOFT }
-                let p_ink = if high { ROSE } else if skipped { INK3 } else { GREEN }
+                let p_bg = SEG_SEL
+                let p_ink = if skipped { INK3 } else { INK1 }
                 if r.key == 0 || v.width() >= 1060.0 {
                     let style = SegmentStyle { height: 26.0, size: 11.0, pad: 7.0, selected_bg: p_bg, selected_ink: p_ink }
                     segmented_control(mut v, "priority", 3, style) { j =>
@@ -57,7 +57,7 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
             }
             v.text_box("size", amount(item.length), .Fixed(80.0), .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
             let pct = if item.length == 0 || (r.finished && !r.failed) { 100 } else { completed * 100 / item.length }
-            v.text_box("pct", if skipped { "—" } else { "$pct%" }, .Fixed(46.0), .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if skipped { INK4 } else { GREEN }, .Right)))
+            if r.key != 0 { v.text_box("pct", if skipped { "—" } else { "$pct%" }, .Fixed(46.0), .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if skipped { INK4 } else if pct == 100 { INK3 } else { INK1 }, .Right))) }
         }
     }
 }
@@ -100,7 +100,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
                 ..font(11.0, ui.FACE_MEDIUM, INK2)
             })
-            v.button_box("dk-exp", if s.deck_expanded { "Peek ▾" } else { "Expand ▴" }, .Hug, .Fixed(26.0), exp_st, .Command("expand-deck"))
+            v.button_box("dk-exp", if s.deck_expanded { "Collapse" } else { "Expand" }, .Hug, .Fixed(26.0), exp_st, .Command("expand-deck"))
         }
         rule(mut v, "deck-hrule", BORDER)
 
@@ -121,15 +121,15 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             }
             v.row("deck-multi", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 v.col("m-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("ml-h", "SELECTION TOTALS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                    kv_row(mut v, "ms-c", "Transfers", "${s.selected.len()}", INK1, false)
+                    v.text("ml-h", "Totals", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     kv_row(mut v, "ms-b", "Combined", "${amount(total_done)} / ${amount(total_size)}", INK1, false)
-                    kv_row(mut v, "ms-r", "Throughput", "↓ ${rate_short(total_down)}  ·  ↑ ${rate_short(total_up)}", ROSE, false)
-                    kv_row(mut v, "ms-u", "Uploaded", amount(total_sent), GREEN, false)
+                    kv_row(mut v, "ms-d", "Download", rate_short(total_down), if total_down > 0 { ROSE } else { INK3 }, false)
+                    kv_row(mut v, "ms-r", "Upload", rate_short(total_up), if total_up > 0 { GREEN } else { INK3 }, false)
+                    kv_row(mut v, "ms-u", "Uploaded", amount(total_sent), INK1, false)
                 }
                 v.rect("ms-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
                 v.scroll("m-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("mm-h", "SELECTED ITEMS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.text("mm-h", "Selected", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     for i in 0..s.rows.len() {
                         if s.selected.contains(s.rows[i].token) {
                             v.text_box("mi$i", title(s.rows[i]), .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_REGULAR, INK2)))
@@ -138,24 +138,28 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
                 v.rect("ms-v2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
                 v.col("m-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("mr-h", "BULK ACTIONS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.text("mr-h", "Actions", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     v.row("mr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
                         pill_btn(mut v, "ma-start", "Start all", .Fill, 28.0, SURFACE, INK1, 0, .Command("start"))
                         pill_btn(mut v, "ma-pause", "Pause all", .Fill, 28.0, SURFACE, INK1, 0, .Command("pause"))
                     }
+                    let seed_op = seed_command(s)
                     v.row("mr-2", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "ma-seed", "Toggle seed", .Fill, 28.0, SURFACE, GREEN, 0, .Command("toggle-seed"))
-                        pill_btn(mut v, "ma-rem", "Remove", .Fill, 28.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
+                        if !seed_op.is_empty() {
+                            pill_btn(mut v, "ma-seed", if seed_op == "seed-stop" { "Stop Seeding" } else { "Seed" }, .Fill, 28.0, SURFACE, INK1, 0, .Command(seed_op.clone()))
+                        }
+                        pill_btn(mut v, "ma-rem", "Remove…", .Fill, 28.0, SURFACE, INK1, 0, .Command("remove"))
                     }
                 }
             }
         } else if sel is .Some(i) {
             let r = s.rows[i]
             let stalled = is_stalled(r)
-            let accent = if r.failed || stalled { AMBER } else if r.rate > 0 { ROSE } else if r.seeding || r.finished { GREEN } else { INK2 }
+            let accent = if r.failed || stalled { AMBER } else if r.seeding { GREEN } else if r.rate > 0 { ROSE } else if r.finished { GREEN } else { INK2 }
             let peak: u64 = 0
-            for sample in r.history { peak = std.num.max(peak, sample) }
-            let chart_h = if s.deck_expanded { 142.0f32 } else { 52.0f32 }
+            let samples = if r.seeding { r.upload_history.clone() } else { r.history.clone() }
+            for sample in samples { peak = std.num.max(peak, sample) }
+            let chart_h = deck_h - 43.0 - 2.0 * PANEL_INSET - 18.0 - 15.0 - 2.0 * ITEM_GAP
 
             v.row("deck-single", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 // Left Pane: Live Canvas Trace + Piece Map
@@ -165,14 +169,12 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                         space(mut v)
                         v.text("dl-val", if r.seeding { rate_full(r.upload) } else { rate_full(r.rate) }, v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, accent, .Right)))
                     }
-                    single_sparkline(mut v, "deck-spark", r.history, 280.0 - 2.0 * PANEL_INSET, chart_h, accent)
-                    v.spacer("dl-gap", .Fixed(1.0), .Fill)
-                    v.row("pm-head", ui.Box { align: .Center }) { mut v =>
-                        v.text("pm-l", "Piece map", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                    single_sparkline(mut v, "deck-spark", samples, 280.0 - 2.0 * PANEL_INSET, chart_h, accent)
+                    v.row("ax", ui.Box { align: .Center }) { mut v =>
+                        v.text("ax-l", "Recent", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
                         space(mut v)
-                        v.text("pm-p", "Peak ${rate_full(peak)}", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
+                        v.text("ax-p", "Peak ${rate_full(peak)}", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
                     }
-                    piece_strip(mut v, r, accent)
                 }
 
                 v.rect("dk-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
@@ -180,32 +182,33 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 // Center Pane: Tabbed Details
                 v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     if s.tab == 0 {
-                        kv_row(mut v, "ov-st", "Status", r.status, accent, false)
-                        kv_row(mut v, "ov-pr", "Verified", "${amount(r.done)} / ${amount(r.total)}   ·   ETA ${eta(r)}", INK1, false)
+                        progress_line(mut v, r, accent)
+                        kv_row(mut v, "ov-st", "Status", r.status, if r.failed || stalled { AMBER } else { INK1 }, false)
                         kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)} (${ratio_text(r.sent, r.done)})   ·   Added ${age_label(r.added, s.now_sec)}", INK2, false)
                         kv_row(mut v, "ov-tr", "Tracker", if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
                         kv_row(mut v, "ov-pt", "Path", r.name, INK2, true)
                     } else if s.tab == 1 {
                         file_tree(s, r, mut v)
                     } else if s.tab == 2 {
-                        v.text("pr-h", "PEERS (${r.peers} CONNECTED · ${r.endpoints.len()} DISCOVERED)", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        v.text("pr-h", "${r.peers} connected · ${r.endpoints.len()} discovered", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         if !r.paused {
                             for j in 0..r.connected.len() {
                                 v.row_ix(j, ui.Box { align: .Center }) { mut v =>
-                                    v.text("ep", r.connected[j], v.style(font_mono(11.0, BLUE)))
+                                    v.text("ep", r.connected[j], v.style(font_mono(11.0, INK1)))
                                     space(mut v)
                                     v.text("st", "connected", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                                 }
                             }
                         }
                         for j in 0..r.endpoints.len() {
+                            if !r.paused && r.connected.contains(r.endpoints[j]) { continue }
                             v.text("disc$j", r.endpoints[j], v.style(font_mono(11.0, INK3)))
                         }
                         if r.connected.is_empty() && r.endpoints.is_empty() {
                             v.text("no-p", "No peer endpoints yet.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
                         }
                     } else if s.tab == 3 {
-                        v.text("tr-h", "TRACKERS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        v.text("tr-h", "Trackers", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         if (try parse(r.link)) is .Ok(m) {
                             if m.trackers.is_empty() {
                                 kv_row(mut v, "tr-dht", "Discovery", if s.prefs.dht { "DHT enabled" } else { "DHT disabled" }, INK2, false)
@@ -219,7 +222,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                             }
                         }
                     } else {
-                        v.text("lm-h", "PER-TRANSFER LIMITS (0 = INHERIT GLOBAL)", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        v.text("lm-h", "Limits for this transfer. 0 uses the global setting.", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         setting(mut v, "Download KiB/s", "row_down", "${r.down_limit}")
                         setting(mut v, "Upload KiB/s", "row_up", "${r.up_limit}")
                         setting(mut v, "Seed ratio (%)", "row_ratio", "${r.ratio}")
@@ -233,7 +236,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 
                 // Right Pane: Quick Actions
                 v.col("dk-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("dr-h", "ACTIONS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.text("dr-h", "Actions", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     v.row("dr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
                         pill_btn(mut v, "a-find", "Finder", .Fill, 28.0, SURFACE, INK1, 0, .Command("reveal"))
                         pill_btn(mut v, "a-ver", "Verify", .Fill, 28.0, SURFACE, INK1, 0, .Command("verify"))
@@ -250,7 +253,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                             let res = r.paused || r.failed
                             pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, .Fill, 28.0, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
                         }
-                        pill_btn(mut v, "a-rm", "Remove", .Fill, 28.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
+                        pill_btn(mut v, "a-rm", "Remove…", .Fill, 28.0, SURFACE, INK1, 0, .Command("remove"))
                     }
                 }
             }

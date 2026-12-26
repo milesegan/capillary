@@ -14,8 +14,10 @@ priv const SURFACE: u32 = 0x1b202b
 priv const SURFACE_HOVER: u32 = 0x242b3a
 priv const ROW_ALT: u32 = 0x101319
 priv const ROW_HOVER: u32 = 0x171c26
-priv const ROW_SEL: u32 = 0x23171c
-priv const ROW_ACTIVE: u32 = 0x151318
+priv const ROW_SEL: u32 = 0x1c2a40
+priv const TRACK_SEL: u32 = 0x34465f
+priv const SEG_BG: u32 = 0x0b0d11
+priv const SEG_SEL: u32 = 0x2b3447
 priv const TRACK: u32 = 0x202735
 priv const HAIRLINE: u32 = 0x181d27
 priv const BORDER: u32 = 0x1f2532
@@ -48,15 +50,17 @@ pub layer Palette.Display(move light: bool): Palette {
     fn color(value: u32) -> u32 {
         if !light { return value }
         match value {
-            0x0c0e12 => 0xf4f6f9,
+            0x0c0e12 => 0xfdfdfe,
             0x12151c => 0xffffff,
             0x151922 => 0xf8f9fc,
             0x1b202b => 0xeaeef5,
             0x242b3a => 0xdde3ee,
-            0x101319 => 0xf0f3f7,
+            0x101319 => 0xf8f9fc,
             0x171c26 => 0xedf1f8,
-            0x23171c => 0xfff0f2,
-            0x151318 => 0xfdf5f6,
+            0x1c2a40 => 0xdce9fc,
+            0x34465f => 0xbfd0ea,
+            0x0b0d11 => 0xe6eaf2,
+            0x2b3447 => 0xffffff,
             0x202735 => 0xe1e6f0,
             0x181d27 => 0xe6ebf2,
             0x1f2532 => 0xdce2ec,
@@ -64,7 +68,7 @@ pub layer Palette.Display(move light: bool): Palette {
             0xf0f3f9 => 0x101521,
             0xa4aec2 => 0x465066,
             0x8792a8 => 0x606d82,
-            0x59657a => 0x8792a5,
+            0x59657a => 0x7b8699,
             0xff4d5a => 0xdc2645,
             0xff6b76 => 0xe83b58,
             0xe03445 => 0xbf1c38,
@@ -108,7 +112,13 @@ priv fn icon(mut v: ui.View<Action>, symbol: str, size: f32, color: u32) needs {
 priv fn amount(n: u64) -> str {
     if n < 1024 { return "$n B" }
     if n >= 1073741824 {
+        let whole = n / 1073741824
         let hundredths = n % 1073741824 * 100 / 1073741824
+        if whole >= 100 { return "${(n + 536870912) / 1073741824} GiB" }
+        if whole >= 10 {
+            let tenths = (n * 10 + 536870912) / 1073741824
+            return "${tenths / 10}.${tenths % 10} GiB"
+        }
         return "${n / 1073741824}.${hundredths / 10}${hundredths % 10} GiB"
     }
     if n < 1048576 { return "${n / 1024} KiB" }

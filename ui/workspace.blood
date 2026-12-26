@@ -33,7 +33,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
                     v.text("cap-txt", "Cap", v.style(font(11.0, ui.FACE_MEDIUM, AMBER)))
                 }
             }
-            v.text("bw-caret", "▾", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            icon(mut v, "chevron.down", 8.0, INK3)
         }
         v.on_input { move event =>
             if event.kind is .Down { button: .Left, .. } {
@@ -51,21 +51,11 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
         }
 
         // Primary & secondary controls
-        button(mut v, "new", "+ Add Magnet", .Hug, true, .Command("new"))
+        icon_btn(mut v, "new", "plus", "Add Magnet", false, ROSE, ROSE_HOVER, ROSE_INK, .Command("new"))
         pill_btn(mut v, "open", "Open…", .Hug, 28.0, SURFACE, INK2, 0, .Command("open"))
         let set_on = s.panel == "settings"
-        let set_st = v.style(ui.Style {
-            radius: 7.0, bg: .Some(rgb(if set_on { ROSE_SOFT } else { SURFACE })),
-            hover_bg: .Some(rgb(SURFACE_HOVER))
-        })
-        v.row("settings-btn", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: set_st }) { mut v =>
-            icon(mut v, "slider.horizontal.3", 13.0, if set_on { ROSE } else { INK2 })
-        }
-        v.on_click(.Command("settings"))
-
-        let ins_bg = if s.inspect { ROSE_SOFT } else { SURFACE }
-        let ins_ink = if s.inspect { ROSE } else { INK2 }
-        pill_btn(mut v, "inspect", "Inspector", .Hug, 28.0, ins_bg, ins_ink, 0, .Command("inspect"))
+        icon_btn(mut v, "settings-btn", "gearshape", "Settings", true, if set_on { SEG_SEL } else { SURFACE }, SURFACE_HOVER, if set_on { INK1 } else { INK2 }, .Command("settings"))
+        icon_btn(mut v, "inspect", "rectangle.bottomthird.inset.filled", "Inspector", true, if s.inspect { ROW_SEL } else { SURFACE }, SURFACE_HOVER, if s.inspect { BLUE } else { INK2 }, .Command("inspect"))
     }
     rule(mut v, "top-rule", BORDER)
 }
@@ -75,27 +65,30 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
     if s.selected.len() > 1 {
         let sel_bytes: u64 = 0
         for r in s.rows { if s.selected.contains(r.token) { sel_bytes += r.total } }
-        let bar_st = v.style(ui.Style { bg: .Some(rgb(ROSE_SOFT)) })
+        let bar_st = v.style(ui.Style { bg: .Some(rgb(ROW_SEL)) })
         v.row("bulk-bar", ui.Box { h: .Fixed(44.0), align: .Center, gap: CONTROL_GAP, style: bar_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
-            v.text("sel-cnt", "${s.selected.len()} transfers selected", v.style(font(13.0, ui.FACE_SEMIBOLD, ROSE)))
+            v.text("sel-cnt", "${s.selected.len()} transfers selected", v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
             v.text("sel-sz", "· ${amount(sel_bytes)}", v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
             vrule(mut v, "bsep", 14.0)
             pill_btn(mut v, "b-start", "Start", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("start"))
             pill_btn(mut v, "b-pause", "Pause", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("pause"))
-            pill_btn(mut v, "b-seed", "Toggle seed", .Hug, 28.0, PANEL, GREEN, BORDER_STRONG, .Command("toggle-seed"))
+            let seed_op = seed_command(s)
+            if !seed_op.is_empty() {
+                pill_btn(mut v, "b-seed", if seed_op == "seed-stop" { "Stop Seeding" } else { "Start Seeding" }, .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command(seed_op.clone()))
+            }
             pill_btn(mut v, "b-verify", "Verify", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("verify"))
-            pill_btn(mut v, "b-drop", "Remove…", .Hug, 28.0, PANEL, ROSE, 0, .Command("remove"))
+            pill_btn(mut v, "b-drop", "Remove…", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("remove"))
             space(mut v)
-            pill_btn(mut v, "b-clear", "Clear (Esc)", .Hug, 28.0, PANEL, INK2, 0, .Command("clear-sel"))
+            pill_btn(mut v, "b-clear", "Clear", .Hug, 28.0, PANEL, INK2, BORDER_STRONG, .Command("clear-sel"))
         }
-        rule(mut v, "bulk-rule", ROSE)
+        rule(mut v, "bulk-rule", BLUE)
         return
     }
 
     let strip_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
     let filter_pad = if v.width() < 1000.0 { 7.0f32 } else { 9.0f32 }
     let order: Vec<u64> = [0, 6, 1, 4, 2, 3, 5]
-    let names: Vec<str> = ["All", "Active", "Down", "Seed", "Paused", "Done", "Err"]
+    let names: Vec<str> = if v.width() < 1100.0 { ["All", "Active", "Down", "Seed", "Paused", "Done", "Errors"] } else { ["All", "Active", "Downloading", "Seeding", "Paused", "Done", "Errors"] }
 
     v.row("filter-bar", ui.Box { h: .Fixed(44.0), align: .Center, gap: CONTROL_GAP, style: strip_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
         let filters = SegmentStyle { height: 28.0, pad: filter_pad, idle_ink: INK2 }
@@ -117,7 +110,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         })
         v.row("tracker-pop", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 6.0, style: tr_st }.with_pad_xy(10.0, 0.0)) { mut v =>
             v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if v.width() < 1000.0 { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
-            v.text("tr-caret", "▾", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+            icon(mut v, "chevron.down", 8.0, INK3)
         }
         v.on_input { move event =>
             if event.kind is .Down { button: .Left, .. } {
@@ -129,9 +122,14 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
 
         // Reserve room for the tracker selector at narrow widths.
         v.row("search-wrap", ui.Box { w: .Fixed(if v.width() < 1000.0 { 184.0 } else { 220.0 }), align: .Center, gap: 4.0 }) { mut v =>
-            v.field("search", "Search transfers…", s.query, input_style(mut v, 28.0)) { move value => Action.Search(move value) }
+            let box_st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0 })
+            v.row("search-box", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, gap: 0.0, style: box_st, pad: ui.Insets { left: 9.0, right: 1.0, top: 0.0, bottom: 0.0 } }) { mut v =>
+                icon(mut v, "magnifyingglass", 12.0, INK3)
+                let bare = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 5.0, caret_ink: .Some(rgb(ROSE)), ..font(13.0, ui.FACE_REGULAR, if s.query.is_empty() { INK3 } else { INK1 }) })
+                v.field("search", "Search transfers…", s.query, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move value => Action.Search(move value) }
+            }
             if !s.query.is_empty() {
-                pill_btn(mut v, "clear-q", "✕", .Fixed(28.0), 28.0, SURFACE, INK3, 0, .Command("clear-search"))
+                icon_btn(mut v, "clear-q", "xmark", "Clear search", true, SURFACE, SURFACE_HOVER, INK3, .Command("clear-search"))
             }
         }
     }
@@ -200,19 +198,16 @@ priv fn table_header(s: Desktop, cols: TableColumns, mut v: ui.View<Action>) nee
 priv struct RowStyles {
     row_plain: ui.StyleId
     row_alt: ui.StyleId
-    row_active: ui.StyleId
     row_sel: ui.StyleId
     rail_clear: ui.StyleId
-    rail_rose: ui.StyleId
-    rail_green: ui.StyleId
-    rail_amber: ui.StyleId
+    rail_sel: ui.StyleId
     dot_rose: ui.StyleId
     dot_green: ui.StyleId
     dot_amber: ui.StyleId
     dot_quiet: ui.StyleId
     dot_muted: ui.StyleId
     quick_btn: ui.StyleId
-    quick_icon: ui.StyleId
+    name_hidden: ui.StyleId
     name_sel: ui.StyleId
     name_active: ui.StyleId
     name_idle: ui.StyleId
@@ -225,6 +220,7 @@ priv struct RowStyles {
     meta_right_ink3: ui.StyleId
     track: ui.StyleId
     track_stalled: ui.StyleId
+    track_sel: ui.StyleId
     fill_rose: ui.StyleId
     fill_green: ui.StyleId
     fill_amber: ui.StyleId
@@ -234,10 +230,7 @@ priv struct RowStyles {
     tnum_ink3: ui.StyleId
     tnum_ink4: ui.StyleId
     tnum_rose_semi: ui.StyleId
-    tnum_rose_med: ui.StyleId
     tnum_green_med: ui.StyleId
-    tnum_amber_med: ui.StyleId
-    tnum_blue_med: ui.StyleId
     hairline: ui.StyleId
 }
 
@@ -245,19 +238,16 @@ priv fn make_row_styles(mut v: ui.View<Action>) -> RowStyles needs { Palette } {
     RowStyles {
         row_plain: v.style(ui.Style { bg: .Some(rgb(BG)), hover_bg: .Some(rgb(ROW_HOVER)) }),
         row_alt: v.style(ui.Style { bg: .Some(rgb(ROW_ALT)), hover_bg: .Some(rgb(ROW_HOVER)) }),
-        row_active: v.style(ui.Style { bg: .Some(rgb(ROW_ACTIVE)), hover_bg: .Some(rgb(ROW_HOVER)) }),
         row_sel: v.style(ui.Style { bg: .Some(rgb(ROW_SEL)), hover_bg: .Some(rgb(ROW_SEL)) }),
         rail_clear: v.style(ui.Style {}),
-        rail_rose: v.style(ui.Style { bg: .Some(rgb(ROSE)) }),
-        rail_green: v.style(ui.Style { bg: .Some(rgb(GREEN)) }),
-        rail_amber: v.style(ui.Style { bg: .Some(rgb(AMBER)) }),
+        rail_sel: v.style(ui.Style { bg: .Some(rgb(BLUE)) }),
         dot_rose: v.style(ui.Style { bg: .Some(rgb(ROSE)), radius: 3.0 }),
         dot_green: v.style(ui.Style { bg: .Some(rgb(GREEN)), radius: 3.0 }),
         dot_amber: v.style(ui.Style { bg: .Some(rgb(AMBER)), radius: 3.0 }),
         dot_quiet: v.style(ui.Style { bg: .Some(rgb(BORDER_STRONG)), radius: 3.0 }),
         dot_muted: v.style(ui.Style { bg: .Some(rgb(INK3)), radius: 3.0 }),
         quick_btn: v.style(ui.Style { radius: 5.0, bg: .Some(rgb(SURFACE)) }),
-        quick_icon: v.style(font(14.0, ui.FACE_SEMIBOLD, INK1)),
+        name_hidden: v.style(ui.Style { color: .Some(rgba(INK1, 0.0)), font: ui.Font.sized(1.0, ui.FACE_REGULAR) }),
         name_sel: v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)),
         name_active: v.style(font(13.0, ui.FACE_MEDIUM, INK1)),
         name_idle: v.style(font(13.0, ui.FACE_REGULAR, INK2)),
@@ -269,6 +259,7 @@ priv fn make_row_styles(mut v: ui.View<Action>) -> RowStyles needs { Palette } {
         meta_left_amber: v.style(font(11.0, ui.FACE_MEDIUM, AMBER)),
         meta_right_ink3: v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)),
         track: v.style(ui.Style { bg: .Some(rgb(TRACK)), radius: 2.0 }),
+        track_sel: v.style(ui.Style { bg: .Some(rgb(TRACK_SEL)), radius: 2.0 }),
         track_stalled: v.style(ui.Style { bg: .Some(rgb(TRACK)), border: .Some(rgb(AMBER_SOFT)), border_w: 1.0, radius: 2.0 }),
         fill_rose: v.style(ui.Style { bg: .Some(rgb(ROSE)), radius: 2.0 }),
         fill_green: v.style(ui.Style { bg: .Some(rgb(GREEN)), radius: 2.0 }),
@@ -279,15 +270,12 @@ priv fn make_row_styles(mut v: ui.View<Action>) -> RowStyles needs { Palette } {
         tnum_ink3: v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)),
         tnum_ink4: v.style(font_tnum(13.0, ui.FACE_REGULAR, INK4, .Right)),
         tnum_rose_semi: v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Right)),
-        tnum_rose_med: v.style(font_tnum(13.0, ui.FACE_MEDIUM, ROSE, .Right)),
         tnum_green_med: v.style(font_tnum(13.0, ui.FACE_MEDIUM, GREEN, .Right)),
-        tnum_amber_med: v.style(font_tnum(13.0, ui.FACE_MEDIUM, AMBER, .Right)),
-        tnum_blue_med: v.style(font_tnum(13.0, ui.FACE_MEDIUM, BLUE, .Right)),
         hairline: v.style(ui.Style { bg: .Some(rgb(HAIRLINE)) }),
     }
 }
 
-priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, rs: RowStyles, cols: TableColumns) {
+priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, rs: RowStyles, cols: TableColumns) needs { Palette } {
     let sel = s.selected.contains(row.token)
     let stalled = is_stalled(row)
     let live_down = row.rate > 0
@@ -296,8 +284,8 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
     let quiet = done_mode && !row.seeding
     let row_h = if s.prefs.compact { 28.0f32 } else { 42.0f32 }
 
-    let bg_st = if sel { rs.row_sel } else if live_down || live_up { rs.row_active } else if pos % 2 == 1 { rs.row_alt } else { rs.row_plain }
-    let rail_st = if sel { rs.rail_rose } else if row.failed || stalled { rs.rail_amber } else if live_down { rs.rail_rose } else if row.seeding || live_up { rs.rail_green } else { rs.rail_clear }
+    let bg_st = if sel { rs.row_sel } else if pos % 2 == 1 { rs.row_alt } else { rs.row_plain }
+    let rail_st = if sel { rs.rail_sel } else { rs.rail_clear }
     let dot_st = if quiet { rs.dot_quiet } else if row.failed || stalled { rs.dot_amber } else if live_down { rs.dot_rose } else if row.seeding || live_up { rs.dot_green } else { rs.dot_muted }
     let name_st = if sel { rs.name_sel } else if live_down || live_up || row.failed || stalled { rs.name_active } else { rs.name_idle }
 
@@ -314,14 +302,20 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
             v.row("name-cell", ui.Box { w: .Fill, h: .Fixed(row_h), align: .Center, gap: 5.0 }) { mut v =>
                 // Keep the target mounted as the pointer moves from the row to the control.
                 let reveal = hovered && can_toggle
-                v.row("qtoggle", ui.Box { w: .Fixed(32.0), h: .Fixed(row_h), align: .Center, justify: .Center }) { mut v =>
-                    if reveal {
-                        let highlight = if v.is_hovered(v.scope_id()) { rs.quick_btn } else { ui.StyleId.none() }
-                        v.row("face", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: highlight }) { mut v =>
-                            v.text("icon", if is_play { "▶" } else { "⏸" }, rs.quick_icon)
+                v.stack("qtoggle", ui.Box { w: .Fixed(32.0), h: .Fixed(row_h) }) { mut v =>
+                    let over = v.is_hovered(v.scope_id())
+                    // Screen readers take the control's name from its text, so keep one that is not drawn.
+                    if can_toggle { v.text("name", if is_play { "Resume" } else if row.seeding { "Stop Seeding" } else { "Pause" }, rs.name_hidden) }
+                    v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                        if reveal {
+                            let highlight = if over { rs.quick_btn } else { ui.StyleId.none() }
+                            v.row("face", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: highlight }) { mut v =>
+                                v.icon("icon", if is_play { "play.fill" } else { "pause.fill" }, ui.Size { w: 11.0, h: 11.0 }, ui.IconSpec { tint: .Color(rgb(INK1)) })
+                                v.decorative()
+                            }
+                        } else {
+                            v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
                         }
-                    } else {
-                        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
                     }
                 }
                 if can_toggle { v.on_click(.QuickToggle(row.key)) }
@@ -360,18 +354,18 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                     let target = if row.ratio > 0 { row.ratio } else if s.prefs.ratio > 0 { s.prefs.ratio } else { 100 }
                     let ratio_pct = std.num.min(100, row.sent * 100 / std.num.max(1, row.done) * 100 / std.num.max(1, target))
                     let fill_w = bar_w * ratio_pct.to_f64().to_f32() / 100.0
-                    v.row("rtrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: rs.track }) { mut v =>
+                    v.row("rtrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else { rs.track } }) { mut v =>
                         if fill_w > 0.5 {
                             v.rect("rfill", ui.Box { w: if ratio_pct >= 100 { .Fill } else { .Fixed(fill_w) }, h: .Fill, style: if row.seeding { rs.fill_green } else { rs.fill_muted } })
                         }
                     }
-                    v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(50.0), .Fixed(18.0), if row.seeding { rs.tnum_green_med } else { rs.tnum_ink3 })
+                    v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(50.0), .Fixed(18.0), if row.seeding { rs.tnum_ink1_med } else { rs.tnum_ink3 })
                 } else {
                     let pct = if row.total == 0 { 0u64 } else { std.num.min(100, row.done * 100 / row.total) }
                     let fill_w = bar_w * pct.to_f64().to_f32() / 100.0
                     let f_st = if row.failed || stalled { rs.fill_amber } else if row.paused { rs.fill_muted } else { rs.fill_rose }
-                    let p_st = if row.failed || stalled { rs.tnum_amber_med } else if row.paused { rs.tnum_ink3 } else { rs.tnum_rose_med }
-                    v.row("ptrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if stalled { rs.track_stalled } else { rs.track } }) { mut v =>
+                    let p_st = if live_down { rs.tnum_ink1_med } else if row.paused { rs.tnum_ink3 } else { rs.tnum_ink2 }
+                    v.row("ptrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else if stalled { rs.track_stalled } else { rs.track } }) { mut v =>
                         if fill_w > 0.5 {
                             v.rect("pfill", ui.Box { w: if pct >= 100 { .Fill } else { .Fixed(fill_w) }, h: .Fill, style: f_st })
                         }
@@ -393,12 +387,12 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
             // Peers: connected/discovered (62px)
             let disc = row.endpoints.len()
             let peers_txt = if row.peers == 0 && disc == 0 { "—" } else { "${row.peers}/$disc" }
-            let peers_st = if row.peers > 0 { rs.tnum_blue_med } else if stalled && disc > 0 { rs.tnum_amber_med } else if disc > 0 { rs.tnum_ink3 } else { rs.tnum_ink4 }
+            let peers_st = if row.peers > 0 { rs.tnum_ink2 } else if disc > 0 { rs.tnum_ink3 } else { rs.tnum_ink4 }
             v.text_box("peers", peers_txt, .Fixed(62.0), .Fixed(18.0), peers_st)
 
             // ETA (66px)
-            let eta_txt = if stalled { "∞" } else { eta(row) }
-            let eta_st = if live_down { rs.tnum_ink1_med } else if stalled { rs.tnum_amber_med } else { rs.tnum_ink4 }
+            let eta_txt = if stalled { "—" } else { eta(row) }
+            let eta_st = if live_down { rs.tnum_ink1_med } else { rs.tnum_ink4 }
             v.text_box("eta", eta_txt, .Fixed(66.0), .Fixed(18.0), eta_st)
 
             // Optional Added
@@ -445,8 +439,8 @@ priv fn empty_view(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.text("empty-title", "No transfers yet", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                 v.text("empty-sub", "Drop a .torrent file anywhere, or paste a magnet link.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
                 v.row("empty-acts", ui.Box { w: .Hug, gap: ITEM_GAP }.with_pad_xy(0.0, 4.0)) { mut v =>
-                    button(mut v, "e-new", "+ Add Magnet (⌘N)", .Hug, true, .Command("new"))
-                    pill_btn(mut v, "e-open", "Open Torrent… (⌘O)", .Hug, 28.0, SURFACE, INK1, 0, .Command("open"))
+                    icon_btn(mut v, "e-new", "plus", "Add Magnet", false, ROSE, ROSE_HOVER, ROSE_INK, .Command("new"))
+                    pill_btn(mut v, "e-open", "Open Torrent…", .Hug, 28.0, SURFACE, INK1, 0, .Command("open"))
                 }
             }
         } else {
@@ -470,14 +464,14 @@ priv fn footer(s: Desktop, mut v: ui.View<Action>, vis_count: u64, vis_bytes: u6
     }
     v.row("footer", ui.Box { h: .Fixed(32.0), align: .Center, gap: SECTION_GAP, style: foot_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
         v.text("f-sum", summary, v.style(font_tnum(11.0, ui.FACE_MEDIUM, INK2, .Left)))
-        v.text("f-peers", "Peers $peers", v.style(font_tnum(11.0, ui.FACE_MEDIUM, if peers > 0 { BLUE } else { INK3 }, .Left)))
+        v.text("f-peers", "Peers $peers", v.style(font_tnum(11.0, ui.FACE_MEDIUM, if peers > 0 { INK2 } else { INK3 }, .Left)))
         if s.free > 0 {
             v.text("f-disk", "Disk ${amount(s.free)} free", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
         }
         space(mut v)
         let dht_st = v.style(ui.Style {
             radius: 4.0, pad: ui.Insets.xy(6.0, 0.0),
-            color: .Some(rgb(if s.prefs.dht { BLUE } else { INK3 })), font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
+            color: .Some(rgb(if s.prefs.dht { INK2 } else { INK3 })), font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
             ..panel_button_style()
         })
         v.button_box("f-dht", if s.prefs.dht { "DHT on" } else { "DHT off" }, .Hug, .Fixed(20.0), dht_st, .Command("dht"))
@@ -721,7 +715,7 @@ test "inline pause and resume stay clickable across hover changes without select
                         })
                         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
                         if ev is .Move {
-                            let face = target.child("face")
+                            let face = target.child("mid").child("face")
                             assert scene.rect_of(face.child("icon")).is_some()
                             let .Some(box) = scene.rect_of(face) else { assert false; return }
                             assert box.w == 22.0 && box.h == 22.0
@@ -734,6 +728,21 @@ test "inline pause and resume stay clickable across hover changes without select
             }
         }
     }
+}
+
+test "icon-only controls keep names for screen readers" {
+    let s = showcase_state("default")
+    s.query = "big"
+    let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let base = ui.Id.root().child("root").child("deck-app")
+    let strip = base.child("top-strip")
+    assert scene.a11y.speak(strip.child("inspect").child("action")).starts_with("Inspector")
+    assert scene.a11y.speak(strip.child("settings-btn").child("action")).starts_with("Settings")
+    assert scene.a11y.speak(base.child("filter-bar").child("search-wrap").child("clear-q").child("action")).starts_with("Clear search")
+    let row = base.child("transfers").index(s.rows[visible(s)[0]].key).child("row")
+    assert scene.a11y.speak(row.child("name-cell").child("qtoggle")).starts_with("Pause")
 }
 
 test "optional columns keep transfer names visible and progress aligned at minimum width" {

@@ -72,12 +72,12 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.field("folder", "Download folder", p.folder, input_style(mut v, 28.0)) { move text => Action.Change { field: "folder", value: move text } }
                 pill_btn(mut v, "b-def", "Choose…", .Hug, 28.0, SURFACE, INK1, 0, .Command("browse-default"))
             }
-            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files with peers while Perfusion runs", p.seed, GREEN, "seed")
-            toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, ROSE, "notify")
+            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files while Perfusion runs. A limit of 0 below means no limit.", p.seed, BLUE, "seed")
+            toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, BLUE, "notify")
             toggle_row(mut v, "tg-upd", "Check for updates automatically", "Check GitHub Releases once a day for signed updates", p.auto_update, BLUE, "auto-update")
             rule(mut v, "g-sep", BORDER)
-            setting(mut v, "Global seed ratio (%)", "ratio", "${p.ratio}")
-            setting(mut v, "Idle seed cutoff (min)", "idle", "${p.idle}")
+            setting(mut v, "Seed ratio limit (%)", "ratio", "${p.ratio}")
+            setting(mut v, "Idle seed limit (min)", "idle", "${p.idle}")
             rule(mut v, "g-sep2", BORDER)
             v.row("upd-row", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                 let upd_sub = if s.updater.phase == "checking" {
@@ -115,7 +115,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             v.text("bw-help", "0 KiB/s means unlimited. Equal start and end hours disable the schedule.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else if s.settings_tab == 2 {
             toggle_row(mut v, "tg-dht", "DHT peer discovery", "Allow trackerless peer lookup for public swarms", p.dht, BLUE, "dht")
-            toggle_row(mut v, "tg-mse", "Require MSE encryption", "Encrypted TCP peer sessions only (does not provide anonymity)", p.encrypted, AMBER, "mse")
+            toggle_row(mut v, "tg-mse", "Require MSE encryption", "Encrypted TCP peer sessions only (does not provide anonymity)", p.encrypted, BLUE, "mse")
             rule(mut v, "n-sep", BORDER)
             setting(mut v, "Listening port", "port", "${p.port}")
             setting(mut v, "NAT-PMP router IPv4", "gateway", p.gateway)
@@ -244,10 +244,8 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             v.key(.Enter, ui.Mods {}, .Add)
             v.row("add-head", ui.Box { align: .Center }) { mut v =>
                 v.text("add-t", if is_magnet { "Add Magnet Transfer" } else { "Open Torrent File" }, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-                space(mut v)
-                v.text("add-k", "Enter · Esc", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
             }
-            let spec = input_style(mut v, 34.0)
+            let spec = input_style(mut v, 34.0, s.input.is_empty())
             v.field("input", if is_magnet { "magnet:?xt=urn:btih:…" } else { "Path to .torrent file" }, s.input, spec) { move x => Action.Edit(move x) }
             let dspec = input_style(mut v, 30.0)
             v.row("add-dest", ui.Box { gap: CONTROL_GAP, align: .Center }) { mut v =>
@@ -259,7 +257,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             v.row("add-foot", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                 if is_magnet {
                     v.row("cf-wrap", ui.Box { w: .Hug, align: .Center, gap: CONTROL_GAP }) { mut v =>
-                        toggle_pill(mut v, "choose-files", s.choose_files, ROSE, .Command("choose-files"))
+                        toggle_pill(mut v, "choose-files", s.choose_files, BLUE, .Command("choose-files"))
                         v.text("cf-lbl", "Choose files first", v.style(font(13.0, ui.FACE_REGULAR, INK2)))
                     }
                 }

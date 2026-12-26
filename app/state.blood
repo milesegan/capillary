@@ -40,6 +40,7 @@ priv struct Update {
     availability: u64 = 0
     interval: u64 = 0
     history: Vec<u64> = []
+    upload_history: Vec<u64> = []
     destination: str = ""
     priority: Vec<u64> = []
     omitted: Vec<u64> = []
@@ -107,6 +108,7 @@ priv struct Desktop {
     metadata: Vec<Member> = []
     collapsed: Vec<str> = []
     prefs: Preferences = Preferences {}
+    limit_hold: u64 = 0
     file: str = ""
     directory: str = ""
     locked: bool = false
@@ -301,8 +303,7 @@ priv fn apply(mut s: Desktop, move update: Update) {
             update.down_limit = row.down_limit
             update.up_limit = row.up_limit
             update.history = row.history.clone()
-            if update.history.len() >= 72 { let _ = update.history.try_remove(0) }
-            update.history.push(update.rate)
+            push_sample(mut update.history, update.rate)
             update.token = row.token.clone()
             update.link = row.link.clone()
             if update.total == 0 && row.total > 0 {
@@ -315,6 +316,78 @@ priv fn apply(mut s: Desktop, move update: Update) {
             break
         }
     }
+}
+
+// A canvas draws 128 triangles and each step between samples needs two.
+priv const CHART_SAMPLES: u64 = 64
+
+priv fn push_sample(mut samples: Vec<u64>, value: u64) {
+    while samples.len() >= CHART_SAMPLES { let _ = samples.try_remove(0) }
+    samples.push(value)
+}
+
+// Sample once a second: upload messages arrive in bursts and stop when peers go idle.
+priv fn sample_uploads(mut s: Desktop) {
+    for r in mut s.rows {
+        if !r.seeding {
+            r.upload_history.clear()
+            continue
+        }
+        push_sample(mut r.upload_history, r.upload)
+    }
+}
+
+test "seeding records upload samples and keeps download history separate" {
+    let s = Desktop { rows: [
+        Update { key: 1, seeding: true, finished: true, upload: 40, history: [900, 800] },
+        Update { key: 2, rate: 7, upload: 9 },
+    ] }
+    sample_uploads(mut s)
+    apply(mut s, Update { key: 1, seeding: true, sent: 1024, upload: 60 })
+    sample_uploads(mut s)
+    assert s.rows[0].upload_history == [40, 60] && s.rows[0].history == [900, 800]
+    assert s.rows[1].upload_history.is_empty()
+    for _ in 0..100 { sample_uploads(mut s) }
+    assert s.rows[0].upload_history.len() == CHART_SAMPLES
+    // Lists saved by 0.1.0 can hold more samples than the chart draws.
+    let saved = Vec.filled<u64>(72, 1)
+    push_sample(mut saved, 2)
+    assert saved.len() == CHART_SAMPLES && saved[CHART_SAMPLES - 1] == 2
+    s.rows[0].seeding = false
+    sample_uploads(mut s)
+    assert s.rows[0].upload_history.is_empty()
+}
+
+test "completed transfers stay listed and keep seeding by default" {
+    let s = Desktop { running: 1, rows: [Update { key: 1, token: "a", name: "a.iso", done: 5, total: 10 }] }
+    s.filter = 6
+    apply(mut s, Update { key: 1, done: 10, total: 10, finished: true, status: "Complete" })
+    assert s.rows.len() == 1 && s.rows[0].seeding && s.rows[0].status == "Seeding"
+    assert visible(s).len() == 1
+    let library = Mutex.new(Library {})
+    provide { std.sys.Clock.Live } {
+        // Long idle and a high ratio must not stop it unless a limit is set.
+        s.rows[0].last_upload = 1
+        s.rows[0].sent = 1000
+        let _ = seed_sync(mut s, library)
+        assert s.rows[0].seeding
+        library.with { mut lib => assert lib.rows.len() == 1 }
+        // Typing 150 passes through 1, so limits wait until editing ends.
+        s.panel = "settings"
+        s.prefs.ratio = 1
+        let _ = seed_sync(mut s, library)
+        assert s.rows[0].seeding
+        s.prefs.ratio = 0
+        s.panel = ""
+        s.prefs.idle = 60
+        s.limit_hold = now_seconds() + 100
+        let _ = seed_sync(mut s, library)
+        assert s.rows[0].seeding
+        s.limit_hold = 0
+        assert seed_sync(mut s, library)
+        assert !s.rows[0].seeding && s.rows.len() == 1
+    }
+    let _ = Mutex.into_inner(move library)
 }
 
 priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>, resolved: bool = false) needs { std.sys.Fs } {
@@ -367,6 +440,9 @@ priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shar
         row.key = s.serial
         row.rate = 0
         row.upload = 0
+        // Time spent closed does not count toward the idle seeding limit.
+        row.last_upload = 0
+        row.upload_history.clear()
         row.peers = 0
         row.connected.clear()
         row.stopping = false
@@ -597,6 +673,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     if s.up_history.len() >= 48 { let _ = s.up_history.try_remove(0) }
                     s.down_history.push(total_down)
                     s.up_history.push(total_up)
+                    sample_uploads(mut s)
                     let cleared_toast = false
                     if s.toast_until > 0 && now >= s.toast_until && !s.hint.is_empty() {
                         s.hint = ""

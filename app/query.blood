@@ -13,7 +13,7 @@ priv fn is_stalled(row: Update) -> bool {
 }
 
 priv fn is_active_row(row: Update) -> bool {
-    row.rate > 0 || row.upload > 0 || (!row.finished && !row.paused && !row.failed)
+    row.seeding || row.rate > 0 || row.upload > 0 || (!row.finished && !row.paused && !row.failed)
 }
 
 priv fn tracker_host(raw: str) -> str {
@@ -135,6 +135,37 @@ priv fn eta(r: Update) -> str {
     if n > 3600 { return "${n / 3600}h ${n % 3600 / 60}m" }
     if n > 60 { return "${n / 60}m ${n % 60}s" }
     "${n + 1}s"
+}
+
+// The seeding command that applies to the selection, or an empty string when none does.
+// Transfers with skipped files cannot seed. A mixed selection starts the stopped transfers and leaves the seeding ones alone.
+priv fn seed_command(s: Desktop) -> str {
+    let any = false
+    for r in s.rows {
+        if !s.selected.contains(r.token) || !r.finished || r.failed || !r.omitted.is_empty() { continue }
+        if !r.seeding { return "seed-start" }
+        any = true
+    }
+    if any { "seed-stop" } else { "" }
+}
+
+test "seeding command follows the selected transfers" {
+    let s = Desktop { rows: [
+        Update { key: 1, token: "down", rate: 10 },
+        Update { key: 2, token: "done", finished: true },
+        Update { key: 3, token: "seed", finished: true, seeding: true },
+        Update { key: 4, token: "partial", finished: true, omitted: [1] },
+    ] }
+    s.selected = ["down"]
+    assert seed_command(s) == ""
+    s.selected = ["down", "seed"]
+    assert seed_command(s) == "seed-stop"
+    s.selected = ["done", "seed"]
+    assert seed_command(s) == "seed-start"
+    s.selected = ["partial"]
+    assert seed_command(s) == ""
+    s.selected = ["partial", "seed"]
+    assert seed_command(s) == "seed-stop"
 }
 
 test "search filters and sorts the transfer library" {

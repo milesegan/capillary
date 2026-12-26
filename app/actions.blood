@@ -281,7 +281,7 @@ priv fn change_setting(mut s: Desktop, key: str, value: str) {
     if chosen(s) is .Some(i) {
         if key == "row_down" { s.rows[i].down_limit = n }
         if key == "row_up" { s.rows[i].up_limit = n }
-        if key == "row_ratio" { s.rows[i].ratio = n }
+        if key == "row_ratio" { s.rows[i].ratio = n; s.limit_hold = s.now_sec + 5 }
     }
 }
 
@@ -478,7 +478,8 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
             let _ = jobs.try_send(Job { key: 0, token: "", cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
             s.hint = "Verification queued."
         }
-        if op == "toggle-seed" && s.rows[i].finished && !s.rows[i].failed {
+        let flip = op == "toggle-seed" || (op == "seed-start" && !s.rows[i].seeding) || (op == "seed-stop" && s.rows[i].seeding)
+        if flip && s.rows[i].finished && !s.rows[i].failed {
             if !s.rows[i].omitted.is_empty() { s.hint = "Only complete torrents can be seeded."; continue }
             if !s.rows[i].seeding {
                 let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; continue }

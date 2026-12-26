@@ -9,16 +9,16 @@ Perfusion implements its BitTorrent engine, high-density desktop UI, procedural 
 ## Highlights
 
 ### Telemetry Deck UI
-- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Dense (28px)** and **Standard (36px)** row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress / Ratio`, `Size`, `Down`, `Up`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
+- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Dense (28px)** and **Standard (42px)** row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress / Ratio`, `Size`, `Down`, `Up`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
 - **Live telemetry header** with real-time download/upload throughput, a dual-series sparkline, and a clickable bandwidth popover for instant global speed caps and scheduled throttling.
-- **Fast filtering & bulk control** with status segments (`All`, `Active`, `Down`, `Seed`, `Paused`, `Done`, `Err`), a tracker host popover, live search, hover-reveal row play/pause, right-click context menu, and a contextual bulk-action bar when multiple transfers are selected.
-- **Docked Inspector Deck** (`⌘I`) with Peek and Expand heights, per-transfer speed trace, 32-segment piece map, quick actions, multi-select aggregate totals, and tabbed details (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**).
+- **Fast filtering & bulk control** with status segments (`All`, `Active`, `Downloading`, `Seeding`, `Paused`, `Done`, `Errors`), a tracker host popover, live search, hover-reveal row play/pause, right-click context menu, and a contextual bulk-action bar when multiple transfers are selected.
+- **Docked Inspector Deck** (`⌘I`) with collapsed and expanded heights, per-transfer speed trace, progress summary, quick actions, multi-select aggregate totals, and tabbed details (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**).
 - **Pre-download file review** for `.torrent` files (and magnets with **Choose files first** enabled), allowing per-file **High**, **Normal**, and **Skip** priorities before downloading.
 
 ### BitTorrent Engine
 - **v1, v2, and hybrid** `.torrent` files and magnet links (hybrid torrents use their v1 representation).
 - **Peer discovery & transport:** UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only trackerless DHT lookup, Peer Exchange (PEX), pipelined piece requests with priority and rarest-first selection, outgoing uTP fallback, and optional legacy MSE encryption.
-- **Resume & integrity:** Piece-level resume verification, private partial storage until completion, selective file publication, manual verification, and optional seeding with global or per-transfer ratio and idle cutoffs.
+- **Resume & integrity:** Piece-level resume verification, private partial storage until completion, selective file publication, manual verification, and automatic seeding with optional ratio and idle limits.
 - **CLI mode:** One-shot terminal downloads alongside the full desktop app.
 
 ## Requirements
@@ -128,7 +128,7 @@ Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peer
 Perfusion is an experimental client. Current scope and bounds:
 
 - **Concurrency & transport:** Parallel piece downloads over TCP with outgoing uTP fallback (single outstanding packet in the uTP sender); seeding accepts one incoming TCP connection at a time; DHT lookup is read-only; NAT-PMP port mapping is optional (leave the router IPv4 field blank in **Settings → Network** to disable).
-- **Seeding:** Automatic seeding is off by default. Enable it in **Settings → General** or toggle seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
+- **Seeding:** Completed transfers stay in the list and keep seeding while Perfusion runs. Turn off automatic seeding or set ratio and idle limits in **Settings → General**, or start and stop seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
 - **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, and up to 209,715 pieces per transfer. V2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
 - **MSE encryption:** **Require MSE** (`--mse` on CLI) enables legacy encrypted TCP peer sessions. It does not conceal tracker traffic, authenticate peers, or provide anonymity; leave it off for standard TCP/uTP compatibility.
 - **Testing scope:** Unit tests and loopback fixtures exercise the production engine end-to-end; public swarm behavior, NAT-PMP routers, and third-party client interoperability require separate testing.

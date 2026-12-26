@@ -136,6 +136,7 @@ priv fn showcase_state(view: str) -> Desktop {
             done: 102 * gib,
             total: 102 * gib,
             upload: 4_710,
+            upload_history: [1800, 2400, 3100, 3600, 4200, 4500, 4300, 4700, 4900, 4600, 4800, 4710],
             sent: 250 * gib,
             finished: true,
             seeding: true,
@@ -351,7 +352,7 @@ priv fn showcase_state(view: str) -> Desktop {
     } else if view == "update" {
         s.updater.phase = "available"
         s.updater.available_version = "0.2.0"
-        s.updater.release_notes = "What's new in Perfusion 0.2.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and piece map visualization"
+        s.updater.release_notes = "What's new in Perfusion 0.2.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
         s.panel = "update"
     } else if view == "review" {
         s.panel = "review"

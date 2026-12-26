@@ -14,10 +14,13 @@ priv fn now_seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.t
 priv fn seed_sync(mut s: Desktop, library: Mutex<Library>) -> bool needs { std.sys.Clock } {
     let changed = false
     let now = now_seconds()
+    // Settings apply on every keystroke. A half-typed limit must not stop a seed.
+    let editing = s.panel == "settings" || now < s.limit_hold
     for r in mut s.rows {
         if !r.seeding { continue }
         if r.last_upload == 0 { r.last_upload = now }
         if now > r.last_upload + 2 && r.upload > 0 { r.upload = 0; changed = true }
+        if editing { continue }
         let ratio = if r.ratio == 0 { s.prefs.ratio } else { r.ratio }
         if (ratio > 0 && r.sent*100/std.num.max(1,r.total) >= ratio) ||
             (s.prefs.idle > 0 && now > r.last_upload + 60*s.prefs.idle) {
@@ -279,6 +282,8 @@ priv fn serve_library(lib: Mutex<Library>, updates: std.sync.Channel<Update>, po
 priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>)
     needs { Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     provide { TransferControl.Unrestricted } {
+        // Keep retrying a busy port, but report it once.
+        let reported = 0u16
         loop {
             let (quit,port,gateway) = lib.with { mut state =>
                 (state.quitting, if state.rows.is_empty() { 0u16 } else { state.port }, state.gateway.clone())
@@ -286,7 +291,10 @@ priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>)
             if quit { break }
             if port != 0 {
                 let result: Option<()> = try serve_library(lib,updates,port,gateway)
-                if result.is_none() { let _ = updates.try_send(Update { key: 0, status: "Cannot listen on TCP port $port" }) }
+                if result.is_some() { reported = 0 } else if reported != port {
+                    reported = port
+                    let _ = updates.try_send(Update { key: 0, status: "Cannot listen on TCP port $port" })
+                }
             }
             std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
         }

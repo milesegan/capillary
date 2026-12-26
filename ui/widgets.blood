@@ -44,6 +44,32 @@ priv fn pill_btn(mut v: ui.View<Action>, key: str, text: str, w: ui.Sizing, h: f
     v.button_box(key, text, w, .Fixed(h), st, move action)
 }
 
+// An SF Symbol with a label. `icon_only` hides the label but keeps it for screen readers,
+// which take a button's name from its text.
+priv fn icon_btn(mut v: ui.View<Action>, key: str, symbol: str, text: str, icon_only: bool, bg: u32, hover: u32, ink: u32, move action: Action) needs { Palette } {
+    let pressed = if bg == ROSE { ROSE_PRESS } else { BORDER_STRONG }
+    if icon_only {
+        let st = v.style(ui.Style {
+            radius: 7.0, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, ui.FACE_REGULAR),
+            bg: .Some(rgb(bg)), hover_bg: .Some(rgb(hover)), pressed_bg: .Some(rgb(pressed))
+        })
+        v.stack(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+            v.button_box("action", text, .Fill, .Fill, st, move action)
+            v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                icon(mut v, symbol, 14.0, ink)
+            }
+        }
+        return
+    }
+    let st = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(bg)), hover_bg: .Some(rgb(hover)), pressed_bg: .Some(rgb(pressed)) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, justify: .Center, gap: 6.0, style: st }.with_pad_xy(11.0, 0.0)) { mut v =>
+        icon(mut v, symbol, 11.0, ink)
+        v.text("lbl", text, v.style(font(13.0, if bg == ROSE { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, ink)))
+    }
+    v.on_click(move action)
+}
+
 priv struct Segment {
     label: str
     selected: bool
@@ -58,13 +84,13 @@ priv struct SegmentStyle {
     size: f32 = 13.0
     pad: f32 = 10.0
     fill: bool = false
-    selected_bg: u32 = PANEL
+    selected_bg: u32 = SEG_SEL
     selected_ink: u32 = INK1
     idle_ink: u32 = INK3
 }
 
 priv fn segmented_control(mut v: ui.View<Action>, key: str, count: u64, style: SegmentStyle, item: |u64| -> Segment) needs { Palette } {
-    let wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    let wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(SEG_BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
     let selected = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(style.selected_bg)) })
     let idle = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(SURFACE_HOVER)) })
     let width = if style.fill { ui.Sizing.Fill } else { ui.Sizing.Hug }
@@ -80,7 +106,7 @@ priv fn segmented_control(mut v: ui.View<Action>, key: str, count: u64, style: S
             }.with_pad_xy(style.pad, 0.0)) { mut v =>
                 v.text("lbl", part.label, v.style(font(style.size, weight, ink)))
                 if part.count is .Some(n) {
-                    let color = if on { ROSE } else if n == 0 { INK4 } else { INK3 }
+                    let color = if on { INK2 } else if n == 0 { INK4 } else { INK3 }
                     v.text("cnt", "$n", v.style(font_tnum(11.0, ui.FACE_REGULAR, color, .Left)))
                 }
             }
@@ -90,11 +116,11 @@ priv fn segmented_control(mut v: ui.View<Action>, key: str, count: u64, style: S
     }
 }
 
-priv fn input_style(mut v: ui.View<Action>, h: f32 = 30.0) -> ui.FieldSpec needs { Palette } {
+priv fn input_style(mut v: ui.View<Action>, h: f32 = 30.0, empty: bool = false) -> ui.FieldSpec needs { Palette } {
     let st = v.style(ui.Style {
         bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
         radius: 6.0, caret_ink: .Some(rgb(ROSE)),
-        ..font(13.0, ui.FACE_REGULAR, INK1)
+        ..font(13.0, ui.FACE_REGULAR, if empty { INK3 } else { INK1 })
     })
     ui.FieldSpec { h: .Fixed(h), style: st }
 }
@@ -146,8 +172,11 @@ priv fn draw_spark_series(mut c: ui.canvas.Ctx, samples: [u64], w: f32, h: f32, 
         let p1 = ui.canvas.Pt.new(x1, y1)
         let b0 = ui.canvas.Pt.new(x0, h)
         let b1 = ui.canvas.Pt.new(x1, h)
-        c.tri(p0, p1, b1, fill_top, fill_top, fill_bot, 0u32)
-        c.tri(p0, b1, b0, fill_top, fill_bot, fill_bot, 0u32)
+        // Alpha follows height, so the gradient stays continuous across samples.
+        let c0 = fill_top.scale_alpha((h - y0) / h)
+        let c1 = fill_top.scale_alpha((h - y1) / h)
+        c.tri(p0, p1, b1, c0, c1, fill_bot, 0u32)
+        c.tri(p0, b1, b0, c0, fill_bot, fill_bot, 0u32)
         c.line(p0, p1, st)
     }
 }
@@ -158,35 +187,49 @@ priv fn dual_sparkline(mut v: ui.View<Action>, key: str, down: [u64], up: [u64],
     for x in up { peak = std.num.max(peak, x) }
     let rose_s = rgb(ROSE)
     let rose_t = rgba(ROSE, 0.22)
-    let rose_b = rgba(ROSE, 0.01)
+    let rose_b = rgba(ROSE, 0.0)
     let grn_s = rgb(GREEN)
     let grn_t = rgba(GREEN, 0.20)
-    let grn_b = rgba(GREEN, 0.01)
-    v.canvas_static(key, ui.Size { w, h }) { mut c =>
-        draw_spark_series(mut c, down, w, h, peak, rose_s, rose_t, rose_b, 1.5)
-        draw_spark_series(mut c, up, w, h, peak, grn_s, grn_t, grn_b, 1.25)
+    let grn_b = rgba(GREEN, 0.0)
+    // One canvas per series: 48 samples need 94 triangles and a canvas holds 128.
+    v.stack(key, ui.Box { w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+        v.canvas_static("down", ui.Size { w, h }) { mut c =>
+            draw_spark_series(mut c, down, w, h, peak, rose_s, rose_t, rose_b, 1.5)
+        }
+        v.canvas_static("up", ui.Size { w, h }) { mut c =>
+            draw_spark_series(mut c, up, w, h, peak, grn_s, grn_t, grn_b, 1.25)
+        }
     }
 }
 
 priv fn single_sparkline(mut v: ui.View<Action>, key: str, samples: [u64], w: f32, h: f32, color: u32) needs { Palette } {
+    let recent = if samples.len() > CHART_SAMPLES { samples[samples.len() - CHART_SAMPLES..] } else { samples }
     let peak: u64 = 1
-    for x in samples { peak = std.num.max(peak, x) }
+    for x in recent { peak = std.num.max(peak, x) }
     let line_c = rgb(color)
-    let top_c = rgba(color, 0.24)
-    let bot_c = rgba(color, 0.01)
+    let top_c = rgba(color, 0.34)
+    let bot_c = rgba(color, 0.0)
     v.canvas_static(key, ui.Size { w, h }) { mut c =>
-        draw_spark_series(mut c, samples, w, h, peak, line_c, top_c, bot_c, 1.5)
+        draw_spark_series(mut c, recent, w, h, peak, line_c, top_c, bot_c, 1.5)
     }
 }
 
-priv fn piece_strip(mut v: ui.View<Action>, r: Update, accent: u32) needs { Palette } {
+priv fn progress_line(mut v: ui.View<Action>, r: Update, accent: u32) needs { Palette } {
     let pct = if r.finished && !r.failed { 100u64 } else if r.total == 0 { 0u64 } else { std.num.min(100, r.done * 100 / r.total) }
-    let filled = pct * 32 / 100
-    let on_st = v.style(ui.Style { bg: .Some(rgb(accent)), radius: 1.0 })
-    let off_st = v.style(ui.Style { bg: .Some(rgb(TRACK)), radius: 1.0 })
-    v.row("piece-map", ui.Box { h: .Fixed(7.0), gap: 2.0 }) { mut v =>
-        for b in 0..32u64 {
-            v.rect("b$b", ui.Box { w: .Fill, h: .Fill, style: if b < filled { on_st } else { off_st } })
+    let track = v.style(ui.Style { bg: .Some(rgb(TRACK)), radius: 3.0 })
+    let fill = v.style(ui.Style { bg: .Some(rgb(accent)), radius: 3.0 })
+    // The Status row below covers paused, stalled and failed transfers.
+    let left = if r.finished && !r.failed { "Complete" } else if r.rate > 0 && r.total > r.done { "${eta(r)} left" } else { "" }
+    v.col("progress", ui.Box { gap: ITEM_GAP }) { mut v =>
+        v.row("nums", ui.Box { align: .Center }) { mut v =>
+            v.text("pct", "$pct%", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+            v.text("of", "   ${amount(r.done)} of ${amount(r.total)}", v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
+            space(mut v)
+            if !left.is_empty() { v.text("left", left, v.style(font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right))) }
+        }
+        let w = std.num.max(120.0, v.width() - 280.0 - 224.0 - 2.0 - 2.0 * PANEL_INSET)
+        v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
+            if pct > 0 { v.rect("fill", ui.Box { w: .Fixed(w * pct.to_f64().to_f32() / 100.0), h: .Fill, style: fill }) }
         }
     }
 }

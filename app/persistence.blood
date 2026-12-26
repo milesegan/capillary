@@ -88,7 +88,36 @@ priv fn save_prefs(mut s: Desktop) needs { std.sys.Fs } {
 
 priv fn get_prefs(file: str) -> Preferences needs { std.sys.Fs } {
     let data = std.sys.Fs.read_text("$file.prefs") ?? ""
-    std.json.decode<Preferences>(data) ?? Preferences {}
+    upgrade_prefs(std.json.decode<Preferences>(data) ?? Preferences {})
+}
+
+// Version 0.1.0 saved seeding off, a 100% ratio and a 60 minute cutoff as its defaults.
+// Move untouched settings to the current defaults once, and keep any later choice.
+priv fn upgrade_prefs(move p: Preferences) -> Preferences {
+    if p.revision == 0 {
+        if !p.seed && p.ratio == 100 && p.idle == 60 {
+            p.seed = true
+            p.ratio = 0
+            p.idle = 0
+        }
+        p.revision = 1
+    }
+    p
+}
+
+test "saved seeding defaults upgrade once and custom choices survive" {
+    let old = upgrade_prefs(Preferences { seed: false, ratio: 100, idle: 60 })
+    assert old.seed && old.ratio == 0 && old.idle == 0 && old.revision == 1
+    provide { std.sys.MemFs } {
+        // A file saved by 0.1.0 has no revision field.
+        write_private("list.prefs", "{\"ratio\":100,\"idle\":60,\"seed\":false,\"dht\":false}")?
+        let saved = get_prefs("list")
+        assert saved.seed && saved.ratio == 0 && saved.idle == 0 && !saved.dht
+    }
+    let custom = upgrade_prefs(Preferences { seed: false, ratio: 200, idle: 60 })
+    assert !custom.seed && custom.ratio == 200 && custom.idle == 60
+    let later = upgrade_prefs(Preferences { seed: false, ratio: 100, idle: 60, revision: 1 })
+    assert !later.seed && later.ratio == 100 && later.idle == 60
 }
 
 priv fn discard_partial(dir: str, token: str) -> bool needs { std.sys.Fs } {

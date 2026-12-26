@@ -20,7 +20,7 @@ Choose by purpose even when two tokens have the same value. Let the parent own t
 
 - **Workspace** — Align the filter bar, table header, inspector header and footer. Keep the title bar clear of the macOS window controls and the transfer status rail flush to the window edge.
 - **Dialogs** — Align the title, body labels and footer to the same left edge. Align the last field and trailing action to the same right edge. Let long lists scroll inside the body so actions stay reachable.
-- **Popovers** — Let `pop_shell` supply the outer padding. Align headings with the content below them, including any inner menu row padding. Recheck edge placement when changing the menu height or width.
+- **Popovers** — Let `pop_shell` supply the outer padding. Use `PANEL_INSET` for forms and the tighter `MENU_PAD` for menus. Align headings with the content below them, including any inner menu row padding. Recheck edge placement when changing the menu height or width.
 
 ## Typography
 
@@ -29,11 +29,11 @@ Choose by purpose even when two tokens have the same value. Let the parent own t
 | Window, dialog and empty-state titles | 16 | Semibold |
 | Transfer names | 13 | Regular when idle, medium when active, semibold when selected |
 | Body, fields and controls | 13 | Regular for content, medium for labels and secondary buttons, semibold for primary buttons |
-| Supporting text, metadata and column headers | 11 | Regular for details, medium for headers. Reserve uppercase for short labels |
+| Supporting text, metadata and column headers | 11 | Regular for details, medium for headers. Use uppercase only for table column headers |
 
 Use `font` for text and `font_mono` for technical strings such as hashes. Use `font_tnum` for aligned numeric values. It handles a macOS measurement issue with tabular digits. Keep numeric columns right-aligned and give the name column the flexible width.
 
-Reuse `amount`, `ratio_text`, `rate_short` and `rate_full`. The table uses short rates and an em dash for zero. The bandwidth summary uses full units and shows zero explicitly.
+Reuse `amount`, `ratio_text`, `rate_short` and `rate_full`. Sizes in GiB keep about three significant digits. The table uses short rates and an em dash for zero. The bandwidth summary uses full units and shows zero explicitly.
 
 ## Color and state
 
@@ -45,11 +45,15 @@ Pass tokens through `rgb` or `rgba`. The font helpers take tokens directly. `Pal
 | `SURFACE`, `SURFACE_HOVER`, `TRACK` | Controls, hovered controls and unfilled tracks |
 | `HAIRLINE`, `BORDER`, `BORDER_STRONG` | Row separators, section boundaries and prominent outlines |
 | `INK1`, `INK2`, `INK3`, `INK4` | Primary text, secondary text, supporting labels and faint details, in descending emphasis |
-| `ROW_ALT`, `ROW_ACTIVE`, `ROW_HOVER`, `ROW_SEL` | Alternating rows, activity, hover and selection. Selection stays visible on hover |
-| `ROSE` | Primary action, download rate and progress, removal actions |
-| `GREEN` | Upload rate, seeding and ratio |
-| `BLUE` | Peer counts and informational details |
+| `ROW_ALT`, `ROW_HOVER`, `ROW_SEL` | Alternating rows, hover and selection. Selection stays visible on hover |
+| `SEG_BG`, `SEG_SEL` | Segmented control container and its selected segment |
+| `TRACK_SEL` | Unfilled progress track on a selected row |
+| `ROSE` | Brand, primary action, download rate and progress, removal in menus and confirmations |
+| `GREEN` | Upload rate and seeding progress |
+| `BLUE` | Selection, switched-on controls and update notices |
 | `AMBER` | Stalls, errors and warnings |
+
+Keep each color to its purpose. Row state belongs in the status dot, progress bar and badge. The edge rail marks selection only. Show percentages, ratios and peer counts in ink colors. Keep Remove buttons neutral until the confirmation dialog.
 
 Use the matching `*_SOFT` background for tinted badges. Primary buttons pair `ROSE_INK` with `ROSE`, `ROSE_HOVER` and `ROSE_PRESS`. Include a label, icon or other visible cue when color conveys state.
 
@@ -66,11 +70,14 @@ Use `segmented_control` in [widgets.blood](../ui/widgets.blood) for a short list
 ## Controls and interaction
 
 - Give `button_box` explicit idle, hover and pressed backgrounds. Omitted colors can inherit the window’s startup theme after a theme change. Use `panel_button_style()` for flat controls on `PANEL`.
+- Use SF Symbols through `icon` or `icon_btn` for new controls. Give icon-only buttons a label so screen readers can name them. Names come from text, not from `describe`.
+- Pass `empty: true` to `input_style` while a field shows its placeholder, so it does not look like entered text.
+- Show menu actions only when the selected transfers can use them. Name the result, such as Start Seeding or Stop Seeding.
 - Reuse `button` (28 high, radius 7), `pill_btn` (radius 6), `input_style` (default height 30, radius 6), `toggle_pill`, `rule` and `vrule`. Use one prominent primary action per group.
 - Follow [modals.blood](../ui/modals.blood) for dialogs (radius 12) and [popovers.blood](../ui/popovers.blood) for menus (radius 10). Keep keyboard actions scoped to the open dialog. Focus the main input on entry and keep clicks from reaching the list underneath.
 - Preserve [transfer row](../ui/workspace.blood) heights of 42 standard and 28 compact. Keep the play/pause target mounted at 32 wide by the full row height. Limit its hover highlight to the centered 22 × 22 face. Verify that clicking elsewhere selects the row and right-click opens the menu near the pointer.
 - Keep fixed widths and gaps in sync between header and rows using `table_columns`. Check the `list` fixture at 900 × 600 with both optional columns enabled. Compact rows drop file counts before sacrificing the name.
-- Follow [inspector.blood](../ui/inspector.blood) for adaptive panel height. Derive chart widths from the column width and both insets. Keep transfer rows visible above the expanded inspector on small windows.
+- Follow [inspector.blood](../ui/inspector.blood) for adaptive panel height. Derive chart widths from the column width and both insets, and chart heights from the panel height. Draw each chart series in its own canvas, because a canvas drops triangles beyond 128. `CHART_SAMPLES` keeps a series within that limit. Plot upload history while seeding and download history otherwise. Keep transfer rows visible above the expanded inspector on small windows.
 
 ## Checking a change
 
