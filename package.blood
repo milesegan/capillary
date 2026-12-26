@@ -1,6 +1,6 @@
 Package {
     name: "transfusion"
-    version: "0.5.0"
+    version: "0.1.0"
     ffi: Ffi {
         symbols: ["objc_*", "sel_registerName", "class_addMethod", "CFStringGetCString", "tf_*"]
         macos: Link { frameworks: ["AppKit", "Foundation", "CoreFoundation"] }

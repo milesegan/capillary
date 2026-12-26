@@ -1,50 +1,101 @@
-# Transfusion 0.5
+# Transfusion
 
-Open `~/c/transfusion/Transfusion.app` on Apple silicon macOS. The application, transfer engine, UI, test peers and icon generator are Blood source. The Blood UI packages use the native host. The app calls AppKit from Blood for menus, dialogs and Finder.
+A native macOS BitTorrent client written in [Blood](https://github.com/anomalyco/blood).
 
-## Using the app
+Transfusion implements its BitTorrent engine, high-density desktop UI, procedural icon generator, and loopback test peers in Blood, using Blood's GPU-accelerated `pkg/ui` toolkit with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
 
-- **⌘N** opens the magnet panel. Enable **Choose files first** to fetch metadata and pause before downloading content. Change priorities in **Inspector → Files**, then resume. Some peers may be unavailable when reconnecting.
-- **⌘O** opens a torrent. Review the destination and file selection before starting. You can also drop a local torrent or magnet into the window. The bundle registers as an alternate handler. This installation does not change system defaults.
-- Click **Normal** to cycle through **High**, **Skip** and **Normal** in the preview or while paused. At least one nonempty file must remain selected. Progress counts verified pieces, which can include bytes shared with skipped files. Only selected files are published.
-- Click a transfer title to select it. Command-click more titles for bulk Start, Pause or Remove. Search and filter narrow the list. Use **⌘I** for General, Files, Peers, Trackers, Activity and Options. General includes queue ordering, verification, Finder and Move. Move works on finished transfers after stopping seeding. Verification uses the download worker queue.
-- **Cancel & Delete** asks before removing a job and deleting its private partial data. Removing completed transfers always leaves the published files in place.
-- **⌘,** opens settings for default destination, appearance, density, size and speed column widths, notifications, network options and bandwidth. Speed limits are KiB/s. Zero means unlimited globally or inherit locally. Schedules use local hours. Equal hours disable them. Pause and resume to pick up new peer options.
-- Automatic seeding is off by default. Enable it for future completions or use **Options → Start seeding** on a complete torrent. Sharing makes verified data available to peers while the app runs. Only full downloads with cached metadata can be shared. Set a ratio percentage or idle-minute cutoff. Zero disables the corresponding global cutoff. Leaving the NAT-PMP router field empty disables port mapping.
-- The menu bar displays speeds while active. The Dock badge shows combined download progress. Completion notifications depend on macOS settings.
+## Highlights
 
-## Persistence and scope
+### Telemetry Deck UI
+- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Dense (28px)** and **Standard (36px)** row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress / Ratio`, `Size`, `Down`, `Up`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
+- **Live telemetry header** with real-time download/upload throughput, a dual-series sparkline, and a clickable bandwidth popover for instant global speed caps and scheduled throttling.
+- **Fast filtering & bulk control** with status segments (`All`, `Active`, `Down`, `Seed`, `Paused`, `Done`, `Err`), a tracker host popover, live search, hover-reveal row play/pause, right-click context menu, and a contextual bulk-action bar when multiple transfers are selected.
+- **Docked Inspector Deck** (`⌘I`) with Peek and Expand heights, per-transfer speed trace, 32-segment piece map, quick actions, multi-select aggregate totals, and tabbed details (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**).
+- **Pre-download file review** for `.torrent` files (and magnets with **Choose files first** enabled), allowing per-file **High**, **Normal**, and **Skip** priorities before downloading.
 
-The GUI stores the transfer list with magnet and tracker parameters, settings, verified metadata and selective verification digests in `~/Library/Application Support/Transfusion/`. Keep this private. Hidden `.transfusion-<id>.part` and `.part.files` entries live at the destination. Active and queued downloads restart on launch. Paused transfers stay paused. Resume checks individual pieces and fetches damaged or missing ones. Existing destination names are never intentionally overwritten. A single app instance manages the list. Older completed rows without cached metadata may need the original torrent for inspection or verification.
+### BitTorrent Engine
+- **v1, v2, and hybrid** `.torrent` files and magnet links (hybrid torrents use their v1 representation).
+- **Peer discovery & transport:** UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only trackerless DHT lookup, Peer Exchange (PEX), pipelined piece requests with priority and rarest-first selection, outgoing uTP fallback, and optional legacy MSE encryption.
+- **Resume & integrity:** Piece-level resume verification, private partial storage until completion, selective file publication, manual verification, and optional seeding with global or per-transfer ratio and idle cutoffs.
+- **CLI mode:** One-shot terminal downloads alongside the full desktop app.
 
-- Up to four simultaneous downloads with up to four TCP peers each, pipelined requests, priority and rarest-first selection. UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, bounded trackerless DHT lookup, peer exchange and outgoing uTP fallback. DHT lookup is read-only. Seeding accepts one incoming TCP connection at a time. The uTP sender uses a single outstanding packet.
-- V1 and v2 torrent files and magnets. Hybrid torrents use their v1 representation. V2 layer requests support complete aligned batches and validate against the file roots. Partial proof requests are unsupported. Metadata is limited to 4 MiB, pieces to 16 MiB and 209,715 pieces per transfer. Symlink extraction is rejected.
-- **Require MSE** selects legacy encrypted TCP peer sessions. It does not conceal tracker traffic, authenticate peers or provide anonymity. Leave it off for ordinary TCP and uTP compatibility.
-- This is an experimental client. Loopback fixtures exercise the production engine. Public swarm behavior, router mappings, macOS notification delivery and interoperability with third-party clients require separate testing.
+## Requirements
 
-## Command line
+- Apple Silicon macOS (`arm64`)
+- Blood toolchain (`v0.0.23` or compatible)
 
-Run `./transfusion [--mse] '<magnet or .torrent path>' [output-path]` for a one-shot download. Use a new output directory name for multi-file torrents. Automatic resume and seeding are GUI features.
-
-## Build and test
+## Build & Run
 
 ```sh
-cd ~/c/transfusion
-blood test
 blood check
+blood test
 blood lint
 blood build -o transfusion
+
 mkdir -p Transfusion.app/Contents/MacOS Transfusion.app/Contents/Resources
 ./transfusion --make-icon
 mv Transfusion.icns Transfusion.app/Contents/Resources/
 cp transfusion Transfusion.app/Contents/MacOS/Transfusion
 codesign --force --sign - Transfusion.app
+
+open Transfusion.app
 ```
 
-In a new, empty directory, run the following with the built executable.
+You can drop `.torrent` files or magnet links directly onto the window, or open them via `⌘O` / `⌘N`. The app bundle registers as an alternate handler without overriding your system defaults.
+
+## Keyboard Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘N` | Add magnet link |
+| `⌘O` | Open `.torrent` file |
+| `⌘I` | Toggle docked Inspector Deck |
+| `⌘,` | Open Settings (`General`, `Bandwidth`, `Network`, `Appearance`) |
+| `⌘P` | Pause or resume selected transfers |
+| `⌘A` | Select all visible transfers |
+| `⌘R` | Reveal completed transfer in Finder |
+| `↑` / `↓` | Move selection (`⇧↑` / `⇧↓` to extend) |
+| `⌘`-click / `⇧`-click | Multi-select / range-select transfers |
+| Right-click | Open transfer context menu |
+| `Esc` | Dismiss active popover, modal, or bulk selection |
+
+Double-clicking a finished transfer reveals it in Finder; double-clicking an active or paused transfer opens the Inspector.
+
+## Command-Line Usage
+
+Run the binary directly for a one-shot download (automatic resume and seeding are GUI features):
 
 ```sh
-client=~/c/transfusion/transfusion
+./transfusion [--mse] '<magnet-uri-or-torrent-path>' [output-path]
+```
+
+- Pass a new directory name as `output-path` for multi-file torrents.
+- Existing output paths are never overwritten.
+- Run `./transfusion --make-icon` to regenerate `Transfusion.icns`.
+
+## Persistence & Storage
+
+- **App state:** Stored in `~/Library/Application Support/Transfusion/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private.
+- **Partial data:** Stored alongside the destination as hidden `.transfusion-<id>.part` and `.part.files` entries until published.
+- **Lifecycle:** Active and queued transfers automatically restart on launch; paused transfers remain paused. Removing an unfinished transfer deletes its partial data after confirmation; removing a completed transfer always leaves published files untouched on disk.
+- **Single instance:** Enforced via a lock on `transfers.json`.
+
+## Protocol Scope & Limitations
+
+Transfusion is an experimental client. Current scope and bounds:
+
+- **Concurrency & transport:** Parallel piece downloads over TCP with outgoing uTP fallback (single outstanding packet in the uTP sender); seeding accepts one incoming TCP connection at a time; DHT lookup is read-only; NAT-PMP port mapping is optional (leave the router IPv4 field blank in **Settings → Network** to disable).
+- **Seeding:** Automatic seeding is off by default. Enable it in **Settings → General** or toggle seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
+- **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, and up to 209,715 pieces per transfer. V2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
+- **MSE encryption:** **Require MSE** (`--mse` on CLI) enables legacy encrypted TCP peer sessions. It does not conceal tracker traffic, authenticate peers, or provide anonymity; leave it off for standard TCP/uTP compatibility.
+- **Testing scope:** Unit tests and loopback fixtures exercise the production engine end-to-end; public swarm behavior, NAT-PMP routers, and third-party client interoperability require separate testing.
+
+## Local Loopback Fixtures
+
+In a fresh, empty directory, you can exercise the full transfer engine locally using the built-in test seeder:
+
+```sh
+client=/path/to/transfusion
 "$client" --fixture swarm > magnet &
 seed=$!
 sleep 1
@@ -53,4 +104,12 @@ wait "$seed"
 cmp expected.bin fixture.bin
 ```
 
-Repeat in separate fresh directories with `v2`, `utp`, `http` or `encrypted` instead of `swarm`. For the encrypted fixture pass `--mse` to the downloading client. Use `--fixture multi torrent` for a matching magnet and sample.torrent. Compare the concatenation of Fixture/first.bin, Fixture/nested/middle.bin and Fixture/last.bin against expected.bin and check that Fixture/nested/empty.txt is empty. Use `--fixture multi resume` for a slow GUI test that accepts reconnections.
+Available fixture modes (run each in a separate empty directory):
+
+- `swarm` — standard v1 TCP swarm
+- `v2` — BitTorrent v2 transfer
+- `utp` — uTP transport fallback
+- `http` — HTTP tracker announce
+- `encrypted` — MSE encrypted session (pass `--mse` to the downloading client)
+- `multi torrent` — multi-file magnet + `sample.torrent` (verify `cat Fixture/first.bin Fixture/nested/middle.bin Fixture/last.bin` matches `expected.bin`, and `Fixture/nested/empty.txt` is empty)
+- `multi resume` — slow multi-file seeder that accepts reconnections for GUI pause/resume testing
