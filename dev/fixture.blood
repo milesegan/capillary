@@ -259,7 +259,7 @@ priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Pol
 }
 
 test "desktop resolves a magnet while the download slot is occupied then downloads from cached metadata" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("perfusion-resolve-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)

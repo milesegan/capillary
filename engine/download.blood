@@ -2,12 +2,13 @@ namespace perfusion
 
 priv struct Transfer {
     prepared: bool = false
-    tree: str = ""
+    scan_needed: bool = true
     lengths: Vec<u64> = []
     widths: Vec<u64> = []
     offsets: Vec<u64> = []
     omitted: Vec<u64> = []
-    tmp: str = ""
+    resume: str = ""
+    files: FileIdentities = FileIdentities {}
     limit: u64 = 0
     size: u64 = 0
     goal: u64 = 0
@@ -55,8 +56,8 @@ priv struct Contest {
     result: Option<Transfer> = .None
 }
 
-priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], out: std.os.Fd, base: Transfer, updates: std.sync.Channel<Update>, directory: str)
-    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Update>, directory: str)
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     while !TransferControl.stopped() {
         let cursor = race.with { mut r =>
             if r.winner != std.u64.MAX || r.next >= peers.len() { return peers.len() }
@@ -68,7 +69,7 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
         let t = base.clone()
         t.peer = peers[cursor].text()
         if t.key != 0 { report(updates, t, "Connecting · ${cursor + 1}/${peers.len()}", 0, false, false) }
-        let result: Option<()> = try fetch(peers[cursor], m, peers, cursor, id, out, mut t, updates, directory, race)
+        let result: Option<()> = try fetch(peers[cursor], m, peers, cursor, id, mut t, updates, directory, race)
         let stop = race.with { mut r =>
             if r.winner == std.u64.MAX {
                 for i in 0..r.pending.len() {
@@ -85,15 +86,15 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
     }
 }
 
-priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], out: std.os.Fd, mut t: Transfer, updates: std.sync.Channel<Update>, directory: str) -> (bool, u64)
-    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str) -> (bool, u64)
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let race = Mutex.new(Contest { next: cursor })
     let base = t.clone()
     scope {
-        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race, m, peers, id, out, base, updates, directory) } }
-        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race, m, peers, id, out, base, updates, directory) } }
-        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race, m, peers, id, out, base, updates, directory) } }
-        lane(race, m, peers, id, out, base, updates, directory)
+        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race, m, peers, id, base, updates, directory) } }
+        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race, m, peers, id, base, updates, directory) } }
+        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race, m, peers, id, base, updates, directory) } }
+        lane(race, m, peers, id, base, updates, directory)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move b)
         std.tasks.Task.join_ok(move c)
@@ -103,8 +104,8 @@ priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8]
     (end.ok, end.next)
 }
 
-priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], out: std.os.Fd, mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>)
-    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>)
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let udp = false
     let fd = dial(addr) catch {
         _ => { if m.encrypted { fail std.Malformed { at: 0 } }; udp = true; std.sys.dial_udp(addr)? }
@@ -170,7 +171,9 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     t.goal = b.goal
     report(updates, t, "Checking saved pieces", 0, false, false)
     t.disk_error = true
-    scan_saved(out, mut b, t, hashes)?
+    if t.scan_needed { scan_saved(mut b, t, hashes)? }
+    // A subsequent peer may arrive after this attempt has written pieces.
+    t.scan_needed = true
     t.disk_error = false
     if TransferControl.stopped() { fail std.Malformed { at: 0 } }
     t.done = b.done
@@ -205,7 +208,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
         let a = fork { if m.parallel > 1 { helper(m, id, book, snapshot, info, hashes, updates) } }
         let c = fork { if m.parallel > 2 { helper(m, id, book, snapshot, info, hashes, updates) } }
         let d = fork { if m.parallel > 3 { helper(m, id, book, snapshot, info, hashes, updates) } }
-        pump_peer(fd, mut p, mut state, out, book, snapshot, hashes, updates, addr.text()) ?? ()
+        pump_peer(fd, mut p, mut state, book, snapshot, hashes, updates, addr.text()) ?? ()
         helper(m, id, book, snapshot, info, hashes, updates)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move c)
@@ -218,7 +221,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     t.peers = 0
     t.disk_error = end_state.disk_error
     if !state.private_swarm { merge(mut t.extra_peers, end_state.pex) }
-    if t.done < end_state.goal { fail std.Malformed { at: 0 } }
+    if t.disk_error || t.done < end_state.goal { fail std.Malformed { at: 0 } }
     t.disk_error = true
     if !end_state.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs", end_state.proofs)? }
     t.disk_error = false
@@ -230,40 +233,30 @@ priv fn output_path(m: Magnet, info: [u8], directory: str) -> str fails { std.Ma
     if directory.is_empty() { leaf.clone() } else { std.path.join(directory,leaf) }
 }
 
-priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cache: str, updates: std.sync.Channel<Update>) -> u8
-    needs { Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, updates: std.sync.Channel<Update>) -> u8
+    needs { MacRename, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let id = std.bytes.Bytes.new()
     id.push_str("-PF0100-")
     id.push_bytes(std.sys.Random.bytes(12)?)
-    let tmp = if key == 0 {
+    let resume = if key == 0 {
         let parent = std.path.parent(path) ?? "."
-        std.path.join(parent,".perfusion-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.part")
-    } else { partial(directory, token) }
-    let out = std.sys.Fs.open(tmp, if key == 0 { .ReadWriteCreateNew } else { .ReadWriteCreateNoFollow })?
-    defer std.sys.Fs.close_quiet(move out)
-    let stat = std.sys.Fs.stat_fd(out)?
-    if stat.kind != .File || stat.nlink > 2 {
-        fail std.sys.IoError { kind: .Invalid, path: tmp.clone() }
-    }
-    let t = Transfer { key, limit: m.limit, tmp: tmp.clone(), cache: cache.clone(), path: path.clone() }
+        std.path.join(parent,".perfusion-${std.enc.hex_str(m.hash)}.resume")
+    } else { "$cache.resume" }
+    let t = Transfer { key, limit: m.limit, resume: resume.clone(), cache: cache.clone(), path: path.clone() }
     // Cached metadata and .torrent files need no peer to reserve their destination.
     if !m.preview && !m.info.is_empty() {
-        errdefer {
-            if key == 0 {
-                if !t.tree.is_empty() { std.sys.Fs.remove_tree(t.tree) ?? () }
-                std.sys.Fs.remove(tmp) ?? ()
-            }
-        }
-        let .Ok(plan) = try describe(m.info,m.layers) else { fail std.sys.IoError { kind: .Invalid, path: tmp.clone() } }
+        let .Ok(plan) = try describe(m.info,m.layers) else { fail std.sys.IoError { kind: .Invalid, path: resume.clone() } }
         if t.path.is_empty() {
-            let .Ok(name) = try output_path(m,m.info,directory) else { fail std.sys.IoError { kind: .Invalid, path: tmp.clone() } }
+            let .Ok(name) = try output_path(m,m.info,directory) else { fail std.sys.IoError { kind: .Invalid, path: resume.clone() } }
             t.path = move name
         }
+        t.total = plan.total
         t.members = move plan.members
         t.omitted = m.omitted.clone()
         setup_parts(mut t)?
         // Avoid copying the whole file list into every racing metadata probe.
-        if key != 0 { t.members.clear() }
+        t.members.clear()
+        t.total = 0
         t.prepared = true
     }
     let trackers = m.trackers.clone()
@@ -298,7 +291,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
             if TransferControl.stopped() || updates.is_closed() { break }
             report(updates, t, "Connecting", 0, false, false)
             if key == 0 { std.sys.Stdio.write_out("  Connecting    ${peer.text()}\n")? }
-            let (success, after) = compete(m, peers, cursor, id, out, mut t, updates, directory)
+            let (success, after) = compete(m, peers, cursor, id, mut t, updates, directory)
             next = after
             merge(mut peers, t.extra_peers)
             if success && m.preview {
@@ -311,7 +304,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
                 if !t.members.is_empty() { report(updates, t, "Saving files", 0, false, false) }
                 let saved = publish(t) catch {
                     e => {
-                        if key == 0 { std.sys.Stdio.eprintln("  Could not publish ${t.path}. Verified file retained at $tmp") }
+                        if key == 0 { std.sys.Stdio.eprintln("  Could not finish ${t.path}. Check the destination.") }
                         if key != 0 {
                             report(updates, t, "Cannot save · check filename or permissions", 0, true, true)
                             return 1
@@ -320,20 +313,19 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cac
                     }
                 }
                 if !saved { return 3 }
-                if !finish_publication(t, updates) && key == 0 { std.sys.Stdio.eprintln("Saved ${t.path}, but could not remove $tmp") }
+                if !finish_publication(t, updates) && key == 0 { std.sys.Stdio.eprintln("Saved ${t.path}, but could not remove $resume") }
                 if key == 0 { std.sys.Stdio.write_out("  Complete      ${t.path}\n")? }
                 return 0
             }
             if t.disk_error {
                 if !TransferControl.commit() { return 3 }
-                if key == 0 { std.sys.Stdio.eprintln("  Write failed at $tmp") }
+                if key == 0 { std.sys.Stdio.eprintln("  Write failed at ${t.path}") }
                 report(updates, t, "Disk error", 0, true, true)
                 return 1
             }
             if key == 0 { std.sys.Stdio.eprintln("  Peer unavailable or incompatible. Trying next peer.") }
         }
     }
-    if key == 0 { remove_parts(t)?; std.sys.Fs.remove(tmp)?; if !t.tree.is_empty() { std.sys.Fs.remove_tree(t.tree)? } }
     if updates.is_closed() || !TransferControl.commit() {
         return 3
     }
@@ -353,10 +345,8 @@ test "reject unsafe filenames" {
 // already-visible file back into a pending or cancelled transfer.
 priv fn finish_publication(t: Transfer, updates: std.sync.Channel<Update>) -> bool needs { std.sys.Fs } {
     report(updates, t, "Complete", 0, true, false)
-    if (try remove_parts(t,false)).is_err() ||
-        (!t.tree.is_empty() && (try std.sys.Fs.remove_tree(t.tree)).is_err()) ||
-        (try std.sys.Fs.remove(t.tmp)).is_err() {
-        if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.tmp}" }) }
+    if (try clear_resume(t)).is_err() {
+        if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.resume}" }) }
         return false
     }
     true
@@ -366,7 +356,7 @@ test "cleanup failure after publication cannot lose the completion event" {
     provide { std.sys.MemFs } {
         let updates = std.sync.Channel.new<Update>(0)
         defer std.sync.Channel.release(move updates)
-        assert !finish_publication(Transfer { key: 1, path: "saved", tmp: "missing" }, updates)
+        assert !finish_publication(Transfer { key: 1, path: "saved", resume: "missing" }, updates)
         let .Ok(done) = updates.try_recv() else { assert false; return }
         assert done.finished && !done.failed && done.key == 1
     }

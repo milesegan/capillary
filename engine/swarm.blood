@@ -78,31 +78,21 @@ priv fn playbook(t: Transfer, m: Magnet, size: u64, count: u64) -> Book {
     b
 }
 
-priv fn scan_saved(fd: std.os.Fd, mut b: Book, t: Transfer, hashes: [u8]) needs { std.sys.Fs, TransferControl } fails { std.sys.IoError } {
-    let length = std.sys.Fs.stat_fd(fd)?.len
+priv fn scan_saved(mut b: Book, t: Transfer, hashes: [u8]) needs { MacRename, std.sys.Fs, TransferControl } fails { std.sys.IoError } {
     let buf = std.bytes.Bytes.new()
     for i in 0..b.state.len() {
         if TransferControl.stopped() { break }
         let at = offset_for(t,i)
         let n = wire_length(t,i)
-        if b.state[i] == 3 || (t.members.is_empty() && at+n > length) { continue }
-        buf.clear()
-        let saved = read_piece(t,fd,at,n,mut buf)?
-        let ok = saved && check_data(t,hashes,i,buf)
-        if !ok && !t.members.is_empty() && at+n <= length {
-            buf.clear()
-            if std.sys.Fs.read_at(fd,at,n,mut buf)? == n && check_data(t,hashes,i,buf) {
-                write_piece(t,fd,at,buf)?
-                ok = true
-            }
-        }
+        if b.state[i] == 3 { continue }
+        let ok = read_piece(t,at,n,mut buf)? && check_data(t,hashes,i,buf)
         if ok {
             if !t.omitted.is_empty() { put_proof(mut b,i,selected_proof(t,at,buf)) }
             b.state[i] = 2
-            record_piece(mut b,t,at,n)
+            let ready = record_piece(mut b,t,at,n)
+            for j in ready { finish_file(t,j)? }
         }
     }
-    if length > t.total { std.sys.Fs.truncate(fd, t.total)? }
 }
 
 priv fn release_peer(book: Mutex<Book>, bits: Vec<u8>, peer: Session, endpoint: str) {
@@ -113,9 +103,9 @@ priv fn release_peer(book: Mutex<Book>, bits: Vec<u8>, peer: Session, endpoint: 
     }
 }
 
-priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, out: std.os.Fd, book: Mutex<Book>,
+priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>,
     base: Transfer, hashes: [u8], updates: std.sync.Channel<Update>, endpoint: str)
-    needs { Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    needs { MacRename, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     wire_write(fd,mut p,mut state,[2])?
     if !state.unchoked { let _ = receive(fd, mut p, mut state, 1)? }
     let bits = state.bits.clone()
@@ -152,7 +142,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, out:
             fail std.Malformed { at: 0 }
         }
         if TransferControl.stopped() { break }
-        write_piece(t,out,at,buf) catch {
+        write_piece(t,at,buf) catch {
             e => {
                 book.with { mut b => b.disk_error = true }
                 fail e
@@ -163,6 +153,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, out:
         let now = std.sys.Clock.now()
         let speed = sample_speed(mut meter,now,downloaded)
         let additional = std.mem.take(mut state.pex)
+        let ready: Vec<u64> = []
         book.with { mut b =>
             if !state.private_swarm && !additional.is_empty() {
                 merge(mut b.candidates,additional)
@@ -170,7 +161,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, out:
             b.connections.insert(endpoint.clone(),"$transport · $client · ↓ $speed KiB/s")
             b.state[i] = 2
             put_proof(mut b,i,proof)
-            record_piece(mut b,t,at,n)
+            ready = record_piece(mut b,t,at,n)
             let instant = std.sys.Clock.now()
             if instant-b.reported < 250000000 && b.done != b.goal { return }
             b.reported = instant
@@ -185,11 +176,17 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, out:
             t.peers = b.online
             progress(t,rate,updates) ?? ()
         }
+        // Only the worker that accounts for the last verified byte renames the file.
+        for j in ready {
+            finish_file(t,j) catch {
+                e => { book.with { mut b => b.disk_error = true }; fail e }
+            }
+        }
     }
 }
 
 priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: Vec<u8>, hashes: [u8], updates: std.sync.Channel<Update>)
-    needs { std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let fd = dial(addr)?
     defer std.sys.Net.close_quiet(move fd)
     let p = watch(fd)?
@@ -200,13 +197,11 @@ priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, 
         negotiate(fd,mut p,mut session,m.hash,secret)?
     }
     let _ = metadata(fd, mut p, mut session, m.hash, id, info)?
-    let out = std.sys.Fs.open(t.tmp, .ReadWriteNoFollow)?
-    defer std.sys.Fs.close_quiet(move out)
-    pump_peer(fd, mut p, mut session, out, book, t, hashes, updates, addr.text())?
+    pump_peer(fd, mut p, mut session, book, t, hashes, updates, addr.text())?
 }
 
 priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: Vec<u8>, hashes: [u8], updates: std.sync.Channel<Update>)
-    needs { std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !TransferControl.stopped() {
         let candidate: Option<std.sys.SocketAddr> = book.with { mut b =>
             if b.disk_error || b.done == b.goal || b.candidate >= b.candidates.len() { return .None }
@@ -236,15 +231,18 @@ test "rarest eligible piece first and no duplicate assignments" {
     assert assign(mut b, [192]).is_none()
 }
 
-priv fn record_piece(mut b: Book, t: Transfer, at: u64, n: u64) {
+priv fn record_piece(mut b: Book, t: Transfer, at: u64, n: u64) -> Vec<u64> {
+    let ready: Vec<u64> = []
     b.done += n
     for j in first_member(t.members,at)..t.members.len() {
         let f = t.members[j]
         if f.start >= at+n { break }
         if stored_member(t,j) {
             b.file_done[j] += std.num.min(at+n,f.start+f.length)-std.num.max(at,f.start)
+            if f.length > 0 && b.file_done[j] == f.length { ready.push(j) }
         }
     }
+    ready
 }
 
 test "out of order piece progress crosses files and skips omitted members" {
@@ -252,7 +250,7 @@ test "out of order piece progress crosses files and skips omitted members" {
         Member { relative: "a", length: 5 }, Member { relative: "b", start: 5, length: 2 },
         Member { relative: "c", start: 7, length: 9 }] }
     let b = Book { state: [], rarity: [], demand: [], file_done: [0,0,0] }
-    record_piece(mut b,t,4,8)
+    assert record_piece(mut b,t,4,8).is_empty()
     assert b.file_done[0] == 1 && b.file_done[1] == 0 && b.file_done[2] == 5
 }
 

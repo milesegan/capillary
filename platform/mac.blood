@@ -288,3 +288,16 @@ test "incoming file and URL handler matches torrent and magnet case-insensitivel
     let parsed = parse("MAGNET:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")?
     assert parsed.uri.starts_with("magnet:?")
 }
+
+// RENAME_EXCL makes the destination check and rename a single filesystem operation.
+priv shareable extern service MacRename {
+    fn exclusive(source: std.ffi.CStr, target: std.ffi.CStr, flags: u32) -> i32 = "renamex_np"
+}
+
+priv fn rename_exclusive(source: str, target: str) needs { MacRename } fails { std.sys.IoError } {
+    provide { std.mem.Arena } {
+        let .Ok(a) = try std.ffi.CStr.from_str(source) else { fail std.sys.IoError { kind: .Invalid, path: source.clone() } }
+        let .Ok(b) = try std.ffi.CStr.from_str(target) else { fail std.sys.IoError { kind: .Invalid, path: target.clone() } }
+        if MacRename.exclusive(a,b,4) != 0 { fail std.sys.IoError { kind: .Invalid, path: target.clone() } }
+    }
+}

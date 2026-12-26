@@ -3,7 +3,6 @@ namespace perfusion
 priv struct Job {
     verify: Option<Update> = .None
     key: u64
-    token: str
     cache: str = ""
     destination: str = ""
     magnet: Magnet
@@ -236,7 +235,7 @@ priv fn dispatch(mut q: Queue, mut b: Budget, now: u64, jobs: std.sync.Channel<J
 // Each growth request adds one scoped worker. Closing the channels unwinds
 // the scopes and cancels outstanding network operations on shutdown.
 priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
-    needs { Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     if (try pool_io.grow.recv()).is_err() || pool_io.grow.is_closed() { return }
     scope {
         let task = fork { worker(pool_io, updates, dir, live) }
@@ -246,7 +245,7 @@ priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: st
 }
 
 priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
-    needs { Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     while !pool_io.ready.is_closed() {
         let .Ok(job) = try pool_io.ready.recv() else { break }
         defer { let _ = pool_io.done.try_send(if job.magnet.preview { .None } else { .Some(job.key) }) }
@@ -258,7 +257,7 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
         }
 
         let result: Option<u8> = provide { TransferControl.Tracked(live.share(), job.key) } {
-            let outcome: Option<u8> = try download(job.magnet, "", if job.destination.is_empty() { dir } else { job.destination }, job.key, job.token, job.cache, updates)
+            let outcome: Option<u8> = try download(job.magnet, "", if job.destination.is_empty() { dir } else { job.destination }, job.key, job.cache, updates)
             outcome
         }
         let pending = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(job.key) }
@@ -420,7 +419,7 @@ priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: s
     m.parallel = s.prefs.connections
     m.dht = s.prefs.dht
     m.encrypted = s.prefs.encrypted
-    let _ = jobs.try_send(Job { key: s.serial, cache: cache_path(s, s.rows[index].token), destination: s.rows[index].destination.clone(), token: s.rows[index].token.clone(), magnet: move m })
+    let _ = jobs.try_send(Job { key: s.serial, cache: cache_path(s, s.rows[index].token), destination: s.rows[index].destination.clone(), magnet: move m })
     s.running += 1
 }
 
@@ -557,7 +556,7 @@ priv fn defer_magnet_focus(mut runner: ui.app.Runner<u64, Action>, mut s: Deskto
         { mut _state, move msg, mut cmds => cmds.after(std.time.Duration { ns: 0 }, move msg) })
 }
 
-priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>, update_events: std.sync.Channel<UpdateEvent>) -> u8 needs { Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>, update_events: std.sync.Channel<UpdateEvent>) -> u8 needs { MacRename, Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(support)?
     let s = Desktop { file: std.path.join(support, "transfers.json"), directory: dir.clone() }
     let guard = std.sys.Fs.try_lock_path(s.file)?
@@ -839,7 +838,7 @@ test "a magnet resolves past a full download queue and waits for a payload slot"
 }
 
 test "scoped worker pool grows and shuts down while idle" {
-    provide { std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited } {
+    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited } {
         let pool_io = WorkerChannels {}
         defer release_channels(move pool_io)
         let updates = std.sync.Channel.new<Update>(0)
@@ -850,7 +849,7 @@ test "scoped worker pool grows and shuts down while idle" {
             let tasks = fork { pool(pool_io, updates, "", live) }
             for i in 0..12 {
                 assert pool_io.grow.try_send(true).is_ok()
-                assert pool_io.ready.try_send(Job { key: 0, token: "", magnet: Magnet { hash: [], trackers: [] }, verify: .Some(Update { key: i }) }).is_ok()
+                assert pool_io.ready.try_send(Job { key: 0, magnet: Magnet { hash: [], trackers: [] }, verify: .Some(Update { key: i }) }).is_ok()
             }
             for _i in 0..12 { assert pool_io.done.recv_timeout(2000000000) is .Ok(.Some(0)) }
             pool_io.ready.close()
@@ -919,7 +918,7 @@ test "a ready peer gets a turn ahead of queued work and cancelled jobs are disca
     }
     let q = Queue { active: 2, workers: 2 }
     for key in 3..=4 {
-        assert jobs.try_send(Job { key, token: "item", magnet: Magnet { hash: [], trackers: [] } }).is_ok()
+        assert jobs.try_send(Job { key, magnet: Magnet { hash: [], trackers: [] } }).is_ok()
     }
     provide { Traffic.Meter(budget.share()) } {
         assert Traffic.request_slot(2, 0)

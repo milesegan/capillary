@@ -144,15 +144,15 @@ test "resume across a file boundary and reconstruct nested and empty files" {
 }
 
 test "do not merge with a preexisting destination" {
-    provide { std.sys.MemFs, TransferControl.Unrestricted } {
+    provide { MacRename, std.sys.MemFs, TransferControl.Unrestricted } {
         let fd = std.sys.Fs.open("parts", .ReadWriteCreateNew)?
         defer std.sys.Fs.close_quiet(move fd)
         std.sys.Fs.write_all(fd, "abc")?
-        let t = Transfer { key: 0, tmp: "parts", path: "destination", members: [Member { relative: "file", length: 3 }] }
+        let t = Transfer { key: 0, resume: "parts.resume", path: "destination", members: [Member { relative: "file", length: 3 }] }
         std.sys.Fs.create_dir_mode("destination", 448)?
         std.sys.write_text("destination/file", "original")?
         assert (try setup_parts(mut t)).is_err()
         assert std.sys.Fs.read_text("destination/file")? == "original"
-        assert !std.sys.Fs.exists(marker(t))?
+        assert !std.sys.Fs.exists(t.resume)?
     }
 }

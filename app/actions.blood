@@ -486,7 +486,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         if !s.selected.contains(s.rows[i].token) { continue }
         let key = s.rows[i].key
         if op == "verify" && s.rows[i].finished && !s.rows[i].failed {
-            let _ = jobs.try_send(Job { key: 0, token: "", cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
+            let _ = jobs.try_send(Job { key: 0, cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
             s.hint = "Verification queued."
         }
         let flip = op == "toggle-seed" || (op == "seed-start" && !s.rows[i].seeding) || (op == "seed-stop" && s.rows[i].seeding)

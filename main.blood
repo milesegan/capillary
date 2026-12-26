@@ -1,6 +1,6 @@
 namespace perfusion
 
-priv fn run() -> u8 needs { ui.WindowHost, self_update.Fetch, self_update.Verifier, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
+priv fn run() -> u8 needs { MacRename, ui.WindowHost, self_update.Fetch, self_update.Verifier, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
         std.sys.Stdio.write_out("Perfusion $APP_VERSION\n")?
@@ -37,11 +37,11 @@ priv fn run() -> u8 needs { ui.WindowHost, self_update.Fetch, self_update.Verifi
     std.sys.Stdio.write_out("  Info hash     ${std.enc.hex_str(m.hash)}\n")?
     let updates = std.sync.Channel.new<Update>(0)
     defer std.sync.Channel.release(move updates)
-    download(m, path, "", 0, "", "", updates)?
+    download(m, path, "", 0, "", updates)?
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+    provide { MacRename, std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         if std.os.args().is_empty() {
             let home = std.sys.Env.var("HOME") ?? "."
             let support = std.path.join(home, "Library/Application Support/Perfusion")

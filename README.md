@@ -119,8 +119,8 @@ Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peer
 ## Persistence & Storage
 
 - **App state:** Stored in `~/Library/Application Support/Perfusion/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private.
-- **Partial data:** Downloads create the selected folders and files as soon as the transfer starts with verified metadata. For example, `Album/track.flac.part` becomes `Album/track.flac` when the selected download verifies. Pausing keeps partials in place. Hidden Perfusion entries share the same data through hard links for safe resume and cleanup. Use a destination that supports hard links.
-- **Lifecycle:** Active and queued transfers automatically restart on launch; paused transfers remain paused. Removing an unfinished transfer deletes its partial data after confirmation; removing a completed transfer always leaves published files untouched on disk.
+- **Partial data:** Downloads write directly to `.part` files in the selected folders. Each file gets its final name as soon as its pieces verify, even while other files are downloading. Perfusion records file identities for resume and checks saved pieces against the torrent metadata. Only shared piece boundaries with skipped files need extra storage.
+- **Lifecycle:** Active and queued transfers automatically restart on launch; paused transfers remain paused. Removing an unfinished transfer deletes its partial files after confirmation. Completed files stay on disk, even when other files in the same torrent are unfinished.
 - **Single instance:** Enforced via a lock on `transfers.json`.
 
 ## Protocol Scope & Limitations
