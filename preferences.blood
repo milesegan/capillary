@@ -28,7 +28,7 @@ pub struct Preferences {
     tab: u64 = 0
     size_width: u64 = 155
     speed_width: u64 = 104
-    compact: bool = false
+    compact: bool = true
 }
 
 priv fn scheduled(p: Preferences, hour: u64) -> bool {
@@ -119,47 +119,110 @@ priv fn get_prefs(file: str) -> Preferences needs { std.sys.Fs } {
 }
 
 priv fn setting(mut v: ui.View<Action>, name: str, key: str, value: str) needs { Palette } {
-    v.row(key, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        v.text_box("title",name,.Fixed(177.0),.Hug,v.style(font(13.0,ui.FACE_MEDIUM,SUB)))
-        let spec = input_style(mut v)
-        v.field("setting",name,value,spec) { move text => Action.Change { field: key.clone(), value: move text } }
+    v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.text_box("title", name, .Fixed(174.0), .Fixed(17.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
+        let spec = input_style(mut v, 28.0)
+        v.field("setting", name, value, spec) { move text => Action.Change { field: key.clone(), value: move text } }
+    }
+}
+
+priv fn toggle_row(mut v: ui.View<Action>, key: str, label_txt: str, sub_txt: str, on: bool, active_col: u32, op: str) needs { Palette } {
+    v.row(key, ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.col("lbls", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.text("l", label_txt, v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+            if !sub_txt.is_empty() {
+                v.text("s", sub_txt, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            }
+        }
+        toggle_pill(mut v, "sw", on, active_col, .Command(op.clone()))
     }
 }
 
 priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let p = s.prefs
-    v.scroll("prefs", ui.Box { h: .Fixed(306.0), gap: 9.0 }) { mut v =>
-        v.row("header",ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            label(mut v,"title","Settings",18.0,INK)
-            space(mut v)
-            tool(mut v,"theme",if p.theme == 0 { "Dark" } else if p.theme == 1 { "Light" } else { "System" },90.0)
-            tool(mut v,"density",if p.compact { "Compact" } else { "Comfortable" },110.0)
-            tool(mut v,"save","Done",70.0)
+    let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
+    let seg_wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    let seg_on = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(PANEL)) })
+    let seg_off = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)) })
+    let tabs: Vec<str> = ["General", "Bandwidth", "Network", "Appearance"]
+
+    v.row("set-head", ui.Box { align: .Center, gap: 10.0, style: head_st }.with_pad_xy(16.0, 11.0)) { mut v =>
+        v.text("title", "Settings", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+        space(mut v)
+        v.row("set-tabs", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
+            for i in 0..tabs.len() {
+                let on = s.settings_tab == i
+                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(9.0, 0.0)) { mut v =>
+                    v.text("t", tabs[i], v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { INK1 } else { INK3 })))
+                }
+                v.on_click(.SettingsTab(i))
+            }
         }
-        setting(mut v,"Download folder","folder",p.folder)
-        v.row("toggles",ui.Box { gap: 7.0 }) { mut v =>
-            tool(mut v,"mse",if p.encrypted { "Require MSE" } else { "TCP / uTP" },0.0)
-            tool(mut v,"dht",if p.dht { "DHT on" } else { "DHT off" },0.0)
-            tool(mut v,"seed",if p.seed { "Auto-seed on" } else { "Auto-seed off" },0.0)
-            tool(mut v,"notify",if p.notifications { "Notifications on" } else { "Notifications off" },0.0)
+        pill_btn(mut v, "save", "Done", 60.0, 26.0, SURFACE, INK1, 0, .Command("save"))
+    }
+    rule(mut v, "set-rule", BORDER)
+
+    v.scroll("set-body", ui.Box { h: .Fixed(272.0), gap: 10.0 }.with_pad_all(16.0)) { mut v =>
+        if s.settings_tab == 0 {
+            v.row("def-dir", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.text_box("dl", "Default download folder", .Fixed(174.0), .Fixed(17.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
+                v.field("folder", "Download folder", p.folder, input_style(mut v, 28.0)) { move text => Action.Change { field: "folder", value: move text } }
+                pill_btn(mut v, "b-def", "Choose…", 76.0, 28.0, SURFACE, INK1, 0, .Command("browse-default"))
+            }
+            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files with peers while Transfusion runs", p.seed, GREEN, "seed")
+            toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, ROSE, "notify")
+            rule(mut v, "g-sep", BORDER)
+            setting(mut v, "Global seed ratio (%)", "ratio", "${p.ratio}")
+            setting(mut v, "Idle seed cutoff (min)", "idle", "${p.idle}")
+        } else if s.settings_tab == 1 {
+            setting(mut v, "Download limit (KiB/s)", "down", "${p.down}")
+            setting(mut v, "Upload limit (KiB/s)", "up", "${p.up}")
+            rule(mut v, "b-sep", BORDER)
+            setting(mut v, "Schedule starts (0–23)", "start", "${p.start}")
+            setting(mut v, "Schedule ends (0–23)", "end", "${p.end}")
+            setting(mut v, "Scheduled download", "alt_down", "${p.alt_down}")
+            setting(mut v, "Scheduled upload", "alt_up", "${p.alt_up}")
+            v.text("bw-help", "0 means unlimited. Equal start and end hours disable the schedule.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+        } else if s.settings_tab == 2 {
+            toggle_row(mut v, "tg-dht", "DHT peer discovery", "Allow trackerless peer lookup for public swarms", p.dht, BLUE, "dht")
+            toggle_row(mut v, "tg-mse", "Require MSE encryption", "Encrypted TCP peer sessions only (does not provide anonymity)", p.encrypted, AMBER, "mse")
+            rule(mut v, "n-sep", BORDER)
+            setting(mut v, "Listening port", "port", "${p.port}")
+            setting(mut v, "NAT-PMP router IPv4", "gateway", p.gateway)
+            v.text("net-note", "Leave NAT-PMP empty to disable port mapping. Network changes apply to new jobs.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+        } else {
+            v.row("ap-theme", ui.Box { align: .Center }) { mut v =>
+                v.text("th-l", "Theme", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                space(mut v)
+                v.row("th-seg", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
+                    let tnames: Vec<str> = ["Dark", "Light", "System"]
+                    let tops: Vec<str> = ["theme-dark", "theme-light", "theme-system"]
+                    for j in 0..3u64 {
+                        let on = p.theme == j
+                        v.row_ix(j, ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
+                            v.text("t", tnames[j], v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { INK1 } else { INK3 })))
+                        }
+                        v.on_click(.Command(tops[j].clone()))
+                    }
+                }
+            }
+            v.row("ap-dens", ui.Box { align: .Center }) { mut v =>
+                v.text("dn-l", "Row density", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                space(mut v)
+                v.row("dn-seg", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
+                    v.row("dn-c", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: if p.compact { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
+                        v.text("t", "Dense (28px)", v.style(font(13.0, if p.compact { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if p.compact { INK1 } else { INK3 })))
+                    }
+                    v.on_click(.Command("density-dense"))
+                    v.row("dn-s", ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: if !p.compact { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
+                        v.text("t", "Standard (36px)", v.style(font(13.0, if !p.compact { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if !p.compact { INK1 } else { INK3 })))
+                    }
+                    v.on_click(.Command("density-std"))
+                }
+            }
+            rule(mut v, "ap-sep", BORDER)
+            v.text("ap-tip", "Click column headers to sort. Use ⋯ in the table header to toggle Added and Tracker columns.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         }
-        if p.encrypted { label(mut v,"mse-note","Requires encrypted TCP peer connections · legacy MSE does not provide anonymity or authentication.",12.0,SUB) }
-        label(mut v,"help","Speeds in KiB/s · 0 means unlimited. Equal schedule hours disable scheduled limits.",12.0,SUB)
-        setting(mut v,"Download limit","down","${p.down}")
-        setting(mut v,"Upload limit","up","${p.up}")
-        setting(mut v,"Schedule starts (0–23)","start","${p.start}")
-        setting(mut v,"Schedule ends (0–23)","end","${p.end}")
-        setting(mut v,"Scheduled download","alt_down","${p.alt_down}")
-        setting(mut v,"Scheduled upload","alt_up","${p.alt_up}")
-        setting(mut v,"Parallel transfers (1–4)","queue","${p.concurrent}")
-        setting(mut v,"Peers per transfer (1–4)","connections","${p.connections}")
-        setting(mut v,"Size column width","size-width","${p.size_width}")
-        setting(mut v,"Speed column width","speed-width","${p.speed_width}")
-        setting(mut v,"Listening port","port","${p.port}")
-        setting(mut v,"Seed ratio (%)","ratio","${p.ratio}")
-        setting(mut v,"Idle minutes","idle","${p.idle}")
-        setting(mut v,"NAT-PMP router IPv4","gateway",p.gateway)
-        label(mut v,"note","Seeding shares completed files with peers. Network and queue changes apply to new jobs.",12.0,SUB)
     }
 }
 

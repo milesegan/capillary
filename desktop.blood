@@ -86,10 +86,18 @@ priv fn worker(slot: u64, jobs: std.sync.Channel<Job>, updates: std.sync.Channel
 
 priv enum Action {
     Command { op: str }
-    Select { token: str, extend: bool, context: bool }
+    Select { token: str, extend: bool, range: bool, context: bool, x: f32, y: f32, clicks: u32 }
     Search { query: str }
     Filter { index: u64 }
+    Tracker { host: str }
+    Sort { col: u64 }
     Tab { index: u64 }
+    SettingsTab { index: u64 }
+    SetCap { upload: bool, rate: u64 }
+    QuickToggle { key: u64 }
+    HeaderMenu { x: f32, y: f32 }
+    OpenPopover { name: str, x: f32, y: f32 }
+    Nav { delta: i64, extend: bool }
     Change { field: str, value: str }
     Edit { value: str }
     Add
@@ -103,13 +111,22 @@ priv struct Desktop {
     pending: Vec<str> = []
     choose_files: bool = false
     filter: u64 = 0
+    tracker_filter: str = ""
     query: str = ""
     sort: u64 = 0
     reverse: bool = false
     selected: Vec<str> = []
+    anchor: str = ""
     panel: str = ""
+    popover: str = ""
+    menu_x: f32 = 240.0
+    menu_y: f32 = 160.0
     inspect: bool = false
+    deck_expanded: bool = false
     tab: u64 = 0
+    settings_tab: u64 = 0
+    show_added: bool = true
+    show_tracker: bool = false
     system_light: bool = false
     notice: str = ""
     free: u64 = 0
@@ -124,6 +141,10 @@ priv struct Desktop {
     locked: bool = false
     input: str = ""
     hint: str = ""
+    toast_until: u64 = 0
+    now_sec: u64 = 0
+    down_history: Vec<u64> = []
+    up_history: Vec<u64> = []
     rows: Vec<Update> = []
     serial: u64 = 0
     running: u64 = 0
@@ -135,8 +156,9 @@ priv fn apply(mut s: Desktop, move update: Update) {
             if (row.cancelling || row.stopping) && !update.finished { return }
             if update.paused {
                 s.running -= 1
-                if s.panel.is_empty() && !s.context {
+                if s.panel.is_empty() && s.popover.is_empty() && !s.context {
                     s.selected = [row.token.clone()]
+                    s.anchor = row.token.clone()
                     s.inspect = true
                     s.tab = 1
                     s.metadata.clear()
@@ -260,7 +282,7 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Update>) -> bool needs {
     loop {
         let .Ok(item) = updates.try_recv() else { break }
         changed = true
-        if item.key == 0 { s.hint = item.status.clone(); continue }
+        if item.key == 0 { s.hint = item.status.clone(); s.toast_until = s.now_sec + 4; continue }
         if item.halted {
             for i in 0..s.rows.len() {
                 if s.rows[i].key != item.key { continue }
@@ -283,22 +305,134 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Update>) -> bool needs {
 priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.locked { return }
+    if !s.panel.is_empty() && (action is .Nav || action is .QuickToggle) { return }
     if s.panel == "review" && action is .Select { return }
     if s.panel == "remove" && action is .Select { s.panel = "" }
     match move action {
-        .Search(query) => { s.query = move query; s.selected.clear(); s.context = false; if s.panel == "remove" { s.panel = "" }; return },
-        .Filter(index) => { s.filter = index; s.selected.clear(); s.context = false; if s.panel == "remove" { s.panel = "" }; return },
-        .Tab(index) => { s.tab = index; return },
-        .Select { token, extend, context } => {
-            if !extend && !(context && s.selected.contains(token)) { s.selected.clear() }
-            if extend && s.selected.contains(token) {
-                for i in 0..s.selected.len() {
-                    if s.selected[i] == token { let _ = s.selected.try_remove(i); break }
-                }
-            } else if !s.selected.contains(token) { s.selected.push(move token) }
-            s.context = context
-            load_details(mut s)
+        .Search(query) => { s.query = move query; s.selected.clear(); s.context = false; s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
+        .Filter(index) => { s.filter = index; s.selected.clear(); s.context = false; s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
+        .Tracker(host) => { s.tracker_filter = move host; s.popover = ""; s.selected.clear(); return },
+        .Sort(col) => {
+            if s.sort == col { s.reverse = !s.reverse } else { s.sort = col; s.reverse = false }
+            save_prefs(mut s)
+            return
+        },
+        .Tab(index) => { s.tab = index; s.inspect = true; save_prefs(mut s); return },
+        .SettingsTab(index) => { s.settings_tab = index; return },
+        .SetCap { upload, rate } => {
+            if upload { s.prefs.up = rate } else { s.prefs.down = rate }
+            let kind = if upload { "Upload" } else { "Download" }
+            s.hint = if rate == 0 { "$kind limit removed." } else { "$kind capped at ${rate_full(rate)}." }
+            s.toast_until = std.num.max(1, s.now_sec) + 4
+            save_prefs(mut s)
+            return
+        },
+        .QuickToggle(key) => {
+            s.popover = ""
             s.hint = ""
+            for i in 0..s.rows.len() {
+                if s.rows[i].key != key { continue }
+                if s.rows[i].finished && !s.rows[i].failed {
+                    if s.rows[i].seeding {
+                        s.rows[i].seeding = false
+                        s.rows[i].status = "Complete"
+                        s.rows[i].upload = 0
+                    } else if !s.rows[i].omitted.is_empty() {
+                        s.hint = "Only complete torrents can be seeded."
+                    } else {
+                        let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; break }
+                        if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; break }
+                        s.rows[i].seeding = true
+                        s.rows[i].status = "Seeding"
+                        s.rows[i].last_upload = 0
+                    }
+                } else if (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
+                    enqueue(mut s, i, jobs, live)
+                } else if !s.rows[i].stopping && !s.rows[i].cancelling {
+                    pause(mut s, live, key)
+                }
+                break
+            }
+            if !s.hint.is_empty() { s.toast_until = std.num.max(1, s.now_sec) + 4 }
+            save(mut s)
+            return
+        },
+        .HeaderMenu { x, y } => {
+            s.menu_x = x
+            s.menu_y = y
+            s.popover = if s.popover == "columns" { "" } else { "columns" }
+            return
+        },
+        .OpenPopover { name, x, y } => {
+            s.menu_x = x
+            s.menu_y = y
+            s.popover = if s.popover == name { "" } else { move name }
+            return
+        },
+        .Nav { delta, extend } => {
+            s.popover = ""
+            let list = visible(s)
+            if list.is_empty() { return }
+            let cur: i64 = -1
+            let target_tok = if s.selected.is_empty() { "" } else { s.selected[s.selected.len()-1].clone() }
+            for i in 0..list.len() {
+                if s.rows[list[i]].token == target_tok { cur = i.to_i64(); break }
+            }
+            let next_i = if cur < 0 {
+                if delta > 0 { 0i64 } else { (list.len() - 1).to_i64() }
+            } else {
+                std.num.clamp(cur + delta, 0, (list.len() - 1).to_i64())
+            }
+            let tok = s.rows[list[next_i.to_u64()]].token.clone()
+            if !extend {
+                s.selected = [tok.clone()]
+                s.anchor = tok.clone()
+            } else if !s.selected.contains(tok) {
+                s.selected.push(tok.clone())
+            }
+            load_details(mut s)
+            return
+        },
+        .Select { token, extend, range, context, x, y, clicks } => {
+            s.menu_x = x
+            s.menu_y = y
+            if range && !s.anchor.is_empty() {
+                let list = visible(s)
+                let a = list.len()
+                let b = list.len()
+                for i in 0..list.len() {
+                    if s.rows[list[i]].token == s.anchor { a = i }
+                    if s.rows[list[i]].token == token { b = i }
+                }
+                if a < list.len() && b < list.len() {
+                    let lo = std.num.min(a, b)
+                    let hi = std.num.max(a, b)
+                    s.selected.clear()
+                    for i in lo..=hi { s.selected.push(s.rows[list[i]].token.clone()) }
+                }
+            } else {
+                if !extend && !(context && s.selected.contains(token)) { s.selected.clear() }
+                if extend && s.selected.contains(token) {
+                    if s.selected.len() > 1 {
+                        for i in 0..s.selected.len() {
+                            if s.selected[i] == token { let _ = s.selected.try_remove(i); break }
+                        }
+                    }
+                } else if !s.selected.contains(token) {
+                    s.selected.push(token.clone())
+                }
+                s.anchor = token.clone()
+            }
+            s.context = context
+            s.popover = if context { "context" } else { "" }
+            load_details(mut s)
+            if clicks >= 2 && !context {
+                if chosen(s) is .Some(ci) {
+                    let r = s.rows[ci]
+                    if r.finished && !r.failed && r.name.starts_with("/") { finder(r.name, true) }
+                    else { s.inspect = true }
+                }
+            }
             return
         },
         .Change { field, value } => { change(mut s, field, value); change_setting(mut s,field,value) },
@@ -314,14 +448,16 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             let source = s.input.trim()
             let .Ok(m) = try read_source(source) else {
                 s.hint = "Enter a magnet or the path of a valid .torrent file."
+                s.toast_until = s.now_sec + 4
                 return
             }
             let folder = if s.target.is_empty() { s.directory.clone() } else { s.target.trim() }
             if !folder.starts_with("/") || !directory_exists(folder) {
                 s.hint = "Choose an existing destination folder."
+                s.toast_until = s.now_sec + 4
                 return
             }
-            if !m.info.is_empty() && s.panel == "review" && s.draft.link != m.uri { s.panel = "open"; s.hint = "Torrent changed. Review again."; return }
+            if !m.info.is_empty() && s.panel == "review" && s.draft.link != m.uri { s.panel = "open"; s.hint = "Torrent changed. Review again."; s.toast_until = s.now_sec + 4; return }
             if !m.info.is_empty() && s.panel != "review" {
                 let .Ok(plan) = try describe(m.info,m.layers) else { return }
                 s.metadata = move plan.members
@@ -329,17 +465,17 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                     s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
                 }
                 s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
-                s.inspect = false
                 s.panel = "review"
                 return
             }
             for r in s.rows {
                 if (try parse(r.link)) is .Ok(existing) && existing.hash == m.hash && destination(s,r) == folder {
                     s.hint = "This transfer is already listed for this folder."
+                    s.toast_until = s.now_sec + 4
                     return
                 }
             }
-            let .Ok(bytes) = try std.sys.Random.bytes(16) else { s.hint = "Unable to create transfer ID."; return }
+            let .Ok(bytes) = try std.sys.Random.bytes(16) else { s.hint = "Unable to create transfer ID."; s.toast_until = s.now_sec + 4; return }
             let hash = std.enc.hex_str(m.hash)
             let index = s.rows.len()
             let token = std.enc.hex_str(bytes)
@@ -350,6 +486,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                 if (try write_private(path,m.info)).is_err() || (!m.layers.is_empty() && (try write_private("$path.layers",m.layers)).is_err()) {
                     remove_cache_token(s,token)
                     s.hint = "Cannot save torrent metadata."
+                    s.toast_until = s.now_sec + 4
                     return
                 }
                 row.source = source.clone()
@@ -359,9 +496,12 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             }
             s.rows.push(move row)
             s.selected = [s.rows[index].token.clone()]
+            s.anchor = s.rows[index].token.clone()
             s.metadata.clear()
             s.panel = ""
+            s.popover = ""
             s.filter = 0
+            s.tracker_filter = ""
             s.query = ""
             enqueue(mut s, index, jobs, live)
             s.input = ""
@@ -387,6 +527,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             }
         },
     }
+    if !s.hint.is_empty() { s.toast_until = std.num.max(1, s.now_sec) + 4 }
     save(mut s)
     save_prefs(mut s)
 }
@@ -408,10 +549,11 @@ priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.
     s.prefs.height = std.num.clamp(s.prefs.height,600,2400)
     s.prefs.port = std.num.clamp(s.prefs.port,1,65535)
     if s.prefs.folder.is_empty() { s.prefs.folder = dir.clone() }
-    s.sort = s.prefs.sort%5
+    s.sort = s.prefs.sort % 10
     s.reverse = s.prefs.reverse
-    s.tab = s.prefs.tab%6
+    s.tab = s.prefs.tab % 5
     s.inspect = s.prefs.inspect
+    s.now_sec = std.sys.Clock.wall().ns.to_u64() / 1000000000
     let loaded: Option<()> = try restore(mut s, jobs, live)
     if loaded.is_none() {
         s.locked = true
@@ -460,7 +602,30 @@ priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.
                 runner.invalidate_all()
             }
             let now = std.sys.Clock.wall().ns.to_u64()/1000000000
-            if now != tick { let light = s.system_light; let free = s.free; update_mac(mut s,item); tick = now; if s.system_light != light || free/1048576 != s.free/1048576 { runner.invalidate_all() } }
+            if now != tick {
+                let light = s.system_light
+                let free = s.free
+                s.now_sec = now
+                update_mac(mut s,item)
+                tick = now
+                let total_down: u64 = 0
+                let total_up: u64 = 0
+                for r in s.rows { total_down += r.rate; total_up += r.upload }
+                let had_history = for v in s.down_history { if v > 0 { break true } } else {
+                    for v in s.up_history { if v > 0 { break true } } else { false }
+                }
+                if s.down_history.len() >= 48 { let _ = s.down_history.try_remove(0) }
+                if s.up_history.len() >= 48 { let _ = s.up_history.try_remove(0) }
+                s.down_history.push(total_down)
+                s.up_history.push(total_up)
+                let cleared_toast = false
+                if s.toast_until > 0 && now >= s.toast_until && !s.hint.is_empty() {
+                    s.hint = ""
+                    s.toast_until = 0
+                    cleared_toast = true
+                }
+                if s.system_light != light || free/1048576 != s.free/1048576 || total_down + total_up > 0 || had_history || cleared_toast { runner.invalidate_all() }
+            }
             if !s.notice.is_empty() { notify_complete(s.notice); s.notice = "" }
             if seed_sync(mut s,library) || changed {
                 save(mut s)
@@ -487,16 +652,55 @@ priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.
     0
 }
 
-priv const INK: u32 = 0xf5f5fa
-priv const SUB: u32 = 0xa4a5b3
-priv const ROSE: u32 = 0xff647c
-priv const GREEN: u32 = 0x57d8ae
-priv const LINE: u32 = 0x35363f
+// Telemetry Deck v5 Palette tokens (Dark values; Light mapped 1-to-1 in Palette.Display)
+priv const BG: u32 = 0x0c0e12
+priv const PANEL: u32 = 0x12151c
+priv const STRIP: u32 = 0x151922
+priv const SURFACE: u32 = 0x1b202b
+priv const SURFACE_HOVER: u32 = 0x242b3a
+priv const ROW_ALT: u32 = 0x101319
+priv const ROW_HOVER: u32 = 0x171c26
+priv const ROW_SEL: u32 = 0x23171c
+priv const ROW_ACTIVE: u32 = 0x151318
+priv const TRACK: u32 = 0x202735
+priv const HAIRLINE: u32 = 0x181d27
+priv const BORDER: u32 = 0x1f2532
+priv const BORDER_STRONG: u32 = 0x2c3446
+
+// 4-Tier Ink Staircase
+priv const INK1: u32 = 0xf0f3f9
+priv const INK2: u32 = 0xa4aec2
+priv const INK3: u32 = 0x6c768b
+priv const INK4: u32 = 0x424b5e
+
+// Semantic Accents
+priv const ROSE: u32 = 0xff4d5a
+priv const ROSE_HOVER: u32 = 0xff6b76
+priv const ROSE_PRESS: u32 = 0xe03445
+priv const ROSE_SOFT: u32 = 0x2b171d
+priv const ROSE_INK: u32 = 0xffffff
+priv const GREEN: u32 = 0x2ee59d
+priv const GREEN_SOFT: u32 = 0x122923
+priv const BLUE: u32 = 0x56b4ff
+priv const BLUE_SOFT: u32 = 0x142233
+priv const AMBER: u32 = 0xf5a524
+priv const AMBER_SOFT: u32 = 0x292114
 
 priv fn rgb(hex: u32) -> ui.Color needs { Palette } { ui.Color.from_rgb(Palette.color(hex), 1.0) }
 
+priv fn rgba(hex: u32, alpha: f32) -> ui.Color needs { Palette } { ui.Color.from_rgb(Palette.color(hex), alpha) }
+
 priv fn font(size: f32, weight: u8, color: u32) -> ui.Style needs { Palette } {
     ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, weight) }
+}
+
+priv fn font_tnum(size: f32, weight: u8, color: u32, align: ui.TextAlign) -> ui.Style needs { Palette } {
+    let f = ui.Font.aligned(size, weight, align)
+    ui.Style { color: .Some(rgb(color)), text_align: .Some(align), font: ui.Font { tabular_digits: true, ..f } }
+}
+
+priv fn font_mono(size: f32, color: u32) -> ui.Style needs { Palette } {
+    ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, ui.FACE_MONO) }
 }
 
 priv fn icon(mut v: ui.View<Action>, symbol: str, size: f32, color: u32) needs { Palette } {
@@ -504,24 +708,38 @@ priv fn icon(mut v: ui.View<Action>, symbol: str, size: f32, color: u32) needs {
     v.decorative()
 }
 
-priv fn meter(mut v: ui.View<Action>, row: Update, color: u32) needs { Palette } {
-    let track = v.style(ui.Style { bg: .Some(rgb(LINE)), radius: 4.0 })
-    let fill = v.style(ui.Style { bg: .Some(rgb(color)), radius: 4.0 })
-    let width = std.num.max(0.0, v.width() - 260.0)
-    v.row("meter", ui.Box { h: .Fixed(7.0), style: track }) { mut v =>
-        if row.done > 0 && row.total > 0 {
-            let points = width * (row.done.to_f64() / row.total.to_f64()).to_f32()
-            v.rect("progress", ui.Box { w: if row.done == row.total { .Fill } else { .Fixed(points) }, h: .Fill, style: fill })
-        }
-    }
-}
-
 priv fn amount(n: u64) -> str {
     if n < 1024 { return "$n B" }
-    if n >= 1073741824 { return "${n/1073741824}.${n%1073741824*10/1073741824} GiB" }
+    if n >= 1073741824 {
+        let hundredths = n % 1073741824 * 100 / 1073741824
+        return "${n/1073741824}.${hundredths/10}${hundredths%10} GiB"
+    }
     if n < 1048576 { return "${n/1024} KiB" }
     let tenths = n * 10 / 1048576
     "${tenths/10}.${tenths%10} MiB"
+}
+
+priv fn rate_short(kib: u64) -> str {
+    if kib == 0 { return "—" }
+    if kib >= 1024 {
+        let tenths = kib * 10 / 1024
+        return "${tenths/10}.${tenths%10} M/s"
+    }
+    "$kib K/s"
+}
+
+priv fn rate_full(kib: u64) -> str {
+    if kib == 0 { return "0 B/s" }
+    if kib >= 1024 {
+        let tenths = kib * 10 / 1024
+        return "${tenths/10}.${tenths%10} MiB/s"
+    }
+    "$kib KiB/s"
+}
+
+priv fn ratio_text(sent: u64, done: u64) -> str {
+    let r = sent * 100 / std.num.max(1, done)
+    "${r/100}.${r/10%10}${r%10}×"
 }
 
 test "updates stay with their transfer" {
@@ -549,4 +767,35 @@ test "metadata completion cannot retarget a removal confirmation" {
         rows: [Update { key: 1, token: "original" },Update { key: 2, token: "preview" }] }
     apply(mut s,Update { key: 2, paused: true })
     assert s.selected == ["original"] && s.rows[1].paused
+}
+
+test "range selection, navigation, bandwidth presets, and quick-toggle metadata guard" {
+    provide { std.sys.Host, Cocoa } {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        let s = Desktop {
+            now_sec: 1000,
+            sort: 1,
+            rows: [
+                Update { key: 1, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Alpha.iso", finished: true, done: 10, total: 10 },
+                Update { key: 2, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "Beta.iso", paused: true },
+                Update { key: 3, token: "cccccccccccccccccccccccccccccccc", name: "Gamma.iso", paused: true },
+            ],
+        }
+        act(mut s, .Select { token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", extend: false, range: false, context: false, x: 10.0, y: 10.0, clicks: 1 }, jobs, live)
+        assert s.selected.len() == 1
+        act(mut s, .Select { token: "cccccccccccccccccccccccccccccccc", extend: false, range: true, context: false, x: 10.0, y: 80.0, clicks: 1 }, jobs, live)
+        assert s.selected.len() == 3
+        act(mut s, .Nav { delta: -1, extend: false }, jobs, live)
+        assert s.selected.len() == 1 && s.selected[0] == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        act(mut s, .SetCap { upload: false, rate: 5120 }, jobs, live)
+        assert s.prefs.down == 5120 && s.toast_until == 1004
+        // QuickToggle on finished row without cached metadata must refuse seeding instead of corrupting state
+        act(mut s, .QuickToggle(1), jobs, live)
+        assert !s.rows[0].seeding && !s.hint.is_empty()
+        std.sync.Shared.release_mutex(move live)
+    }
+    }
 }

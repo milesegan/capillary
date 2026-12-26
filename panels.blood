@@ -1,69 +1,137 @@
 namespace transfusion
 
-priv fn context_menu(mut v: ui.View<Action>) needs { Palette } {
-    v.row("menu", ui.Box { gap: 6.0 }) { mut v =>
-        tool(mut v, "start", "Start", 0.0)
-        tool(mut v, "pause", "Pause", 0.0)
-        tool(mut v, "reveal", "Finder", 0.0)
-        tool(mut v, "verify", "Verify", 0.0)
-        tool(mut v, "first", "Queue first", 0.0)
-        tool(mut v, "last", "Last", 0.0)
-        tool(mut v, "move", "Move", 0.0)
-        tool(mut v, "remove", "Remove", 0.0)
-        tool(mut v, "close", "Close", 0.0)
+priv fn modal_shell(mut v: ui.View<Action>, key: str, width: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgba(BG, 0.72)) })
+    let back_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let card_st = v.style(ui.Style {
+        overlay: true, blocks_input: true, radius: 12.0,
+        bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
+        shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.48, clip_children: true
+    })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.rect("m-backdrop", ui.Box { w: .Fill, h: .Fill, style: back_st })
+        v.on_click(.Command("close"))
+        v.decorative()
+        v.col("m-center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("m-top", .Fixed(1.0), .Fill)
+            v.row("m-mid", ui.Box { h: .Hug }) { mut v =>
+                v.spacer("m-left", .Fill, .Fixed(1.0))
+                v.col("m-card", ui.Box { w: .Fixed(width), h: .Hug, style: card_st, gap: 0.0 }) { mut v =>
+                    body(mut v)
+                }
+                v.spacer("m-right", .Fill, .Fixed(1.0))
+            }
+            v.spacer("m-bot", .Fixed(1.0), .Fill)
+        }
     }
 }
 
 priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
-    if s.panel == "settings" { settings(s,mut v); return }
-    let p = v.style(ui.Style { bg: .Some(rgb(0x24252f)), radius: 10.0 })
-    v.col("dialog", ui.Box { style: p, gap: 10.0 }.with_pad_all(14.0)) { mut v =>
-        v.row("actions", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            if s.panel == "remove" {
-                label(mut v, "prompt", "Remove selected transfers and delete partial data? Completed files stay.", 13.0, INK)
-                space(mut v)
-                tool(mut v, "confirm", "Remove", 80.0)
-            } else if s.panel == "review" {
-                label(mut v,"review","Choose files  ·  ${amount(s.draft.total)}",14.0,INK)
-                space(mut v)
-                button(mut v,"submit","Start download",140.0,true,.Add)
-            } else {
-                let spec = input_style(mut v)
-                v.field("input", if s.panel == "new" { "Paste a magnet link" } else { "Path to .torrent file" }, s.input, spec) { move x => Action.Edit(move x) }
-                button(mut v, "add", "Add transfer", 116.0, true, .Add)
-            }
-            tool(mut v, "close", "Cancel", 72.0)
-        }
-        if s.panel == "review" && !s.metadata.is_empty() {
-            v.scroll("review", ui.Box { h: .Fixed(142.0), gap: 5.0 }) { mut v => file_tree(s,s.draft,mut v) }
-        }
-        if s.panel != "remove" {
-            let spec = input_style(mut v)
-            v.row("destination", ui.Box { gap: 9.0, align: .Center }) { mut v =>
-                label(mut v,"to","Save to",13.0,SUB)
-                v.field("dir",s.directory,s.target,spec) { move value => Action.Change { field: "dir", value: move value } }
-                tool(mut v,"browse","Choose…",87.0)
-                if s.panel == "new" {
-                    tool(mut v,"choose-files",if s.choose_files { "✓ Choose files first" } else { "Choose files first" },144.0)
+    if s.panel == "settings" {
+        modal_shell(mut v, "settings-modal", 548.0) { mut v => settings(s, mut v) }
+        return
+    }
+    if s.panel == "remove" {
+        modal_shell(mut v, "remove-modal", 440.0) { mut v =>
+            v.col("rm-body", ui.Box { gap: 12.0 }.with_pad_all(18.0)) { mut v =>
+                v.text("rm-t", "Remove selected transfers?", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                v.text_box("rm-desc", "Partial download data for unfinished transfers will be deleted. Completed files always remain on disk.", .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+                v.row("rm-acts", ui.Box { gap: 8.0, align: .Center }.with_pad_xy(0.0, 4.0)) { mut v =>
+                    space(mut v)
+                    pill_btn(mut v, "rm-cancel", "Cancel", 74.0, 28.0, SURFACE, INK2, 0, .Command("close"))
+                    button(mut v, "confirm", "Remove", 86.0, true, .Command("confirm"))
                 }
+            }
+        }
+        return
+    }
+    if s.panel == "review" {
+        let sel_bytes: u64 = 0
+        for i in 0..s.metadata.len() {
+            if !s.metadata[i].padding && !s.draft.omitted.contains(i) { sel_bytes += s.metadata[i].length }
+        }
+        let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
+        modal_shell(mut v, "review-modal", 580.0) { mut v =>
+            v.row("rv-head", ui.Box { align: .Center, gap: 8.0, style: head_st }.with_pad_xy(16.0, 12.0)) { mut v =>
+                v.col("rv-titles", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text("rv-t", "Review Files", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                    if (try parse(s.draft.link)) is .Ok(m) {
+                        v.text_box("rv-hash", std.enc.hex_str(m.hash), .Fill, .Fixed(14.0), v.style(font_mono(11.0, INK3)))
+                    }
+                }
+                pill_btn(mut v, "rv-all", "Select all", 82.0, 24.0, SURFACE, INK2, 0, .Command("review-all"))
+                pill_btn(mut v, "rv-skip", "Skip optional", 98.0, 24.0, SURFACE, INK2, 0, .Command("review-skip"))
+            }
+            rule(mut v, "rv-r1", BORDER)
+            v.scroll("rv-files", ui.Box { h: .Fixed(236.0), gap: 4.0 }.with_pad_all(14.0)) { mut v =>
+                file_tree(s, s.draft, mut v)
+            }
+            rule(mut v, "rv-r2", BORDER)
+            v.col("rv-foot", ui.Box { gap: 10.0, style: head_st }.with_pad_xy(16.0, 12.0)) { mut v =>
+                let spec = input_style(mut v, 28.0)
+                v.row("rv-dest", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text("rv-to", "Save to", v.style(font(13.0, ui.FACE_MEDIUM, INK3)))
+                    v.field("dir", s.directory, s.target, spec) { move value => Action.Change { field: "dir", value: move value } }
+                    pill_btn(mut v, "browse", "Choose…", 80.0, 28.0, SURFACE, INK1, 0, .Command("browse"))
+                }
+                v.row("rv-bottom", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    let free_note = if s.free > 0 { "  ·  ${amount(s.free)} free" } else { "" }
+                    v.text("rv-sum", "Selected ${amount(sel_bytes)} / ${amount(s.draft.total)}$free_note", v.style(font_tnum(13.0, ui.FACE_MEDIUM, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
+                    space(mut v)
+                    pill_btn(mut v, "rv-cancel", "Cancel", 74.0, 28.0, SURFACE, INK2, 0, .Command("close"))
+                    button(mut v, "submit", "Start Download", 124.0, true, .Add)
+                }
+            }
+        }
+        return
+    }
+
+    // Add Magnet / Open Torrent Modal (496px)
+    let is_magnet = s.panel == "new"
+    modal_shell(mut v, "add-modal", 496.0) { mut v =>
+        v.col("add-body", ui.Box { gap: 12.0 }.with_pad_all(16.0)) { mut v =>
+            v.row("add-head", ui.Box { align: .Center }) { mut v =>
+                v.text("add-t", if is_magnet { "Add Magnet Transfer" } else { "Open Torrent File" }, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                space(mut v)
+                v.text("add-k", "Enter · Esc", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            }
+            let spec = input_style(mut v, 34.0)
+            v.field("input", if is_magnet { "magnet:?xt=urn:btih:…" } else { "Path to .torrent file" }, s.input, spec) { move x => Action.Edit(move x) }
+            let dspec = input_style(mut v, 30.0)
+            v.row("add-dest", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.text("to", "Save to", v.style(font(13.0, ui.FACE_MEDIUM, INK3)))
+                v.field("dir", s.directory, s.target, dspec) { move value => Action.Change { field: "dir", value: move value } }
+                pill_btn(mut v, "browse", "Choose…", 80.0, 30.0, SURFACE, INK1, 0, .Command("browse"))
+            }
+            rule(mut v, "add-sep", BORDER)
+            v.row("add-foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                if is_magnet {
+                    v.row("cf-wrap", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        toggle_pill(mut v, "choose-files", s.choose_files, ROSE, .Command("choose-files"))
+                        v.text("cf-lbl", "Choose files first", v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+                    }
+                }
+                space(mut v)
+                pill_btn(mut v, "add-cancel", "Cancel", 74.0, 28.0, SURFACE, INK2, 0, .Command("close"))
+                button(mut v, "add", if is_magnet { "Add Transfer" } else { "Review Files" }, 114.0, true, .Add)
             }
         }
     }
 }
 
-priv fn destination(s: Desktop,r: Update) -> str {
+priv fn destination(s: Desktop, r: Update) -> str {
     if r.destination.is_empty() { s.directory.clone() } else { r.destination.clone() }
 }
 
 priv fn cache_path(s: Desktop, token: str) -> str { "${s.file}.$token.info" }
 
 priv fn remove_cache(s: Desktop, i: u64) needs { std.sys.Fs } {
-    remove_cache_token(s,s.rows[i].token)
+    remove_cache_token(s, s.rows[i].token)
 }
 
 priv fn remove_cache_token(s: Desktop, token: str) needs { std.sys.Fs } {
     if token.len() == 32 && std.enc.is_lower_hex(token) {
-        let p = cache_path(s,token)
+        let p = cache_path(s, token)
         std.sys.Fs.remove(p) ?? ()
         std.sys.Fs.remove("$p.proofs") ?? ()
         std.sys.Fs.remove("$p.layers") ?? ()
@@ -73,102 +141,274 @@ priv fn remove_cache_token(s: Desktop, token: str) needs { std.sys.Fs } {
 priv fn load_details(mut s: Desktop) needs { std.sys.Fs } {
     s.metadata.clear()
     let .Some(i) = chosen(s) else { return }
-    let .Ok(m) = try cached(s,s.rows[i]) else { return }
-    let .Ok(plan) = try describe(m.info,m.layers) else { return }
+    let .Ok(m) = try cached(s, s.rows[i]) else { return }
+    let .Ok(plan) = try describe(m.info, m.layers) else { return }
     s.metadata = move plan.members
     if s.metadata.is_empty() { s.metadata.push(Member { relative: title(s.rows[i]), length: plan.total }) }
 }
 
-priv fn detail(mut v: ui.View<Action>, key: str, value: str) needs { Palette } {
-    v.row(key, ui.Box { gap: 9.0, align: .Center }) { mut v =>
-        v.text_box("key", key, .Fixed(115.0), .Hug, v.style(font(12.0, ui.FACE_MEDIUM, SUB)))
-        v.text_box("val", value, .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK)))
+priv fn kv_row(mut v: ui.View<Action>, key: str, label_txt: str, value: str, val_col: u32, mono: bool) needs { Palette } {
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.text_box("k", label_txt, .Fixed(72.0), .Fixed(16.0), v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+        let vst = if mono { v.style(font_mono(11.0, val_col)) } else { v.style(font_tnum(13.0, ui.FACE_REGULAR, val_col, .Left)) }
+        v.text_box("v", value, .Fill, .Fixed(17.0), vst)
     }
 }
 
 priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette } {
-    if s.metadata.is_empty() { label(mut v, "pending", "Waiting for verified metadata", 13.0, SUB); return }
+    if s.metadata.is_empty() {
+        v.text("pending", "Waiting for verified metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+        return
+    }
+    let row_st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    let dir_st = v.style(ui.Style { hover_bg: .Some(rgb(SURFACE)), radius: 5.0, ..font(13.0, ui.FACE_MEDIUM, INK2) })
     let shown = Set.new<str>()
     for i in 0..s.metadata.len() {
         let item = s.metadata[i]
         let chunks = item.relative.split("/")
         let folder = ""
-        let hidden = for j in 0..chunks.len()-1 {
+        let hidden = for j in 0..chunks.len() - 1 {
             folder.push("/${chunks[j]}")
             if shown.insert(folder.clone()) {
                 let closed = s.collapsed.contains(folder)
-                button(mut v, "dir$folder", if closed { "▸  ${chunks[j]}" } else { "▾  ${chunks[j]}" }, 175.0, false, .Command("folder:$folder"))
+                v.button_box("dir$folder", if closed { "▸  ${chunks[j]}" } else { "▾  ${chunks[j]}" }, .Fixed(220.0), .Fixed(24.0), dir_st, .Command("folder:$folder"))
             }
             if s.collapsed.contains(folder) { break true }
         } else { false }
         let completed = if i < r.file_done.len() { r.file_done[i] } else if s.metadata.len() == 1 { r.done } else { 0 }
         if hidden || item.padding { continue }
-        v.row_ix(i, ui.Box { align: .Center, gap: 9.0 }) { mut v =>
-            v.spacer("indent", .Fixed(chunks.len().to_f64().to_f32()*10.0), .Fixed(1.0))
-            icon(mut v, "doc", 14.0, SUB)
-            v.text_box("file", chunks[chunks.len()-1], .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK)))
+        let skipped = r.omitted.contains(i)
+        let high = r.priority.contains(i)
+        v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, style: row_st }.with_pad_xy(8.0, 0.0)) { mut v =>
+            let indent = (chunks.len() - 1).to_f64().to_f32() * 10.0
+            if indent > 0.0 { v.spacer("ind", .Fixed(indent), .Fixed(1.0)) }
+            v.text_box("file", chunks[chunks.len() - 1], .Fill, .Fixed(17.0), v.style(font(13.0, ui.FACE_REGULAR, if skipped { INK3 } else { INK1 })))
             if (r.key == 0 || r.paused || r.failed) && s.metadata.len() > 1 {
-                tool(mut v,"file:$i",if r.omitted.contains(i) { "Skip" } else if r.priority.contains(i) { "High" } else { "Normal" },78.0)
+                let p_bg = if high { ROSE_SOFT } else if skipped { SURFACE } else { GREEN_SOFT }
+                let p_ink = if high { ROSE } else if skipped { INK3 } else { GREEN }
+                let p_lbl = if skipped { "Skip" } else if high { "High" } else { "Normal" }
+                let p_st = v.style(ui.Style {
+                    text_align: .Some(.Center), radius: 5.0, bg: .Some(rgb(p_bg)), hover_bg: .Some(rgb(SURFACE_HOVER)),
+                    ..font(11.0, ui.FACE_MEDIUM, p_ink)
+                })
+                v.button_box("file:$i", p_lbl, .Fixed(58.0), .Fixed(20.0), p_st, .Command("file:$i"))
             }
-            label(mut v, "size", amount(item.length), 12.0, SUB)
+            v.text_box("size", amount(item.length), .Fixed(74.0), .Fixed(17.0), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
             let pct = if item.length == 0 || (r.finished && !r.failed) { 100 } else { completed * 100 / item.length }
-            label(mut v, "pct", if r.omitted.contains(i) { "Skipped" } else { "$pct%" }, 12.0, GREEN)
+            v.text_box("pct", if skipped { "—" } else { "$pct%" }, .Fixed(42.0), .Fixed(17.0), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if skipped { INK4 } else { GREEN }, .Right)))
         }
     }
 }
 
-priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
-    let .Some(i) = chosen(s) else { label(mut v, "choose", "Select a transfer to see details.", 13.0, SUB); return }
-    let r = s.rows[i]
-    let tabs: Vec<str> = ["General", "Files", "Peers", "Trackers", "Activity", "Options"]
-    rule(mut v, "above")
-    v.row("tabs", ui.Box { gap: 5.0 }) { mut v =>
-        for j in 0..tabs.len() { button(mut v, tabs[j], tabs[j], 0.0, s.tab == j, .Tab(j)) }
+priv fn piece_strip(mut v: ui.View<Action>, r: Update, accent: u32) needs { Palette } {
+    let pct = if r.finished && !r.failed { 100u64 } else if r.total == 0 { 0u64 } else { std.num.min(100, r.done * 100 / r.total) }
+    let filled = pct * 32 / 100
+    let on_st = v.style(ui.Style { bg: .Some(rgb(accent)), radius: 1.0 })
+    let off_st = v.style(ui.Style { bg: .Some(rgb(TRACK)), radius: 1.0 })
+    v.row("piece-map", ui.Box { h: .Fixed(7.0), gap: 2.0 }) { mut v =>
+        for b in 0..32u64 {
+            v.rect("b$b", ui.Box { w: .Fill, h: .Fill, style: if b < filled { on_st } else { off_st } })
+        }
     }
-    v.scroll("details", ui.Box { h: .Fixed(156.0), gap: 7.0 }) { mut v =>
-        if s.tab == 0 {
-            detail(mut v, "Location", r.name)
-            if (try parse(r.link)) is .Ok(m) { detail(mut v, "Info hash", std.enc.hex_str(m.hash)) }
-            detail(mut v, "Progress", "${amount(r.done)} of ${amount(r.total)}    ·    ETA ${eta(r)}")
-            let ratio = r.sent * 100 / std.num.max(1, r.done)
-            detail(mut v, "Uploaded", "${amount(r.sent)}    ·    Ratio ${ratio/100}.${ratio/10%10}${ratio%10}")
-            context_menu(mut v)
-        } else if s.tab == 1 {
-            file_tree(s, r, mut v)
-        } else if s.tab == 2 {
-            detail(mut v, "Connections", "${r.peers} active    ·    ${r.endpoints.len()} discovered")
-            if !r.paused {
-                for j in 0..r.connected.len() { detail(mut v,"Peer ${j+1}",r.connected[j]) }
-            }
-            for j in 0..r.endpoints.len() {
-                detail(mut v, "Discovered ${j+1}", r.endpoints[j])
-            }
-        } else if s.tab == 3 {
-            if (try parse(r.link)) is .Ok(m) {
-                if m.trackers.is_empty() { detail(mut v,"Discovery",if s.prefs.dht { "DHT" } else { "DHT disabled" }) }
-                for j in 0..m.trackers.len() {
-                    let host = m.trackers[j]
-                    detail(mut v, "Tracker ${j+1}", host)
-                    if host == r.tracker { detail(mut v, "Last announce", "${r.endpoints.len()} peers · interval ${r.interval}s") }
+}
+
+// DOCKED TELEMETRY INSPECTOR DECK (172px Peek / 296px Expanded)
+priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    let multi = s.selected.len() > 1
+    let sel = chosen(s)
+    if !multi && sel.is_none() { return }
+    let deck_h = if s.deck_expanded { 296.0f32 } else { 172.0f32 }
+    let panel_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
+    let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
+    let seg_wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    let seg_on = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(PANEL)) })
+    let seg_off = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)) })
+    let tabs: Vec<str> = ["Overview", "Files", "Peers", "Trackers", "Limits"]
+
+    rule(mut v, "deck-top", BORDER_STRONG)
+    v.col("deck", ui.Box { h: .Fixed(deck_h), style: panel_st, gap: 0.0 }) { mut v =>
+        // Deck header bar (34px)
+        v.row("deck-head", ui.Box { h: .Fixed(34.0), align: .Center, gap: 10.0, style: head_st }.with_pad_xy(14.0, 0.0)) { mut v =>
+            let heading = if multi { "${s.selected.len()} transfers selected" } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
+            v.text_box("dk-title", heading, .Fixed(260.0), .Fixed(17.0), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
+
+            if !multi {
+                v.row("dk-tabs", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
+                    for j in 0..tabs.len() {
+                        let on = s.tab == j
+                        v.row_ix(j, ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(8.0, 0.0)) { mut v =>
+                            v.text("t", tabs[j], v.style(font(11.0, ui.FACE_MEDIUM, if on { INK1 } else { INK3 })))
+                        }
+                        v.on_click(.Tab(j))
+                    }
                 }
             }
-        } else if s.tab == 4 {
-            let peak: u64 = 1
+
+            space(mut v)
+
+            if multi {
+                v.text("dk-tag", "Aggregate summary", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            } else if sel is .Some(i) {
+                if (try parse(s.rows[i].link)) is .Ok(m) {
+                    let h = std.enc.hex_str(m.hash)
+                    let short_h = if h.len() > 16 { "${h[0..16]}…" } else { h }
+                    v.text("dk-hash", short_h, v.style(font_mono(11.0, INK3)))
+                }
+            }
+            pill_btn(mut v, "dk-exp", if s.deck_expanded { "Peek ▾" } else { "Expand ▴" }, 66.0, 22.0, SURFACE, INK2, 0, .Command("expand-deck"))
+        }
+        rule(mut v, "deck-hrule", BORDER)
+
+        // 3-Column Deck Body
+        if multi {
+            let total_size: u64 = 0
+            let total_done: u64 = 0
+            let total_down: u64 = 0
+            let total_up: u64 = 0
+            let total_sent: u64 = 0
+            for r in s.rows {
+                if !s.selected.contains(r.token) { continue }
+                total_size += r.total
+                total_done += r.done
+                total_down += r.rate
+                total_up += r.upload
+                total_sent += r.sent
+            }
+            v.row("deck-multi", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                v.col("m-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                    v.text("ml-h", "SELECTION TOTALS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    kv_row(mut v, "ms-c", "Transfers", "${s.selected.len()}", INK1, false)
+                    kv_row(mut v, "ms-b", "Combined", "${amount(total_done)} / ${amount(total_size)}", INK1, false)
+                    kv_row(mut v, "ms-r", "Throughput", "↓ ${rate_short(total_down)}  ·  ↑ ${rate_short(total_up)}", ROSE, false)
+                    kv_row(mut v, "ms-u", "Uploaded", amount(total_sent), GREEN, false)
+                }
+                v.rect("ms-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+                v.scroll("m-mid", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }.with_pad_all(12.0)) { mut v =>
+                    v.text("mm-h", "SELECTED ITEMS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    for i in 0..s.rows.len() {
+                        if s.selected.contains(s.rows[i].token) {
+                            v.text_box("mi$i", title(s.rows[i]), .Fill, .Fixed(17.0), v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+                        }
+                    }
+                }
+                v.rect("ms-v2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+                v.col("m-right", ui.Box { w: .Fixed(214.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                    v.text("mr-h", "BULK ACTIONS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.row("mr-1", ui.Box { gap: 6.0 }) { mut v =>
+                        pill_btn(mut v, "ma-start", "Start all", 0.0, 26.0, SURFACE, INK1, 0, .Command("start"))
+                        pill_btn(mut v, "ma-pause", "Pause all", 0.0, 26.0, SURFACE, INK1, 0, .Command("pause"))
+                    }
+                    v.row("mr-2", ui.Box { gap: 6.0 }) { mut v =>
+                        pill_btn(mut v, "ma-seed", "Toggle seed", 0.0, 26.0, SURFACE, GREEN, 0, .Command("toggle-seed"))
+                        pill_btn(mut v, "ma-rem", "Remove", 0.0, 26.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
+                    }
+                }
+            }
+        } else if sel is .Some(i) {
+            let r = s.rows[i]
+            let stalled = is_stalled(r)
+            let accent = if r.failed || stalled { AMBER } else if r.rate > 0 { ROSE } else if r.seeding || r.finished { GREEN } else { INK2 }
+            let peak: u64 = 0
             for sample in r.history { peak = std.num.max(peak, sample) }
-            detail(mut v, "Download", "${r.rate} KiB/s   ·   recent high $peak KiB/s")
-            v.row("plot", ui.Box { gap: 2.0, h: .Fixed(89.0), align: .End }) { mut v =>
-                for j in 0..r.history.len() {
-                    let h = (r.history[j]*84/peak).to_f64().to_f32()
-                    v.rect("sample$j", ui.Box { w: .Fixed(6.0), h: .Fixed(2.0+h), style: v.style(ui.Style { bg: .Some(rgb(GREEN)), radius: 2.0 }) })
+            let chart_h = if s.deck_expanded { 142.0f32 } else { 52.0f32 }
+
+            v.row("deck-single", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                // Left Pane: Live Canvas Trace + Piece Map
+                v.col("dk-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                    v.row("dl-head", ui.Box { align: .Center }) { mut v =>
+                        v.text("dl-lbl", if r.seeding { "Upload rate" } else { "Download rate" }, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        space(mut v)
+                        v.text("dl-val", if r.seeding { rate_full(r.upload) } else { rate_full(r.rate) }, v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, accent, .Right)))
+                    }
+                    single_sparkline(mut v, "deck-spark", r.history, 256.0, chart_h, accent)
+                    v.spacer("dl-gap", .Fixed(1.0), .Fill)
+                    v.row("pm-head", ui.Box { align: .Center }) { mut v =>
+                        v.text("pm-l", "Piece map", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                        space(mut v)
+                        v.text("pm-p", "Peak ${rate_full(peak)}", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
+                    }
+                    piece_strip(mut v, r, accent)
+                }
+
+                v.rect("dk-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+
+                // Center Pane: Tabbed Details
+                v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                    if s.tab == 0 {
+                        kv_row(mut v, "ov-st", "Status", r.status, accent, false)
+                        kv_row(mut v, "ov-pr", "Verified", "${amount(r.done)} / ${amount(r.total)}   ·   ETA ${eta(r)}", INK1, false)
+                        kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)} (${ratio_text(r.sent, r.done)})   ·   Added ${age_label(r.added, s.now_sec)}", INK2, false)
+                        kv_row(mut v, "ov-tr", "Tracker", if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
+                        kv_row(mut v, "ov-pt", "Path", r.name, INK2, true)
+                    } else if s.tab == 1 {
+                        file_tree(s, r, mut v)
+                    } else if s.tab == 2 {
+                        v.text("pr-h", "PEERS (${r.peers} CONNECTED · ${r.endpoints.len()} DISCOVERED)", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        if !r.paused {
+                            for j in 0..r.connected.len() {
+                                v.row_ix(j, ui.Box { align: .Center }) { mut v =>
+                                    v.text("ep", r.connected[j], v.style(font_mono(11.0, BLUE)))
+                                    space(mut v)
+                                    v.text("st", "connected", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                                }
+                            }
+                        }
+                        for j in 0..r.endpoints.len() {
+                            v.text("disc$j", r.endpoints[j], v.style(font_mono(11.0, INK3)))
+                        }
+                        if r.connected.is_empty() && r.endpoints.is_empty() {
+                            v.text("no-p", "No peer endpoints yet.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+                        }
+                    } else if s.tab == 3 {
+                        v.text("tr-h", "TRACKERS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        if (try parse(r.link)) is .Ok(m) {
+                            if m.trackers.is_empty() {
+                                kv_row(mut v, "tr-dht", "Discovery", if s.prefs.dht { "DHT enabled" } else { "DHT disabled" }, INK2, false)
+                            }
+                            for j in 0..m.trackers.len() {
+                                let host = m.trackers[j]
+                                kv_row(mut v, "tr-$j", "Tracker ${j + 1}", host, INK1, true)
+                                if host == r.tracker {
+                                    kv_row(mut v, "tr-a$j", "Announce", "${r.endpoints.len()} peers · interval ${r.interval}s", INK3, false)
+                                }
+                            }
+                        }
+                    } else {
+                        v.text("lm-h", "PER-TRANSFER LIMITS (0 = INHERIT GLOBAL)", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        setting(mut v, "Download KiB/s", "row_down", "${r.down_limit}")
+                        setting(mut v, "Upload KiB/s", "row_up", "${r.up_limit}")
+                        setting(mut v, "Seed ratio (%)", "row_ratio", "${r.ratio}")
+                        if r.finished && !r.failed {
+                            pill_btn(mut v, "toggle-seed", if r.seeding { "Stop seeding" } else { "Start seeding" }, 120.0, 26.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK1 } else { GREEN }, 0, .Command("toggle-seed"))
+                        }
+                    }
+                }
+
+                v.rect("dk-v2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+
+                // Right Pane: Quick Actions
+                v.col("dk-right", ui.Box { w: .Fixed(214.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                    v.text("dr-h", "ACTIONS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.row("dr-1", ui.Box { gap: 6.0 }) { mut v =>
+                        pill_btn(mut v, "a-find", "Finder", 0.0, 26.0, SURFACE, INK1, 0, .Command("reveal"))
+                        pill_btn(mut v, "a-ver", "Verify", 0.0, 26.0, SURFACE, INK1, 0, .Command("verify"))
+                    }
+                    v.row("dr-2", ui.Box { gap: 6.0 }) { mut v =>
+                        pill_btn(mut v, "a-qf", "Queue ↑", 0.0, 26.0, SURFACE, INK1, 0, .Command("first"))
+                        pill_btn(mut v, "a-mv", "Move…", 0.0, 26.0, SURFACE, INK1, 0, .Command("move"))
+                    }
+                    v.spacer("dr-sp", .Fixed(1.0), .Fill)
+                    v.row("dr-3", ui.Box { gap: 6.0 }) { mut v =>
+                        if r.finished && !r.failed {
+                            pill_btn(mut v, "a-sd", if r.seeding { "Stop seed" } else { "Seed" }, 0.0, 26.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK2 } else { GREEN }, 0, .Command("toggle-seed"))
+                        } else {
+                            let res = r.paused || r.failed
+                            pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, 0.0, 26.0, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
+                        }
+                        pill_btn(mut v, "a-rm", "Remove", 0.0, 26.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
+                    }
                 }
             }
-        } else {
-            detail(mut v, "Destination", if r.destination.is_empty() { s.directory.clone() } else { r.destination.clone() })
-            setting(mut v,"Download KiB/s","row_down","${r.down_limit}")
-            setting(mut v,"Upload KiB/s","row_up","${r.up_limit}")
-            setting(mut v,"Seed ratio (%)","row_ratio","${r.ratio}")
-            if r.finished && !r.failed { tool(mut v,"toggle-seed",if r.seeding { "Stop seeding" } else { "Start seeding" },136.0) }
-            label(mut v,"limits","0 uses global settings. Pause and resume for new limits.",12.0,SUB)
         }
     }
 }

@@ -8,12 +8,79 @@ priv fn group(row: Update) -> u64 {
     1
 }
 
-priv fn categories() -> Vec<str> {
-    ["All transfers", "Downloading", "Paused", "Completed", "Seeding", "Errors"]
+priv fn is_stalled(row: Update) -> bool {
+    !row.finished && !row.paused && !row.failed && row.rate == 0 && row.peers == 0 &&
+        !row.status.starts_with("Queued") && !row.status.starts_with("Connecting") &&
+        !row.status.starts_with("Checking") && !row.status.starts_with("Finding") &&
+        !row.status.starts_with("Saving") && !row.status.starts_with("Pausing") &&
+        !row.status.starts_with("Cancelling")
 }
 
-priv fn sorts() -> Vec<str> {
-    ["Date added", "Name", "Size", "Speed", "Status"]
+priv fn is_active_row(row: Update) -> bool {
+    row.rate > 0 || row.upload > 0 || (!row.finished && !row.paused && !row.failed)
+}
+
+priv fn tracker_host(raw: str) -> str {
+    if raw.is_empty() || raw == "DHT" { return "DHT" }
+    let rest = if raw.starts_with("https://") { raw[8..].clone() }
+        else if raw.starts_with("http://") { raw[7..].clone() }
+        else if raw.starts_with("udp://") { raw[6..].clone() }
+        else { raw.clone() }
+    let host_port = rest.split("/")[0].clone()
+    let host = host_port.split(":")[0].clone()
+    if host.is_empty() { "DHT" } else { host }
+}
+
+priv fn row_tracker(row: Update) -> str {
+    if !row.tracker.is_empty() { return tracker_host(row.tracker) }
+    if (try parse(row.link)) is .Ok(m) {
+        if !m.trackers.is_empty() { return tracker_host(m.trackers[0]) }
+    }
+    "DHT"
+}
+
+priv fn short_tracker(host: str) -> str {
+    if host.starts_with("tracker.") { return host[8..].clone() }
+    if host.starts_with("announce.") { return host[9..].clone() }
+    host.clone()
+}
+
+priv fn age_label(added: u64, now: u64) -> str {
+    if added == 0 || now == 0 || added > now { return "—" }
+    let diff = now - added
+    if diff < 60 { return "now" }
+    if diff < 3600 { return "${diff / 60}m" }
+    if diff < 86400 { return "${diff / 3600}h" }
+    if diff < 604800 { return "${diff / 86400}d" }
+    "${diff / 604800}w"
+}
+
+priv fn tracker_counts(s: Desktop) -> Vec<(str, u64)> {
+    let counts = Map.new<str, u64>()
+    for r in s.rows {
+        let host = row_tracker(r)
+        counts.insert(host.clone(), (counts.get(host) ?? 0) + 1)
+    }
+    let out: Vec<(str, u64)> = []
+    for k in counts.keys_view() {
+        out.push((k.clone(), counts.get(k) ?? 0))
+    }
+    out.sort_by { a, b =>
+        let c = b.1.cmp(a.1)
+        if c == .Equal { a.0.cmp(b.0) } else { c }
+    }
+    out
+}
+
+priv fn row_progress_permille(r: Update) -> u64 {
+    if r.finished && !r.failed { return 1000 + r.sent * 100 / std.num.max(1, r.done) }
+    if r.total == 0 { return 0 }
+    r.done * 1000 / r.total
+}
+
+priv fn row_eta_secs(r: Update) -> u64 {
+    if r.rate == 0 || r.total <= r.done { return std.u64.MAX }
+    (r.total - r.done) / 1024 / r.rate
 }
 
 priv fn title(row: Update) -> str {
@@ -24,8 +91,17 @@ priv fn visible(s: Desktop) -> Vec<u64> {
     let ids: Vec<u64> = []
     let search = std.text.ascii_lower_str(s.query)
     for i in 0..s.rows.len() {
-        if s.filter != 0 && group(s.rows[i]) != s.filter { continue }
-        if !search.is_empty() && !std.text.ascii_lower_str(title(s.rows[i])).contains(search) { continue }
+        let r = s.rows[i]
+        if s.filter == 6 {
+            if !is_active_row(r) { continue }
+        } else if s.filter != 0 && group(r) != s.filter { continue }
+        if !s.tracker_filter.is_empty() && row_tracker(r) != s.tracker_filter { continue }
+        if !search.is_empty() {
+            let matches_name = std.text.ascii_lower_str(title(r)).contains(search)
+            let matches_tracker = std.text.ascii_lower_str(row_tracker(r)).contains(search)
+            let matches_status = std.text.ascii_lower_str(r.status).contains(search)
+            if !matches_name && !matches_tracker && !matches_status { continue }
+        }
         ids.push(i)
     }
     ids.sort_by { a, b =>
@@ -38,6 +114,11 @@ priv fn visible(s: Desktop) -> Vec<u64> {
             2 => y.total.cmp(x.total),
             3 => y.rate.cmp(x.rate),
             4 => group(x).cmp(group(y)),
+            5 => row_progress_permille(y).cmp(row_progress_permille(x)),
+            6 => y.upload.cmp(x.upload),
+            7 => y.peers.cmp(x.peers),
+            8 => row_eta_secs(x).cmp(row_eta_secs(y)),
+            9 => row_tracker(x).cmp(row_tracker(y)),
             _ => if x.added == y.added { right.cmp(left) } else { y.added.cmp(x.added) },
         }
     }
@@ -68,17 +149,85 @@ priv fn change(mut s: Desktop, field: str, value: str) {
 priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>) needs { Cocoa, std.sys.Fs } {
     if op == "confirm" && s.panel != "remove" { return }
     s.context = false
+    if op != "bw-pop" && op != "tracker-pop" && op != "context" && op != "columns" { s.popover = "" }
     s.hint = ""
     if op == "choose-files" { s.choose_files = !s.choose_files; return }
-    if op == "context" { s.context = !s.selected.is_empty(); return }
+    if op == "bw-pop" { s.popover = if s.popover == "bw" { "" } else { "bw" }; return }
+    if op == "tracker-pop" { s.popover = if s.popover == "tracker" { "" } else { "tracker" }; return }
+    if op == "expand-deck" { s.deck_expanded = !s.deck_expanded; return }
+    if op == "col-added" { s.show_added = !s.show_added; s.popover = ""; return }
+    if op == "col-tracker" { s.show_tracker = !s.show_tracker; s.popover = ""; return }
+    if op == "clear-sel" {
+        if !s.selected.is_empty() {
+            let last = s.selected[s.selected.len()-1].clone()
+            s.selected = [last]
+        }
+        return
+    }
+    if op == "clear-search" { s.query = ""; return }
+    if op == "clear-filters" { s.query = ""; s.filter = 0; s.tracker_filter = ""; return }
+    if op == "clear-toast" { s.hint = ""; s.toast_until = 0; return }
+    if op == "review-all" {
+        s.draft.omitted.clear()
+        return
+    }
+    if op == "review-skip" {
+        s.draft.omitted.clear()
+        let kept = false
+        for i in 0..s.metadata.len() {
+            if !s.metadata[i].padding && s.metadata[i].length > 0 {
+                if !kept { kept = true } else { s.draft.omitted.push(i) }
+            }
+        }
+        return
+    }
+    if op == "space" {
+        if s.selected.is_empty() { return }
+        let any_active = false
+        for r in s.rows {
+            if s.selected.contains(r.token) && ((!r.finished && !r.paused) || r.seeding) { any_active = true }
+        }
+        command(mut s, if any_active { "pause" } else { "start" }, jobs, live)
+        return
+    }
+    if op == "context" {
+        if !s.selected.is_empty() { s.popover = "context"; s.context = true }
+        return
+    }
+    if op == "sched-toggle" {
+        if s.prefs.start == s.prefs.end { s.prefs.start = 21; s.prefs.end = 6; s.hint = "Scheduled cap enabled (21:00–06:00)." }
+        else { s.prefs.start = 0; s.prefs.end = 0; s.hint = "Scheduled cap disabled." }
+        return
+    }
     if op == "browse" {
         let folder = choose(true)
         if !folder.is_empty() { s.target = move folder }
         return
     }
+    if op == "browse-default" {
+        let folder = choose(true)
+        if !folder.is_empty() { s.prefs.folder = move folder }
+        return
+    }
     if op == "open" {
         let path = choose(false)
-        if !path.is_empty() { s.panel = "open"; s.target = s.prefs.folder.clone(); s.input = move path }
+        if !path.is_empty() {
+            s.panel = "open"
+            s.target = s.prefs.folder.clone()
+            s.input = move path
+            if (try read_source(s.input)) is .Ok(m) {
+                if !m.info.is_empty() {
+                    if (try describe(m.info, m.layers)) is .Ok(plan) {
+                        s.metadata = move plan.members
+                        if s.metadata.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
+                            s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
+                        }
+                        s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
+                        s.panel = "review"
+                    }
+                }
+            }
+        }
         return
     }
     if op == "move" || op == "reveal" {
@@ -126,7 +275,26 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         } else { s.collapsed.push(move path) }
         return
     }
-    if op == "close" { s.panel = ""; if s.inspect { load_details(mut s) }; return }
+    if op == "close" {
+        if !s.popover.is_empty() { s.popover = ""; s.context = false; return }
+        if !s.panel.is_empty() {
+            let was_review = s.panel == "review"
+            s.panel = ""
+            if was_review { s.metadata.clear() }
+            if s.inspect { load_details(mut s) }
+            return
+        }
+        if s.selected.len() > 1 {
+            let last = s.selected[s.selected.len()-1].clone()
+            s.selected = [last]
+        }
+        return
+    }
+    if op == "theme-dark" { s.prefs.theme = 0; return }
+    if op == "theme-light" { s.prefs.theme = 1; return }
+    if op == "theme-system" { s.prefs.theme = 2; return }
+    if op == "density-dense" { s.prefs.compact = true; return }
+    if op == "density-std" { s.prefs.compact = false; return }
     if op == "inspect" {
         if s.panel == "review" { return }
         s.inspect = !s.inspect
@@ -146,7 +314,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         if s.panel != "review" { load_details(mut s) }
         return
     }
-    if op == "new" || op == "open" || op == "settings" { s.panel = op.clone(); s.target = s.prefs.folder.clone(); s.input = ""; return }
+    if op == "new" || op == "settings" { s.panel = op.clone(); s.target = s.prefs.folder.clone(); s.input = ""; return }
     if s.selected.is_empty() { s.hint = "Select a transfer first."; return }
     if op == "first" || op == "last" {
         let waiting = std.sync.Shared.with_mutex(live) { mut entries =>
@@ -183,10 +351,10 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
             s.hint = "Verification queued."
         }
         if op == "toggle-seed" && s.rows[i].finished && !s.rows[i].failed {
-            if !s.rows[i].omitted.is_empty() { s.hint = "Only complete torrents can be seeded."; return }
+            if !s.rows[i].omitted.is_empty() { s.hint = "Only complete torrents can be seeded."; continue }
             if !s.rows[i].seeding {
-                let .Ok(m) = try cached(s,s.rows[i]) else { s.hint = "Missing torrent metadata."; return }
-                if (try published(s.rows[i],m)).is_err() { s.hint = "Missing or invalid torrent metadata."; return }
+                let .Ok(m) = try cached(s,s.rows[i]) else { s.hint = "Missing torrent metadata."; continue }
+                if (try published(s.rows[i],m)).is_err() { s.hint = "Missing or invalid torrent metadata."; continue }
             }
             s.rows[i].seeding = !s.rows[i].seeding
             s.rows[i].status = if s.rows[i].seeding { "Seeding" } else { "Complete" }
@@ -256,4 +424,25 @@ test "selection cannot skip every nonempty file" {
     edit_selection(mut r,1,files,1)
     edit_selection(mut r,1,files,1)
     assert r.omitted.contains(1)
+}
+
+test "active filter, tracker extraction, stalled detection, and age formatting" {
+    assert tracker_host("udp://tracker.opentrackr.org:1337/announce") == "tracker.opentrackr.org"
+    assert short_tracker("announce.fedoraproject.org") == "fedoraproject.org"
+    assert tracker_host("") == "DHT"
+    assert age_label(1000, 1030) == "now"
+    assert age_label(1000, 1180) == "3m"
+    assert age_label(1000, 11800) == "3h"
+    assert age_label(1000, 260200) == "3d"
+    let stalled = Update { key: 1, name: "Stalled.iso", status: "Waiting for seed", rate: 0, peers: 0 }
+    let moving = Update { key: 2, name: "Fast.iso", status: "Downloading", rate: 4096, peers: 3, tracker: "https://announce.fedoraproject.org/torrent" }
+    let done = Update { key: 3, name: "Done.iso", status: "Complete", finished: true, done: 100, total: 100 }
+    assert is_stalled(stalled)
+    assert !is_stalled(moving)
+    assert !is_stalled(done)
+    let s = Desktop { rows: [stalled, moving, done], filter: 6 }
+    assert visible(s).len() == 2
+    s.filter = 0
+    s.tracker_filter = "announce.fedoraproject.org"
+    assert visible(s).len() == 1 && visible(s)[0] == 1
 }

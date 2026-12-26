@@ -25,16 +25,24 @@ priv fn artwork(n: u64) -> Vec<u8> {
                 if (a < 24 && y > 416 && y < 640) || (a < 104 && y+a >= 648 && y+a < 716) || (a < 24 && y >= 638 && y < 665) {
                     raw.push_u32_be(0xffffffff)
                 } else {
-                    raw.push_byte(255)
-                    raw.push_byte((170-y/6).to_u8())
-                    raw.push_byte((190-y/8).to_u8())
+                    // Telemetry Deck crimson gradient (#ff6b76 -> #e02944)
+                    let t = if y > 190 { std.num.min(620, y - 190) } else { 0 }
+                    let r = (255 - t * 31 / 620).to_u8()
+                    let g = (107 - t * 66 / 620).to_u8()
+                    let b = (118 - t * 50 / 620).to_u8()
+                    raw.push_byte(r)
+                    raw.push_byte(g)
+                    raw.push_byte(b)
                     raw.push_byte(255)
                 }
             } else {
-                let shade = (51-y/26).to_u8()
-                raw.push_byte(shade)
-                raw.push_byte(shade+2)
-                raw.push_byte(shade+17)
+                let rim = u*u+v*v > 179*179
+                let r = (25 - y * 14 / 1024 + if rim { 14 } else { 0 }).to_u8()
+                let g = (29 - y * 16 / 1024 + if rim { 16 } else { 0 }).to_u8()
+                let b = (39 - y * 21 / 1024 + if rim { 20 } else { 0 }).to_u8()
+                raw.push_byte(r)
+                raw.push_byte(g)
+                raw.push_byte(b)
                 raw.push_byte(255)
             }
         }
