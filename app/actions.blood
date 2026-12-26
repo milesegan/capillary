@@ -48,6 +48,17 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         },
         .Tab(index) => { s.tab = index; s.inspect = true; save_prefs(mut s); return },
         .SettingsTab(index) => { s.settings_tab = index; return },
+        .FilePriority { index, choice } => {
+            if index >= s.metadata.len() || s.metadata[index].padding { return }
+            if s.panel == "review" {
+                edit_selection(mut s.draft, index, s.metadata, choice)
+            } else if s.panel.is_empty() && chosen(s) is .Some(i) {
+                if s.rows[i].paused || s.rows[i].failed {
+                    edit_selection(mut s.rows[i], index, s.metadata, choice)
+                }
+            }
+            return
+        },
         .SetCap { upload, rate } => {
             if upload { s.prefs.up = rate } else { s.prefs.down = rate }
             let kind = if upload { "Upload" } else { "Download" }
@@ -300,11 +311,16 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "review-skip" {
         s.draft.omitted.clear()
         let kept = false
+        let high: Vec<u64> = []
         for i in 0..s.metadata.len() {
             if !s.metadata[i].padding && s.metadata[i].length > 0 {
-                if !kept { kept = true } else { s.draft.omitted.push(i) }
+                if !kept {
+                    kept = true
+                    if s.draft.priority.contains(i) { high.push(i) }
+                } else { s.draft.omitted.push(i) }
             }
         }
+        s.draft.priority = move high
         return
     }
     if op == "space" {
@@ -381,15 +397,6 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
             s.updater.error = ""
             s.updater.request_install = true
         }
-        return
-    }
-    if op.starts_with("file:") {
-        let index = std.num.parse_u64(op[5..]) ?? std.u64.MAX
-        if index >= s.metadata.len() { return }
-        let count: u64 = 0
-        for file in s.metadata { if !file.padding && file.length != 0 { count += 1 } }
-        if s.panel == "review" { edit_selection(mut s.draft, index, s.metadata, count) }
-        else if chosen(s) is .Some(i) { edit_selection(mut s.rows[i], index, s.metadata, count) }
         return
     }
     if op.starts_with("folder:") {
@@ -495,29 +502,39 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "confirm" { s.panel = ""; s.selected.clear() }
 }
 
-priv fn cycle_priority(mut r: Update, index: u64, count: u64) {
-    for i in 0..r.omitted.len() {
-        if r.omitted[i] == index { let _ = r.omitted.try_remove(i); return }
-    }
-    for i in 0..r.priority.len() {
-        if r.priority[i] == index {
-            let _ = r.priority.try_remove(i)
-            if r.omitted.len() + 1 < count { r.omitted.push(index) }
-            return
-        }
-    }
-    r.priority.push(index)
-}
-
 priv fn directory_exists(path: str) -> bool needs { std.sys.Fs } {
     let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
     st.kind == .Dir
 }
 
-priv fn edit_selection(mut r: Update, index: u64, files: Vec<Member>, count: u64) {
-    let ignored: u64 = 0
-    for i in r.omitted { if i < files.len() && files[i].length == 0 { ignored += 1 } }
-    cycle_priority(mut r, index, if files[index].length == 0 { files.len() } else { count + ignored })
+priv fn edit_selection(mut r: Update, index: u64, files: Vec<Member>, choice: FileChoice) {
+    let next = if choice is .Cycle {
+        if r.omitted.contains(index) { FileChoice.Normal }
+        else if r.priority.contains(index) { FileChoice.Skip }
+        else { FileChoice.High }
+    } else { choice }
+    if next is .High && r.priority.contains(index) && !r.omitted.contains(index) { return }
+    if next is .Skip && r.omitted.contains(index) { return }
+    if next is .Skip && files[index].length > 0 {
+        let remaining: u64 = 0
+        for file in files { if !file.padding && file.length > 0 { remaining += 1 } }
+        for i in r.omitted {
+            if i < files.len() && !files[i].padding && files[i].length > 0 && remaining > 0 { remaining -= 1 }
+        }
+        // Keep the last nonempty file. Cycling still needs a way back to Normal.
+        if remaining <= 1 {
+            if choice is .Skip { return }
+            next = .Normal
+        }
+    }
+    for i in 0..r.omitted.len() {
+        if r.omitted[i] == index { let _ = r.omitted.try_remove(i); break }
+    }
+    for i in 0..r.priority.len() {
+        if r.priority[i] == index { let _ = r.priority.try_remove(i); break }
+    }
+    if next is .High { r.priority.push(index) }
+    if next is .Skip { r.omitted.push(index) }
 }
 
 test "range selection, navigation, bandwidth presets, and quick-toggle metadata guard" {
@@ -554,10 +571,13 @@ test "range selection, navigation, bandwidth presets, and quick-toggle metadata 
 test "selection cannot skip every nonempty file" {
     let r = Update { key: 1 }
     let files: Vec<Member> = [Member { relative: "a", length: 1 }, Member { relative: "empty", length: 0 }]
-    edit_selection(mut r, 0, files, 1)
-    edit_selection(mut r, 0, files, 1)
+    edit_selection(mut r, 0, files, .Cycle)
+    edit_selection(mut r, 0, files, .Cycle)
     assert r.omitted.is_empty()
-    edit_selection(mut r, 1, files, 1)
-    edit_selection(mut r, 1, files, 1)
+    edit_selection(mut r, 1, files, .Cycle)
+    edit_selection(mut r, 1, files, .Cycle)
     assert r.omitted.contains(1)
+    edit_selection(mut r, 0, files, .High)
+    edit_selection(mut r, 0, files, .Skip)
+    assert r.priority == [0] && r.omitted == [1]
 }

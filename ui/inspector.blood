@@ -27,21 +27,33 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
         let completed = if i < r.file_done.len() { r.file_done[i] } else if s.metadata.len() == 1 { r.done } else { 0 }
         if hidden || item.padding { continue }
         let skipped = r.omitted.contains(i)
-        let high = r.priority.contains(i)
+        let high = !skipped && r.priority.contains(i)
         v.row_ix(i, ui.Box { h: .Fixed(32.0), align: .Center, gap: CONTROL_GAP, style: row_st }.with_pad_xy(10.0, 0.0)) { mut v =>
             let indent = (chunks.len() - 1).to_f64().to_f32() * 10.0
             if indent > 0.0 { v.spacer("ind", .Fixed(indent), .Fixed(1.0)) }
             v.text_box("file", chunks[chunks.len() - 1], .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_REGULAR, if skipped { INK3 } else { INK1 })))
-            if (r.key == 0 || r.paused || r.failed) && s.metadata.len() > 1 {
+            if (s.panel == "review" && r.key == 0 || r.paused || r.failed) && s.metadata.len() > 1 {
                 let p_bg = if high { ROSE_SOFT } else if skipped { SURFACE } else { GREEN_SOFT }
                 let p_ink = if high { ROSE } else if skipped { INK3 } else { GREEN }
-                let p_lbl = if skipped { "Skip" } else if high { "High" } else { "Normal" }
-                let p_st = v.style(ui.Style {
-                    text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0),
-                    bg: .Some(rgb(p_bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
-                    ..font(11.0, ui.FACE_MEDIUM, p_ink)
-                })
-                v.button_box("file:$i", p_lbl, .Fixed(62.0), .Fixed(22.0), p_st, .Command("file:$i"))
+                if r.key == 0 || v.width() >= 1060.0 {
+                    let style = SegmentStyle { height: 26.0, size: 11.0, pad: 7.0, selected_bg: p_bg, selected_ink: p_ink }
+                    segmented_control(mut v, "priority", 3, style) { j =>
+                        let choice = if j == 0 { FileChoice.Normal } else if j == 1 { FileChoice.High } else { FileChoice.Skip }
+                        Segment {
+                            label: if j == 0 { "Normal" } else if j == 1 { "High" } else { "Skip" },
+                            selected: if j == 0 { !high && !skipped } else if j == 1 { high } else { skipped },
+                            action: .FilePriority { index: i, choice }
+                        }
+                    }
+                } else {
+                    let p_lbl = if skipped { "Skip" } else if high { "High" } else { "Normal" }
+                    let p_st = v.style(ui.Style {
+                        text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0),
+                        bg: .Some(rgb(p_bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
+                        ..font(11.0, ui.FACE_MEDIUM, p_ink)
+                    })
+                    v.button_box("file:$i", p_lbl, .Fixed(62.0), .Fixed(22.0), p_st, .FilePriority { index: i, choice: .Cycle })
+                }
             }
             v.text_box("size", amount(item.length), .Fixed(80.0), .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
             let pct = if item.length == 0 || (r.finished && !r.failed) { 100 } else { completed * 100 / item.length }
@@ -59,9 +71,6 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let deck_h = if s.deck_expanded { std.num.clamp(v.vp().h - 300.0, 296.0, 340.0) } else { 204.0f32 }
     let panel_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
-    let seg_wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
-    let seg_on = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(PANEL)) })
-    let seg_off = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)) })
     let tabs: Vec<str> = ["Overview", "Files", "Peers", "Trackers", "Limits"]
 
     rule(mut v, "deck-top", BORDER_STRONG)
@@ -72,14 +81,8 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             v.text_box("dk-title", heading, .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
 
             if !multi {
-                v.row("dk-tabs", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
-                    for j in 0..tabs.len() {
-                        let on = s.tab == j
-                        v.row_ix(j, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
-                            v.text("t", tabs[j], v.style(font(11.0, ui.FACE_MEDIUM, if on { INK1 } else { INK3 })))
-                        }
-                        v.on_click(.Tab(j))
-                    }
+                segmented_control(mut v, "dk-tabs", tabs.len(), SegmentStyle { height: 28.0, size: 11.0 }) { i =>
+                    Segment { label: tabs[i].clone(), selected: s.tab == i, action: .Tab(i) }
                 }
             }
 
@@ -251,6 +254,40 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     }
                 }
             }
+        }
+    }
+}
+
+test "Review Files selects priorities directly and keeps skipped files out of high priority" {
+    provide { std.sys.Host, Cocoa } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            let s = showcase_state("review")
+            let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let files = ui.key("root").child("review-modal").child("m-center").child("m-mid").child("m-card").child("rv-files")
+            let priority = files.index(1).child("priority")
+            for i in [2u64, 1, 0, 1] {
+                let .Some(rect) = scene.rect_of(priority.index(i)) else { assert false; return }
+                let x = rect.x + rect.w / 2.0
+                let y = rect.y + rect.h / 2.0
+                let events: Vec<ui.Input> = [.Down { x, y }, .Up { x, y }]
+                for ev in events {
+                    scene.input_with(mut s, ev, draw, { mut state, move msg, move cmds =>
+                        act(mut state, move msg, jobs, live)
+                        cmds
+                    })
+                    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                }
+                assert s.draft.priority.contains(1) == (i == 1)
+                assert s.draft.omitted.contains(1) == (i == 2)
+            }
+            act(mut s, .Command("review-skip"), jobs, live)
+            assert s.draft.priority == [0] && s.draft.omitted.contains(1)
         }
     }
 }

@@ -93,26 +93,17 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
     }
 
     let strip_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
-    let seg_wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
-    let seg_on = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(PANEL)) })
-    let seg_off = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)) })
     let filter_pad = if v.width() < 1000.0 { 7.0f32 } else { 9.0f32 }
     let order: Vec<u64> = [0, 6, 1, 4, 2, 3, 5]
     let names: Vec<str> = ["All", "Active", "Down", "Seed", "Paused", "Done", "Err"]
 
     v.row("filter-bar", ui.Box { h: .Fixed(44.0), align: .Center, gap: CONTROL_GAP, style: strip_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
-        v.row("segments", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
-            for idx in 0..order.len() {
-                let fid = order[idx]
-                let on = s.filter == fid
-                let c = counts[fid]
-                let lbl_col = if on { INK1 } else if fid == 5 && c > 0 { AMBER } else { INK2 }
-                let cnt_col = if on { ROSE } else if c == 0 { INK4 } else { INK3 }
-                v.row_ix(idx, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 6.0, style: if on { seg_on } else { seg_off } }.with_pad_xy(filter_pad, 0.0)) { mut v =>
-                    v.text("lbl", names[idx], v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, lbl_col)))
-                    v.text("cnt", "$c", v.style(font_tnum(11.0, ui.FACE_REGULAR, cnt_col, .Left)))
-                }
-                v.on_click(.Filter(fid))
+        let filters = SegmentStyle { height: 28.0, pad: filter_pad, idle_ink: INK2 }
+        segmented_control(mut v, "segments", order.len(), filters) { idx =>
+            let fid = order[idx]
+            Segment {
+                label: names[idx].clone(), selected: s.filter == fid, action: .Filter(fid),
+                count: .Some(counts[fid]), warning: fid == 5 && counts[fid] > 0
             }
         }
 

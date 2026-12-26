@@ -49,7 +49,16 @@ priv struct Update {
     added: u64 = 0
 }
 
+@derive(Copy)
+priv enum FileChoice {
+    Normal
+    High
+    Skip
+    Cycle
+}
+
 priv enum Action {
+    FilePriority { index: u64, choice: FileChoice }
     Command { op: str }
     Select { token: str, extend: bool, range: bool, context: bool, x: f32, y: f32, clicks: u32 }
     Search { query: str }

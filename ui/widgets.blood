@@ -44,6 +44,52 @@ priv fn pill_btn(mut v: ui.View<Action>, key: str, text: str, w: ui.Sizing, h: f
     v.button_box(key, text, w, .Fixed(h), st, move action)
 }
 
+priv struct Segment {
+    label: str
+    selected: bool
+    action: Action
+    count: Option<u64> = .None
+    warning: bool = false
+}
+
+@derive(Copy)
+priv struct SegmentStyle {
+    height: f32 = 30.0
+    size: f32 = 13.0
+    pad: f32 = 10.0
+    fill: bool = false
+    selected_bg: u32 = PANEL
+    selected_ink: u32 = INK1
+    idle_ink: u32 = INK3
+}
+
+priv fn segmented_control(mut v: ui.View<Action>, key: str, count: u64, style: SegmentStyle, item: |u64| -> Segment) needs { Palette } {
+    let wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
+    let selected = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(style.selected_bg)) })
+    let idle = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(SURFACE_HOVER)) })
+    let width = if style.fill { ui.Sizing.Fill } else { ui.Sizing.Hug }
+    v.row(key, ui.Box { w: width, h: .Fixed(style.height), align: .Center, gap: 2.0, style: wrap }.with_pad_all(2.0)) { mut v =>
+        for i in 0..count {
+            let part = item(i)
+            let on = part.selected
+            let ink = if on { style.selected_ink } else if part.warning { AMBER } else { style.idle_ink }
+            let weight = if on || style.size == 11.0 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
+            if style.fill && i > 0 { vrule(mut v, "divider-$i", 14.0) }
+            v.row_ix(i, ui.Box {
+                w: width, h: .Fill, align: .Center, justify: .Center, gap: 6.0, style: if on { selected } else { idle }
+            }.with_pad_xy(style.pad, 0.0)) { mut v =>
+                v.text("lbl", part.label, v.style(font(style.size, weight, ink)))
+                if part.count is .Some(n) {
+                    let color = if on { ROSE } else if n == 0 { INK4 } else { INK3 }
+                    v.text("cnt", "$n", v.style(font_tnum(11.0, ui.FACE_REGULAR, color, .Left)))
+                }
+            }
+            v.on_click(part.action.clone())
+            v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, part.label)
+        }
+    }
+}
+
 priv fn input_style(mut v: ui.View<Action>, h: f32 = 30.0) -> ui.FieldSpec needs { Palette } {
     let st = v.style(ui.Style {
         bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,

@@ -35,15 +35,17 @@ priv fn pop_shell(mut v: ui.View<Action>, key: str, x: f32, y: f32, w: f32, est_
     }
 }
 
-priv fn cap_chip(mut v: ui.View<Action>, key: str, label_txt: str, active: bool, upload: bool, rate: u64) needs { Palette } {
-    let bg = if active { if upload { GREEN_SOFT } else { ROSE_SOFT } } else { SURFACE }
-    let ink = if active { if upload { GREEN } else { ROSE } } else { INK2 }
-    let st = v.style(ui.Style {
-        text_align: .Some(.Center), radius: 6.0, pad: ui.Insets.xy(4.0, 5.0),
-        bg: .Some(rgb(bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
-        ..font_tnum(11.0, ui.FACE_MEDIUM, ink, .Center)
-    })
-    v.button_box(key, label_txt, .Fill, .Fixed(30.0), st, .SetCap { upload, rate })
+priv fn cap_segments(mut v: ui.View<Action>, key: str, upload: bool, current: u64, rates: [u64]) needs { Palette } {
+    let style = SegmentStyle {
+        fill: true, size: 11.0, pad: 2.0, idle_ink: INK2,
+        selected_bg: if upload { GREEN_SOFT } else { ROSE_SOFT },
+        selected_ink: if upload { GREEN } else { ROSE }
+    }
+    segmented_control(mut v, key, rates.len(), style) { i =>
+        let rate = rates[i]
+        let label = if rate == 0 { "Unlimited" } else if rate < 1024 { "$rate K/s" } else { "${rate / 1024} M/s" }
+        Segment { label: move label, selected: current == rate, action: .SetCap { upload, rate } }
+    }
 }
 
 priv fn menu_row(mut v: ui.View<Action>, key: str, label_txt: str, hint_txt: str, color: u32, move action: Action) needs { Palette } {
@@ -69,22 +71,11 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
                 v.col("dl-group", ui.Box { gap: ITEM_GAP }) { mut v =>
                     v.text("dl-l", "Download limit", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                    v.row("dl-chips", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        cap_chip(mut v, "d0", "Unlimited", s.prefs.down == 0, false, 0)
-                        cap_chip(mut v, "d10", "10 M/s", s.prefs.down == 10240, false, 10240)
-                        cap_chip(mut v, "d5", "5 M/s", s.prefs.down == 5120, false, 5120)
-                        cap_chip(mut v, "d1", "1 M/s", s.prefs.down == 1024, false, 1024)
-                        cap_chip(mut v, "d512", "512 K/s", s.prefs.down == 512, false, 512)
-                    }
+                    cap_segments(mut v, "dl-caps", false, s.prefs.down, [0, 10240, 5120, 1024, 512])
                 }
                 v.col("ul-group", ui.Box { gap: ITEM_GAP }) { mut v =>
                     v.text("ul-l", "Upload limit", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                    v.row("ul-chips", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        cap_chip(mut v, "u0", "Unlimited", s.prefs.up == 0, true, 0)
-                        cap_chip(mut v, "u5", "5 M/s", s.prefs.up == 5120, true, 5120)
-                        cap_chip(mut v, "u2", "2 M/s", s.prefs.up == 2048, true, 2048)
-                        cap_chip(mut v, "u512", "512 K/s", s.prefs.up == 512, true, 512)
-                    }
+                    cap_segments(mut v, "ul-caps", true, s.prefs.up, [0, 5120, 2048, 512])
                 }
                 rule(mut v, "bw-sep", BORDER)
                 let sched_on = s.prefs.start != s.prefs.end
@@ -171,6 +162,47 @@ priv fn toast_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.text("tmsg", s.hint, v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
             }
             v.on_click(.Command("clear-toast"))
+        }
+    }
+}
+
+test "bandwidth segments apply every preset independently and keep the popover open" {
+    provide { std.sys.Host, Cocoa } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            let s = showcase_state("bw")
+            let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+            let sh = ui.Window.headless(.Dark)
+            let content = ui.Id.root().child("root").child("bw-pop").child("pop-pos").child("pop-row").child("pop-card").child("bw-content")
+            for upload in [false, true] {
+                s.prefs.down = 123
+                s.prefs.up = 456
+                s.prefs.theme = if upload { 1 } else { 0 }
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                let group = if upload { content.child("ul-group").child("ul-caps") } else { content.child("dl-group").child("dl-caps") }
+                let rates: Vec<u64> = if upload { [0, 5120, 2048, 512] } else { [0, 10240, 5120, 1024, 512] }
+                let .Some(first) = scene.rect_of(group.index(0)) else { assert false; return }
+                for i in 0..rates.len() {
+                    let .Some(rect) = scene.rect_of(group.index(i)) else { assert false; return }
+                    assert rect.w == first.w && rect.h == 26.0
+                    let x = rect.x + 3.0
+                    let y = rect.y + 4.0
+                    let events: Vec<ui.Input> = [.Down { x, y }, .Up { x, y }]
+                    for ev in events {
+                        scene.input_with(mut s, ev, draw, { mut state, move msg, move cmds =>
+                            act(mut state, move msg, jobs, live)
+                            cmds
+                        })
+                        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                    }
+                    assert s.popover == "bw"
+                    if upload { assert s.prefs.up == rates[i] && s.prefs.down == 123 }
+                    else { assert s.prefs.down == rates[i] && s.prefs.up == 456 }
+                }
+            }
         }
     }
 }

@@ -14,7 +14,7 @@ Sizes are in logical points. A 2× screenshot shows twice as many pixels.
 | `DIALOG_INSET` | 22 | Left and right edges of every dialog section, all sides of standalone dialog bodies |
 | `SECTION_GAP` | 16 | Between form groups and around dividers, vertical padding in dialog headers and footers |
 | `CONTROL_GAP` | 10 | Between controls in a form or toolbar, between table columns |
-| `ITEM_GAP` | 8 | Related items such as preset chips, file rows and inspector actions |
+| `ITEM_GAP` | 8 | Related items such as preset groups, file rows and inspector actions |
 
 Choose by purpose even when two tokens have the same value. Let the parent own the outer inset and use its `gap` for siblings. Avoid adding another inset to the first or last child. A divider in a column gets the column gap on each side.
 
@@ -53,6 +53,16 @@ Pass tokens through `rgb` or `rgba`. The font helpers take tokens directly. `Pal
 
 Use the matching `*_SOFT` background for tinted badges. Primary buttons pair `ROSE_INK` with `ROSE`, `ROSE_HOVER` and `ROSE_PRESS`. Include a label, icon or other visible cue when color conveys state.
 
+## Segmented controls
+
+Use `segmented_control` in [widgets.blood](../ui/widgets.blood) for a short list of mutually exclusive choices. Use a toggle for an independent on/off setting, a button for an action and a menu for a long or dynamic list. Keep the scheduled cap as a toggle.
+
+- Pass a stable key, item count, `SegmentStyle` and a callback returning a `Segment` for each index. Derive `selected` from app state. Map the index to the real action, especially when display order differs from filter IDs.
+- The shared widget owns the rounded container, 2 pt inset and gaps, hover feedback, click targets and selection accessibility states. Use the default 30 pt height for settings. Inspector tabs and transfer filters use 28 pt. Filters can supply a separate count and warning state.
+- Use content-sized segments for tabs and filters. For bandwidth presets use `fill: true` for equal widths and dividers. Pair `ROSE_SOFT` with `ROSE` for download and `GREEN_SOFT` with `GREEN` for upload. Only zero means Unlimited. Leave all presets unselected when the user has set a custom rate.
+- Show Normal, High and Skip as 26 pt segments in Review Files and in editable file rows when the window is at least 1060 pt wide. Narrow inspectors use a single cycling button to preserve filename space. Keep at least one nonempty file selected.
+- Check `bw`, `bw-light` and `appearance` alongside the workspace at 900 × 600. Keep labels on one line and make the entire segment clickable.
+
 ## Controls and interaction
 
 - Give `button_box` explicit idle, hover and pressed backgrounds. Omitted colors can inherit the window’s startup theme after a theme change. Use `panel_button_style()` for flat controls on `PANEL`.
@@ -73,4 +83,4 @@ blood build -o /tmp/perfusion-preview
 /tmp/perfusion-preview --screenshot /tmp/light.png light 1180 740
 ```
 
-Check both themes and densities, especially long names, clipped labels, column alignment and scrollable content. Use `system-light` to check standard rows and folder controls with a light palette over dark window defaults. Other fixtures start in compact mode. The `light` view shows the main workspace. Use the app’s Appearance settings to check standard density and light versions of other views. For interaction changes, exercise keyboard focus, hover, selection and edge placement in headless UI tests.
+Check both themes and densities, especially long names, clipped labels, column alignment and scrollable content. Use `system-light` to check standard rows and folder controls with a light palette over dark window defaults. Other fixtures start in compact mode. The `light` view shows the main workspace. Use the app’s Appearance settings for other theme and density combinations. For interaction changes, exercise keyboard focus, hover, selection and edge placement in headless UI tests.

@@ -53,22 +53,13 @@ priv fn toggle_row(mut v: ui.View<Action>, key: str, label_txt: str, sub_txt: st
 priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let p = s.prefs
     let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
-    let seg_wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
-    let seg_on = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(PANEL)) })
-    let seg_off = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)) })
     let tabs: Vec<str> = ["General", "Bandwidth", "Network", "Appearance"]
 
     v.row("set-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
         v.text("title", "Settings", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
         space(mut v)
-        v.row("set-tabs", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
-            for i in 0..tabs.len() {
-                let on = s.settings_tab == i
-                v.row_ix(i, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(12.0, 0.0)) { mut v =>
-                    v.text("t", tabs[i], v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { INK1 } else { INK3 })))
-                }
-                v.on_click(.SettingsTab(i))
-            }
+        segmented_control(mut v, "set-tabs", tabs.len(), SegmentStyle { pad: 12.0 }) { i =>
+            Segment { label: tabs[i].clone(), selected: s.settings_tab == i, action: .SettingsTab(i) }
         }
         pill_btn(mut v, "save", "Done", .Hug, 28.0, SURFACE, INK1, 0, .Command("save"))
     }
@@ -133,30 +124,18 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             v.row("ap-theme", ui.Box { align: .Center }) { mut v =>
                 v.text("th-l", "Theme", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
                 space(mut v)
-                v.row("th-seg", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
-                    let tnames: Vec<str> = ["Dark", "Light", "System"]
-                    let tops: Vec<str> = ["theme-dark", "theme-light", "theme-system"]
-                    for j in 0..3u64 {
-                        let on = p.theme == j
-                        v.row_ix(j, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
-                            v.text("t", tnames[j], v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { INK1 } else { INK3 })))
-                        }
-                        v.on_click(.Command(tops[j].clone()))
-                    }
+                let themes: Vec<str> = ["Dark", "Light", "System"]
+                let ops: Vec<str> = ["theme-dark", "theme-light", "theme-system"]
+                segmented_control(mut v, "th-seg", themes.len(), SegmentStyle {}) { i =>
+                    Segment { label: themes[i].clone(), selected: p.theme == i, action: .Command(ops[i].clone()) }
                 }
             }
             v.row("ap-dens", ui.Box { align: .Center }) { mut v =>
                 v.text("dn-l", "Row density", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
                 space(mut v)
-                v.row("dn-seg", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
-                    v.row("dn-c", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: if p.compact { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
-                        v.text("t", "Compact", v.style(font(13.0, if p.compact { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if p.compact { INK1 } else { INK3 })))
-                    }
-                    v.on_click(.Command("density-dense"))
-                    v.row("dn-s", ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style: if !p.compact { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
-                        v.text("t", "Standard", v.style(font(13.0, if !p.compact { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if !p.compact { INK1 } else { INK3 })))
-                    }
-                    v.on_click(.Command("density-std"))
+                segmented_control(mut v, "dn-seg", 2, SegmentStyle {}) { i =>
+                    if i == 0 { Segment { label: "Compact", selected: p.compact, action: .Command("density-dense") } }
+                    else { Segment { label: "Standard", selected: !p.compact, action: .Command("density-std") } }
                 }
             }
             rule(mut v, "ap-sep", BORDER)

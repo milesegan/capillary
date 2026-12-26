@@ -328,11 +328,11 @@ priv fn showcase_state(view: str) -> Desktop {
         s.rows[0].status = "Paused"
     } else if view == "peers" {
         s.tab = 2
-    } else if view == "bw" {
+    } else if view == "bw" || view == "bw-light" {
         s.popover = "bw"
         s.menu_x = 212.0
         s.menu_y = 44.0
-        s.prefs.down = 10_240
+        if view == "bw-light" { s.prefs.theme = 1; s.prefs.up = 2048 } else { s.prefs.down = 10_240 }
     } else if view == "tracker" {
         s.popover = "tracker"
         s.menu_x = 468.0
@@ -345,7 +345,8 @@ priv fn showcase_state(view: str) -> Desktop {
         s.popover = view.clone()
         s.menu_x = 450.0
         s.menu_y = 140.0
-    } else if view == "settings" {
+    } else if view == "settings" || view == "appearance" {
+        if view == "appearance" { s.settings_tab = 3 }
         s.panel = "settings"
     } else if view == "update" {
         s.updater.phase = "available"
@@ -415,7 +416,7 @@ priv fn screenshot_cli(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, 
 }
 
 test "showcase fixture covers all transfer states and renders cleanly" {
-    for view in ["default", "light", "system-light", "new", "remove", "context", "columns", "update", "list", "expanded", "files", "peers", "bw", "tracker", "bulk", "settings", "review", "empty"] {
+    for view in ["default", "light", "system-light", "bw-light", "appearance", "new", "remove", "context", "columns", "update", "list", "expanded", "files", "peers", "bw", "tracker", "bulk", "settings", "review", "empty"] {
         let s = showcase_state(view)
         let v = ui.View.new<Action>(256, 1180.0, 740.0)
         draw(s, mut v)
