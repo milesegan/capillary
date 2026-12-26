@@ -4,6 +4,11 @@ A native macOS BitTorrent client written in [Blood](https://github.com/anomalyco
 
 Transfusion implements its BitTorrent engine, high-density desktop UI, procedural icon generator, and loopback test peers in Blood, using Blood's GPU-accelerated `pkg/ui` toolkit with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshot-light.webp">
+  <img alt="Transfusion desktop UI showing public-domain BitTorrent transfers in progress" src="docs/screenshot-dark.webp">
+</picture>
+
 ## Highlights
 
 ### Telemetry Deck UI
@@ -72,6 +77,28 @@ Run the binary directly for a one-shot download (automatic resume and seeding ar
 - Pass a new directory name as `output-path` for multi-file torrents.
 - Existing output paths are never overwritten.
 - Run `./transfusion --make-icon` to regenerate `Transfusion.icns`.
+
+## UI Screenshots (Public-Domain Fixture)
+
+Render deterministic 2× Retina screenshots offscreen using a built-in fixture of public-domain transfers spanning active downloads, seeding, stalled, paused, queued, completed, and error states:
+
+```sh
+# Single screenshot (defaults: screenshot.png, view=default, 1180x740)
+./transfusion --screenshot [output.png] [view] [width] [height]
+
+# Regenerate the README screenshots (PNG -> lossless WebP)
+./transfusion --screenshot docs/screenshot-dark.png default
+./transfusion --screenshot docs/screenshot-light.png light
+uv run --with pillow python3 -c "from PIL import Image
+for n in ('screenshot-dark', 'screenshot-light'):
+    Image.open(f'docs/{n}.png').save(f'docs/{n}.webp', 'WEBP', lossless=True, quality=100, method=6)"
+rm docs/screenshot-dark.png docs/screenshot-light.png
+
+# Capture a full gallery into a directory (default: screenshots/)
+./transfusion --screenshot-all [dir]
+```
+
+Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peers`, `bw`, `tracker`, `bulk`, `settings`, `review`, `empty`.
 
 ## Persistence & Storage
 

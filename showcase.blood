@@ -1,0 +1,418 @@
+namespace transfusion
+
+priv struct ShowcaseApp {
+    state: Desktop
+}
+
+impl ui.App<Action> for ShowcaseApp {
+    fn draw(s: ShowcaseApp, mut v: ui.View<Action>) {
+        draw(s.state, mut v)
+    }
+    fn on(mut _s: ShowcaseApp, _msg: Action, mut _cmds: ui.Cmds<Action>) {}
+}
+
+priv fn showcase_magnet(hash: str, tracker: str) -> str {
+    "magnet:?xt=urn:btih:$hash&tr=udp://$tracker:6969/announce"
+}
+
+priv fn showcase_state(view: str) -> Desktop {
+    let now: u64 = 1_760_000_000
+    let mib: u64 = 1_048_576
+    let gib: u64 = 1_073_741_824
+
+    let bbb_tok = "a1b2c3d4e5f60718293a4b5c6d7e8f01"
+    let deb_tok = "a1b2c3d4e5f60718293a4b5c6d7e8f02"
+    let apollo_tok = "a1b2c3d4e5f60718293a4b5c6d7e8f03"
+
+    let bbb_history: Vec<u64> = [
+        4200, 5800, 7400, 9100, 10800, 11400, 12900, 13600,
+        14200, 15100, 14800, 16200, 17100, 16400, 15900, 17300,
+        18100, 17800, 18900, 19400, 18600, 17900, 18200, 19100,
+        19800, 19200, 18500, 17700, 18400, 19300, 20100, 19600,
+        18900, 18200, 18800, 19500, 19100, 18700, 18400, 19200,
+        19700, 19000, 18600, 18100, 18500, 18900, 18600, 18842,
+    ]
+    let total_down_hist: Vec<u64> = [
+        8200, 10400, 13100, 16200, 18400, 19800, 21500, 22900,
+        24100, 25300, 24600, 26100, 27400, 26800, 25900, 27800,
+        28600, 28100, 29400, 30200, 29100, 28200, 28800, 29900,
+        30800, 29700, 28900, 27900, 28700, 29800, 31000, 30300,
+        29200, 28400, 29100, 30100, 29500, 28900, 28600, 29700,
+        30400, 29400, 28800, 28300, 28900, 29500, 29200, 29082,
+    ]
+    let total_up_hist: Vec<u64> = [
+        2100, 2400, 2900, 3400, 4100, 4600, 5200, 5600,
+        5900, 6200, 6100, 6500, 6800, 6400, 6200, 6900,
+        7200, 7100, 7400, 7800, 7500, 7200, 7300, 7600,
+        7900, 7700, 7400, 7100, 7300, 7700, 8000, 7800,
+        7500, 7300, 7500, 7900, 7700, 7500, 7400, 7800,
+        8100, 7900, 7700, 7500, 7600, 7800, 7700, 7783,
+    ]
+
+    let rows: Vec<Update> = [
+        Update {
+            key: 1,
+            token: bbb_tok.clone(),
+            link: showcase_magnet("8a4f2c9e10b7d3e5f1a209c84b6e3d7a1c5f9e20", "tracker.opentrackr.org"),
+            name: "/Users/user/Downloads/Big_Buck_Bunny_4K_60fps_Blender_Foundation",
+            status: "Downloading · 5 files",
+            done: 4_692_000_000,
+            total: 6_893_000_000,
+            file_done: [4_580_000_000, 92_000, 88_000, 14_000, 111_806_000],
+            rate: 18_842,
+            upload: 1_229,
+            sent: 940 * mib,
+            peers: 14,
+            tracker: "udp://tracker.opentrackr.org:6969/announce",
+            connected: [
+                "198.51.100.14:51413",
+                "203.0.113.42:6881",
+                "192.0.2.88:55120",
+                "198.51.100.77:6889",
+            ],
+            endpoints: [
+                "198.51.100.14:51413", "203.0.113.42:6881", "192.0.2.88:55120", "198.51.100.77:6889",
+                "203.0.113.19:51413", "192.0.2.105:6881", "198.51.100.203:49152", "203.0.113.91:6881",
+                "192.0.2.34:51413", "198.51.100.51:6881", "203.0.113.128:51413", "192.0.2.17:6881",
+                "198.51.100.99:51413", "203.0.113.64:6881", "192.0.2.211:51413", "198.51.100.112:6881",
+            ],
+            interval: 1800,
+            priority: [0],
+            omitted: [2],
+            history: move bbb_history,
+            added: now - 840,
+        },
+        Update {
+            key: 2,
+            token: deb_tok.clone(),
+            link: showcase_magnet("3f7b1d4e9a0c82f6e5d1b4a79c2e8f3a6d0b4c12", "bttracker.debian.org"),
+            name: "/Users/user/Downloads/Debian-12.9.0-arm64-netinst-collection",
+            status: "Downloading · 4 files",
+            done: 1_736_000_000,
+            total: 4_134_000_000,
+            file_done: [680 * mib, 640 * mib, 336 * mib, 0],
+            rate: 6_963,
+            upload: 384,
+            sent: 310 * mib,
+            peers: 9,
+            tracker: "udp://bttracker.debian.org:6969/announce",
+            endpoints: [
+                "198.51.100.21:6881", "203.0.113.55:51413", "192.0.2.44:6881",
+                "198.51.100.83:51413", "203.0.113.71:6881", "192.0.2.92:51413",
+                "198.51.100.140:6881", "203.0.113.166:51413", "192.0.2.181:6881",
+                "198.51.100.192:51413", "203.0.113.204:6881",
+            ],
+            interval: 1800,
+            added: now - 1680,
+        },
+        Update {
+            key: 3,
+            token: apollo_tok.clone(),
+            link: showcase_magnet("c4e8a2f091b6d375e2a4c8f109b7d5e3a1c6f804", "bt1.archive.org"),
+            name: "/Users/user/Downloads/NASA_Apollo_11_16mm_4K_Archive_Reels",
+            status: "Downloading · 12 files",
+            done: 13_875_000_000,
+            total: 15_247_000_000,
+            file_done: [1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 2_000_000_000, 1_875_000_000],
+            rate: 3_277,
+            upload: 840,
+            sent: 4_120 * mib,
+            peers: 6,
+            tracker: "udp://bt1.archive.org:6969/announce",
+            endpoints: [
+                "198.51.100.31:6881", "203.0.113.61:51413", "192.0.2.71:6881",
+                "198.51.100.81:51413", "203.0.113.91:6881", "192.0.2.101:51413",
+                "198.51.100.111:6881", "203.0.113.121:51413",
+            ],
+            interval: 1800,
+            added: now - 7200,
+        },
+        Update {
+            key: 4,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f04",
+            link: showcase_magnet("5d9e2a7c40b8f163e4a9d2c705b8f3e1a6c9d402", "tracker.kiwix.org"),
+            name: "/Users/user/Downloads/Wikipedia_EN_All_Maxi_2026-01.zim",
+            status: "Seeding",
+            done: 102 * gib,
+            total: 102 * gib,
+            upload: 4_710,
+            sent: 250 * gib,
+            finished: true,
+            seeding: true,
+            peers: 5,
+            tracker: "udp://tracker.kiwix.org:6969/announce",
+            endpoints: [
+                "198.51.100.44:6881", "203.0.113.45:51413", "192.0.2.46:6881",
+                "198.51.100.47:51413", "203.0.113.48:6881", "192.0.2.49:51413",
+                "198.51.100.50:6881",
+            ],
+            added: now - 12 * 86_400,
+        },
+        Update {
+            key: 5,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f05",
+            link: showcase_magnet("7b1c4e9a20d5f836e1a7c4b902d5f8e3a6c1b407", "bt1.archive.org"),
+            name: "/Users/user/Downloads/Project_Gutenberg_Complete_Text_Archive_2025",
+            status: "Seeding",
+            done: 28_600_000_000,
+            total: 28_600_000_000,
+            upload: 620,
+            sent: 33_748_000_000,
+            finished: true,
+            seeding: true,
+            peers: 2,
+            tracker: "udp://bt1.archive.org:6969/announce",
+            endpoints: [
+                "198.51.100.62:6881", "203.0.113.63:51413", "192.0.2.64:6881",
+                "198.51.100.65:51413", "203.0.113.66:6881",
+            ],
+            added: now - 6 * 86_400,
+        },
+        Update {
+            key: 6,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f06",
+            link: showcase_magnet("9e3a6c1b40f7d285e9a3c6b104f7d2e5a8c3b609", "bt2.archive.org"),
+            name: "/Users/user/Downloads/Prelinger_Archives_1950s_Educational_Films_HD",
+            status: "Downloading",
+            done: 1_946_000_000,
+            total: 5_261_000_000,
+            rate: 0,
+            peers: 0,
+            tracker: "udp://bt2.archive.org:6969/announce",
+            endpoints: [
+                "198.51.100.1:6881", "198.51.100.2:6881", "198.51.100.3:6881", "198.51.100.4:6881",
+                "198.51.100.5:6881", "198.51.100.6:6881", "198.51.100.7:6881", "198.51.100.8:6881",
+                "198.51.100.9:6881", "198.51.100.10:6881", "198.51.100.11:6881", "198.51.100.12:6881",
+                "198.51.100.13:6881", "198.51.100.15:6881",
+            ],
+            added: now - 18_000,
+        },
+        Update {
+            key: 7,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f07",
+            link: showcase_magnet("2c6f9a1d50e8b347c2f6a9d105e8b3c7a2f6d901", "tracker.opentrackr.org"),
+            name: "/Users/user/Downloads/Sintel_4K_Open_Movie_Mastering_Frames.tar",
+            status: "Paused",
+            done: 11_482_000_000,
+            total: 21_260_000_000,
+            paused: true,
+            tracker: "udp://tracker.opentrackr.org:6969/announce",
+            added: now - 86_400,
+        },
+        Update {
+            key: 8,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f08",
+            link: showcase_magnet("4a8d1f3c60b9e257a4d8f1c306b9e2a7d4f8c103", "bt1.archive.org"),
+            name: "/Users/user/Downloads/LibriVox_Complete_Audiobooks_Vol_04",
+            status: "Queued",
+            done: 921_000_000,
+            total: 7_677_000_000,
+            peers: 2,
+            tracker: "udp://bt1.archive.org:6969/announce",
+            endpoints: ["198.51.100.70:6881", "203.0.113.70:51413", "192.0.2.70:6881"],
+            added: now - 240,
+        },
+        Update {
+            key: 9,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f09",
+            link: showcase_magnet("6e1b4d7a90c2f538e6b1d4a709c2f5e8b6d1a405", "bt1.archive.org"),
+            name: "/Users/user/Downloads/Night_of_the_Living_Dead_1968_4K_Public_Domain.mkv",
+            status: "Complete",
+            done: 5_690_000_000,
+            total: 5_690_000_000,
+            sent: 9_217_000_000,
+            finished: true,
+            tracker: "udp://bt1.archive.org:6969/announce",
+            added: now - 4 * 86_400,
+        },
+        Update {
+            key: 10,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f0a",
+            link: showcase_magnet("1d5a8c2e70f4b963d1a5c8e207f4b9d6a1c5e806", "torrent.ubuntu.com"),
+            name: "/Users/user/Downloads/Ubuntu-24.04.2-LTS-Desktop-arm64.iso",
+            status: "Complete",
+            done: 3_156_000_000,
+            total: 3_156_000_000,
+            sent: 2_682_000_000,
+            finished: true,
+            tracker: "udp://torrent.ubuntu.com:6969/announce",
+            added: now - 9 * 86_400,
+        },
+        Update {
+            key: 11,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f0b",
+            link: showcase_magnet("8f2c5e9b10a4d736f8c2e5b901a4d7f6c8e2b508", "bt2.archive.org"),
+            name: "/Users/user/Downloads/Smithsonian_Open_Access_3D_Scans_Pack_01.zip",
+            status: "Complete",
+            done: 9_395_000_000,
+            total: 9_395_000_000,
+            sent: 9_770_000_000,
+            finished: true,
+            tracker: "udp://bt2.archive.org:6969/announce",
+            added: now - 18 * 86_400,
+        },
+        Update {
+            key: 12,
+            token: "a1b2c3d4e5f60718293a4b5c6d7e8f0c",
+            link: showcase_magnet("0b4e7a1f30c6d829b0e4a7f103c6d8b2e0a4f70a", "tracker.opentrackr.org"),
+            name: "/Users/user/Downloads/Library_of_Congress_Folk_Recordings_1939.flac",
+            status: "Tracker timeout",
+            done: 449_000_000,
+            total: 1_954_000_000,
+            finished: true,
+            failed: true,
+            tracker: "udp://tracker.opentrackr.org:6969/announce",
+            added: now - 3 * 86_400,
+        },
+    ]
+
+    let meta: Vec<Member> = [
+        Member { relative: "Big_Buck_Bunny_4K_60fps.mkv", length: 6_720_000_000 },
+        Member { relative: "Subtitles/en.srt", length: 92_000 },
+        Member { relative: "Subtitles/es.srt", length: 88_000 },
+        Member { relative: "LICENSE-CC-BY.txt", length: 14_000 },
+        Member { relative: "Extras/Poster_4K.png", length: 172_806_000 },
+    ]
+
+    let s = Desktop {
+        now_sec: now,
+        free: 248_000_000_000,
+        directory: "/Users/user/Downloads",
+        target: "/Users/user/Downloads",
+        prefs: Preferences {
+            folder: "/Users/user/Downloads",
+            compact: true,
+            dht: true,
+            port: 6881,
+            ratio: 150,
+            idle: 60,
+            theme: 0,
+            width: 1180,
+            height: 740,
+        },
+        selected: [bbb_tok.clone()],
+        anchor: bbb_tok.clone(),
+        inspect: true,
+        tab: 0,
+        sort: 3,
+        reverse: false,
+        show_added: true,
+        show_tracker: false,
+        metadata: move meta,
+        down_history: move total_down_hist,
+        up_history: move total_up_hist,
+        rows: move rows,
+    }
+
+    if view == "light" {
+        s.prefs.theme = 1
+    } else if view == "list" {
+        s.inspect = false
+        s.show_tracker = true
+    } else if view == "expanded" {
+        s.deck_expanded = true
+    } else if view == "files" {
+        s.tab = 1
+        s.deck_expanded = true
+        s.rows[0].paused = true
+        s.rows[0].rate = 0
+        s.rows[0].upload = 0
+        s.rows[0].peers = 0
+        s.rows[0].status = "Paused"
+    } else if view == "peers" {
+        s.tab = 2
+    } else if view == "bw" {
+        s.popover = "bw"
+        s.menu_x = 212.0
+        s.menu_y = 44.0
+        s.prefs.down = 10_240
+    } else if view == "tracker" {
+        s.popover = "tracker"
+        s.menu_x = 468.0
+        s.menu_y = 82.0
+    } else if view == "bulk" {
+        s.selected = [bbb_tok.clone(), deb_tok.clone(), apollo_tok.clone()]
+    } else if view == "settings" {
+        s.panel = "settings"
+    } else if view == "review" {
+        s.panel = "review"
+        s.draft = Update {
+            key: 0,
+            link: showcase_magnet("8a4f2c9e10b7d3e5f1a209c84b6e3d7a1c5f9e20", "tracker.opentrackr.org"),
+            total: 6_893_000_000,
+            priority: [0],
+            omitted: [2],
+        }
+    } else if view == "empty" {
+        s.rows.clear()
+        s.selected.clear()
+        s.inspect = false
+        s.down_history.clear()
+        s.up_history.clear()
+    }
+    s
+}
+
+priv fn render_screenshot(move s: Desktop, path: str, w: f32, h: f32) -> bool needs { ui.WindowHost } {
+    let theme = if s.prefs.theme == 1 { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
+    let sh = ui.Window.open(w, h, "Transfusion", theme, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    if !sh.is_open() { return false }
+    defer sh.close()
+    let scene = ui.Scene.open<Action>(256u64, w, h)
+    let app = ShowcaseApp { state: move s }
+    let kind = scene.step_host(app, mut sh)
+    let _ = sh.present(mut scene, kind, true)
+    sh.screenshot(path)
+}
+
+priv fn screenshot_cli(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if args[0] == "--screenshot-all" {
+        let dir = if args.len() > 1 { args[1].clone() } else { "screenshots" }
+        std.sys.Fs.make_dir_all(dir)?
+        let views: Vec<str> = ["default", "light", "list", "expanded", "files", "bw", "bulk", "settings", "review"]
+        for view in views {
+            let out = std.path.join(dir, "$view.png")
+            let s = showcase_state(view)
+            let ok = render_screenshot(move s, out, 1180.0, 740.0)
+            if !ok {
+                std.sys.Stdio.eprintln("Failed to capture $out")
+                return 1
+            }
+            std.sys.Stdio.write_out("Saved $out\n")?
+        }
+        return 0
+    }
+
+    let path = if args.len() > 1 { args[1].clone() } else { "screenshot.png" }
+    let view = if args.len() > 2 { args[2].clone() } else { "default" }
+    let w = if args.len() > 3 { std.num.clamp(std.num.parse_u64(args[3]) ?? 1180, 900, 3840).to_f32() } else { 1180.0f32 }
+    let h = if args.len() > 4 { std.num.clamp(std.num.parse_u64(args[4]) ?? 740, 600, 2160).to_f32() } else { 740.0f32 }
+    let s = showcase_state(view)
+    if !render_screenshot(move s, path, w, h) {
+        std.sys.Stdio.eprintln("Failed to capture screenshot to $path")
+        return 1
+    }
+    std.sys.Stdio.write_out("Saved $path ($view)\n")?
+    0
+}
+
+test "showcase fixture covers all transfer states and renders cleanly" {
+    for view in ["default", "light", "list", "expanded", "files", "peers", "bw", "tracker", "bulk", "settings", "review", "empty"] {
+        let s = showcase_state(view)
+        let v = ui.View.new<Action>(256, 1180.0, 740.0)
+        draw(s, mut v)
+        assert v.node_count() > 20
+        if view == "default" {
+            let counts = Vec.filled<u64>(7, 0)
+            counts[0] = s.rows.len()
+            for r in s.rows {
+                counts[group(r)] += 1
+                if is_active_row(r) { counts[6] += 1 }
+            }
+            // All filter buckets (All, Down, Paused, Done, Seed, Err, Active) must be populated
+            for c in counts { assert c > 0 }
+            let has_stalled = for r in s.rows { if is_stalled(r) { break true } } else { false }
+            assert has_stalled
+        }
+    }
+}
