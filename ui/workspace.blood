@@ -199,6 +199,7 @@ priv struct RowStyles {
     dot_quiet: ui.StyleId
     dot_muted: ui.StyleId
     quick_btn: ui.StyleId
+    quick_icon: ui.StyleId
     name_sel: ui.StyleId
     name_active: ui.StyleId
     name_idle: ui.StyleId
@@ -242,11 +243,8 @@ priv fn make_row_styles(mut v: ui.View<Action>) -> RowStyles needs { Palette } {
         dot_amber: v.style(ui.Style { bg: .Some(rgb(AMBER)), radius: 3.0 }),
         dot_quiet: v.style(ui.Style { bg: .Some(rgb(BORDER_STRONG)), radius: 3.0 }),
         dot_muted: v.style(ui.Style { bg: .Some(rgb(INK3)), radius: 3.0 }),
-        quick_btn: v.style(ui.Style {
-            text_align: .Some(.Center), radius: 4.0, pad: ui.Insets.zero(),
-            bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(SURFACE_HOVER)),
-            ..font(11.0, ui.FACE_SEMIBOLD, INK1)
-        }),
+        quick_btn: v.style(ui.Style { radius: 5.0, bg: .Some(rgb(SURFACE)) }),
+        quick_icon: v.style(font(14.0, ui.FACE_SEMIBOLD, INK1)),
         name_sel: v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)),
         name_active: v.style(font(13.0, ui.FACE_MEDIUM, INK1)),
         name_idle: v.style(font(13.0, ui.FACE_REGULAR, INK2)),
@@ -295,20 +293,25 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
 
     v.col_ix(row.key, ui.Box { gap: 0.0 }) { mut v =>
         v.row("row", ui.Box { h: .Fixed(row_h), align: .Center, gap: 10.0, style: bg_st, pad: ui.Insets { left: 0.0, right: 14.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-            let hovered = v.is_hovered(v.scope_id())
+            let hovered = v.hover_within(v.scope_id())
 
             // Left 2.5px status edge rail
             v.rect("rail", ui.Box { w: .Fixed(2.5), h: .Fill, style: rail_st })
 
-            // Name column (Fill) with hover-reveal inline Play/Pause
-            v.row("name-cell", ui.Box { w: .Fill, align: .Center, gap: 7.0, pad: ui.Insets { left: 1.5, right: 0.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-                if hovered && can_toggle {
-                    v.button_box("qtoggle", if is_play { "▶" } else { "⏸" }, .Fixed(18.0), .Fixed(18.0), rs.quick_btn, .QuickToggle(row.key))
-                } else {
-                    v.row("dot-slot", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), align: .Center, justify: .Center }) { mut v =>
+            v.row("name-cell", ui.Box { w: .Fill, h: .Fixed(row_h), align: .Center, gap: 5.0 }) { mut v =>
+                // Keep the target mounted as the pointer moves from the row to the control.
+                let reveal = hovered && can_toggle
+                v.row("qtoggle", ui.Box { w: .Fixed(32.0), h: .Fixed(row_h), align: .Center, justify: .Center }) { mut v =>
+                    if reveal {
+                        let highlight = if v.is_hovered(v.scope_id()) { rs.quick_btn } else { ui.StyleId.none() }
+                        v.row("face", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: highlight }) { mut v =>
+                            v.text("icon", if is_play { "▶" } else { "⏸" }, rs.quick_icon)
+                        }
+                    } else {
                         v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: dot_st })
                     }
                 }
+                if can_toggle { v.on_click(.QuickToggle(row.key)) }
 
                 if s.prefs.compact {
                     v.row("dense-name", ui.Box { w: .Fill, align: .Center, gap: 7.0 }) { mut v =>
@@ -670,6 +673,51 @@ test "row clicks select across the full width and anchor the context menu at the
             let _ = edge.step_with(s, mut sh, ui.OutlineText {}, draw)
             let .Some(flipped) = edge.rect_of(card) else { assert false; return }
             assert flipped.x + flipped.w == s.menu_x && flipped.y + flipped.h == s.menu_y
+        }
+    }
+}
+
+test "inline pause and resume stay clickable across hover changes without selecting the row" {
+    provide { std.sys.Host, Cocoa } {
+        provide { std.sys.MemFs } {
+            for compact in [true, false] {
+                let jobs = std.sync.Channel.new<Job>(0)
+                defer std.sync.Channel.release(move jobs)
+                let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+                defer std.sync.Shared.release_mutex(move live)
+                let s = Desktop { file: "list", prefs: Preferences { compact }, serial: 1, running: 1,
+                    rows: [Update { key: 1, token: "item", name: "Sample", status: "Queued",
+                        link: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789" }] }
+                std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, false) }
+                let scene = ui.Scene.open<Action>(256, 1080.0, 714.0)
+                let sh = ui.Window.headless(.Dark)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                let list = ui.Id.root().child("root").child("deck-app").child("transfers")
+                let target = list.index(1).child("row").child("name-cell").child("qtoggle")
+                let .Some(rect) = scene.rect_of(target) else { assert false; return }
+                assert rect.w == 32.0 && rect.h == (if compact { 28.0 } else { 42.0 })
+                for pause in [true, false] {
+                    let x = if pause { rect.x + 2.0 } else { rect.x + rect.w - 2.0 }
+                    let y = if pause { rect.y + 2.0 } else { rect.y + rect.h - 2.0 }
+                    let events: Vec<ui.Input> = [.Move { x: 200.0, y }, .Move { x, y }, .Down { x, y }, .Up { x, y }]
+                    for ev in events {
+                        scene.input_with(mut s, ev, draw, { mut state, move msg, move cmds =>
+                            act(mut state, move msg, jobs, live)
+                            cmds
+                        })
+                        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                        if ev is .Move {
+                            let face = target.child("face")
+                            assert scene.rect_of(face.child("icon")).is_some()
+                            let .Some(box) = scene.rect_of(face) else { assert false; return }
+                            assert box.w == 22.0 && box.h == 22.0
+                            assert box.x == rect.x + 5.0 && box.y == rect.y + (rect.h - 22.0) / 2.0
+                        }
+                    }
+                    assert s.rows[0].paused == pause && s.selected.is_empty()
+                }
+                assert jobs.try_recv().is_ok() && jobs.try_recv().is_err()
+            }
         }
     }
 }
