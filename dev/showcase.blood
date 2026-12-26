@@ -306,6 +306,13 @@ priv fn showcase_state(view: str) -> Desktop {
 
     if view == "light" {
         s.prefs.theme = 1
+    } else if view == "system-light" {
+        // Exercise the light palette on a window created with dark control defaults.
+        s.prefs.theme = 2
+        s.system_light = true
+        s.prefs.compact = false
+        s.tab = 1
+        s.deck_expanded = true
     } else if view == "list" {
         s.inspect = false
         s.show_tracker = true
@@ -332,6 +339,12 @@ priv fn showcase_state(view: str) -> Desktop {
         s.menu_y = 82.0
     } else if view == "bulk" {
         s.selected = [bbb_tok.clone(), deb_tok.clone(), apollo_tok.clone()]
+    } else if view == "new" || view == "remove" {
+        s.panel = view.clone()
+    } else if view == "context" || view == "columns" {
+        s.popover = view.clone()
+        s.menu_x = 450.0
+        s.menu_y = 140.0
     } else if view == "settings" {
         s.panel = "settings"
     } else if view == "update" {
@@ -402,7 +415,7 @@ priv fn screenshot_cli(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, 
 }
 
 test "showcase fixture covers all transfer states and renders cleanly" {
-    for view in ["default", "light", "list", "expanded", "files", "peers", "bw", "tracker", "bulk", "settings", "review", "empty"] {
+    for view in ["default", "light", "system-light", "new", "remove", "context", "columns", "update", "list", "expanded", "files", "peers", "bw", "tracker", "bulk", "settings", "review", "empty"] {
         let s = showcase_state(view)
         let v = ui.View.new<Action>(256, 1180.0, 740.0)
         draw(s, mut v)

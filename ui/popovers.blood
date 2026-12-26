@@ -1,5 +1,9 @@
 namespace perfusion
 
+priv const COLUMN_MENU_W: f32 = 200.0
+priv const MENU_GAP: f32 = 6.0
+priv const MENU_ROW_H: f32 = 30.0
+
 // PURE PKG/UI FLOATING POPOVERS (Zero native NSMenu!)
 priv fn pop_shell(mut v: ui.View<Action>, key: str, x: f32, y: f32, w: f32, est_h: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
     let vw = std.num.max(320.0, v.width())
@@ -21,7 +25,7 @@ priv fn pop_shell(mut v: ui.View<Action>, key: str, x: f32, y: f32, w: f32, est_
             v.spacer("pop-top", .Fixed(1.0), .Fixed(top))
             v.row("pop-row", ui.Box { h: .Hug }) { mut v =>
                 v.spacer("pop-left", .Fixed(left), .Fixed(1.0))
-                v.col("pop-card", ui.Box { w: .Fixed(w), h: .Hug, style: card_st, gap: 6.0 }.with_pad_all(8.0)) { mut v =>
+                v.col("pop-card", ui.Box { w: .Fixed(w), h: .Hug, style: card_st, gap: MENU_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     body(mut v)
                 }
                 v.spacer("pop-right", .Fill, .Fixed(1.0))
@@ -35,16 +39,16 @@ priv fn cap_chip(mut v: ui.View<Action>, key: str, label_txt: str, active: bool,
     let bg = if active { if upload { GREEN_SOFT } else { ROSE_SOFT } } else { SURFACE }
     let ink = if active { if upload { GREEN } else { ROSE } } else { INK2 }
     let st = v.style(ui.Style {
-        text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(4.0, 0.0),
-        bg: .Some(rgb(bg)), hover_bg: .Some(rgb(SURFACE_HOVER)),
+        text_align: .Some(.Center), radius: 6.0, pad: ui.Insets.xy(4.0, 5.0),
+        bg: .Some(rgb(bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
         ..font_tnum(11.0, ui.FACE_MEDIUM, ink, .Center)
     })
-    v.button_box(key, label_txt, .Fill, .Fixed(24.0), st, .SetCap { upload, rate })
+    v.button_box(key, label_txt, .Fill, .Fixed(30.0), st, .SetCap { upload, rate })
 }
 
 priv fn menu_row(mut v: ui.View<Action>, key: str, label_txt: str, hint_txt: str, color: u32, move action: Action) needs { Palette } {
     let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(BORDER_STRONG)) })
-    v.row(key, ui.Box { h: .Fixed(26.0), align: .Center, style: st }.with_pad_xy(8.0, 0.0)) { mut v =>
+    v.row(key, ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
         v.text("l", label_txt, v.style(font(13.0, if color == ROSE { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, color)))
         space(mut v)
         if !hint_txt.is_empty() {
@@ -56,56 +60,62 @@ priv fn menu_row(mut v: ui.View<Action>, key: str, label_txt: str, hint_txt: str
 
 priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     if s.popover == "bw" {
-        pop_shell(mut v, "bw-pop", s.menu_x, s.menu_y, 316.0, 210.0) { mut v =>
-            v.row("bw-head", ui.Box { align: .Center }) { mut v =>
-                v.text("bw-t", "Bandwidth Limits", v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
-                space(mut v)
-                v.text("bw-s", "Global cap", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
-            }
-            v.text("dl-l", "Download limit", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-            v.row("dl-chips", ui.Box { gap: 4.0 }) { mut v =>
-                cap_chip(mut v, "d0", "Unlim", s.prefs.down == 0, false, 0)
-                cap_chip(mut v, "d10", "10 M/s", s.prefs.down == 10240, false, 10240)
-                cap_chip(mut v, "d5", "5 M/s", s.prefs.down == 5120, false, 5120)
-                cap_chip(mut v, "d1", "1 M/s", s.prefs.down == 1024, false, 1024)
-                cap_chip(mut v, "d512", "512 K/s", s.prefs.down == 512, false, 512)
-            }
-            v.text("ul-l", "Upload limit", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-            v.row("ul-chips", ui.Box { gap: 4.0 }) { mut v =>
-                cap_chip(mut v, "u0", "Unlim", s.prefs.up == 0, true, 0)
-                cap_chip(mut v, "u5", "5 M/s", s.prefs.up == 5120, true, 5120)
-                cap_chip(mut v, "u2", "2 M/s", s.prefs.up == 2048, true, 2048)
-                cap_chip(mut v, "u512", "512 K/s", s.prefs.up == 512, true, 512)
-            }
-            rule(mut v, "bw-sep", BORDER)
-            let sched_on = s.prefs.start != s.prefs.end
-            v.row("sched-row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                v.col("sched-info", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                    v.text("sc-t", "Scheduled cap", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
-                    v.text("sc-s", if sched_on { "${s.prefs.start}:00 → ${s.prefs.end}:00 local" } else { "Disabled (click to toggle)" }, v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
+        pop_shell(mut v, "bw-pop", s.menu_x, s.menu_y, 396.0, 256.0) { mut v =>
+            v.col("bw-content", ui.Box { gap: SECTION_GAP }) { mut v =>
+                v.row("bw-head", ui.Box { align: .Center }) { mut v =>
+                    v.text("bw-t", "Bandwidth Limits", v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
+                    space(mut v)
+                    v.text("bw-s", "Global cap", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                 }
-                toggle_pill(mut v, "sc-tog", sched_on, AMBER, .Command("sched-toggle"))
+                v.col("dl-group", ui.Box { gap: ITEM_GAP }) { mut v =>
+                    v.text("dl-l", "Download limit", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.row("dl-chips", ui.Box { gap: ITEM_GAP }) { mut v =>
+                        cap_chip(mut v, "d0", "Unlimited", s.prefs.down == 0, false, 0)
+                        cap_chip(mut v, "d10", "10 M/s", s.prefs.down == 10240, false, 10240)
+                        cap_chip(mut v, "d5", "5 M/s", s.prefs.down == 5120, false, 5120)
+                        cap_chip(mut v, "d1", "1 M/s", s.prefs.down == 1024, false, 1024)
+                        cap_chip(mut v, "d512", "512 K/s", s.prefs.down == 512, false, 512)
+                    }
+                }
+                v.col("ul-group", ui.Box { gap: ITEM_GAP }) { mut v =>
+                    v.text("ul-l", "Upload limit", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.row("ul-chips", ui.Box { gap: ITEM_GAP }) { mut v =>
+                        cap_chip(mut v, "u0", "Unlimited", s.prefs.up == 0, true, 0)
+                        cap_chip(mut v, "u5", "5 M/s", s.prefs.up == 5120, true, 5120)
+                        cap_chip(mut v, "u2", "2 M/s", s.prefs.up == 2048, true, 2048)
+                        cap_chip(mut v, "u512", "512 K/s", s.prefs.up == 512, true, 512)
+                    }
+                }
+                rule(mut v, "bw-sep", BORDER)
+                let sched_on = s.prefs.start != s.prefs.end
+                v.row("sched-row", ui.Box { align: .Center, gap: ITEM_GAP }) { mut v =>
+                    v.col("sched-info", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                        v.text("sc-t", "Scheduled cap", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                        v.text("sc-s", if sched_on { "${s.prefs.start}:00 → ${s.prefs.end}:00 local" } else { "Disabled (click to toggle)" }, v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
+                    }
+                    toggle_pill(mut v, "sc-tog", sched_on, AMBER, .Command("sched-toggle"))
+                }
             }
         }
     } else if s.popover == "tracker" {
         let trackers = tracker_counts(s)
-        pop_shell(mut v, "tracker-pop", s.menu_x, s.menu_y, 236.0, 270.0) { mut v =>
+        pop_shell(mut v, "tracker-pop", s.menu_x, s.menu_y, 268.0, 320.0) { mut v =>
             let all_on = s.tracker_filter.is_empty()
             let all_st = v.style(ui.Style { radius: 6.0, bg: if all_on { .Some(rgb(ROSE_SOFT)) } else { .None }, hover_bg: .Some(rgb(SURFACE)) })
-            v.row("tr-all", ui.Box { h: .Fixed(26.0), align: .Center, style: all_st }.with_pad_xy(8.0, 0.0)) { mut v =>
+            v.row("tr-all", ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: all_st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
                 v.text("tr-al", "All trackers", v.style(font(13.0, if all_on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if all_on { ROSE } else { INK1 })))
                 space(mut v)
                 v.text("tr-ac", "${s.rows.len()}", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
             }
             v.on_click(.Tracker(""))
             rule(mut v, "tr-sep", BORDER)
-            v.scroll("tr-list", ui.Box { h: .Hug, max_h: 220.0, gap: 2.0 }) { mut v =>
+            v.scroll("tr-list", ui.Box { h: .Hug, max_h: 240.0, gap: 4.0 }) { mut v =>
                 for i in 0..trackers.len() {
                     let host = trackers[i].0
                     let cnt = trackers[i].1
                     let on = s.tracker_filter == host
                     let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(BLUE_SOFT)) } else { .None }, hover_bg: .Some(rgb(SURFACE)) })
-                    v.row_ix(i, ui.Box { h: .Fixed(26.0), align: .Center, style: st }.with_pad_xy(8.0, 0.0)) { mut v =>
+                    v.row_ix(i, ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
                         v.text_box("h", host, .Fill, .Fixed(18.0), v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { BLUE } else { INK2 })))
                         v.text("c", "$cnt", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
                     }
@@ -114,15 +124,17 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             }
         }
     } else if s.popover == "columns" {
-        pop_shell(mut v, "col-pop", s.menu_x, s.menu_y, 184.0, 104.0) { mut v =>
-            v.text("cm-h", "OPTIONAL COLUMNS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+        pop_shell(mut v, "col-pop", s.menu_x, s.menu_y, COLUMN_MENU_W, 124.0) { mut v =>
+            v.row("cm-head", ui.Box {}.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
+                v.text("cm-h", "OPTIONAL COLUMNS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+            }
             menu_row(mut v, "cm-add", "Added date", if s.show_added { "✓" } else { "" }, INK1, .Command("col-added"))
             menu_row(mut v, "cm-tr", "Tracker host", if s.show_tracker { "✓" } else { "" }, INK1, .Command("col-tracker"))
         }
     } else if s.popover == "context" {
         // Keep a corner at the pointer when the menu would cross a window edge.
-        let w: f32 = 204.0
-        let h: f32 = 9.0 * 26.0 + 2.0 + 10.0 * 6.0 + 16.0
+        let w: f32 = 224.0
+        let h: f32 = 9.0 * MENU_ROW_H + 2.0 + 10.0 * MENU_GAP + 2.0 * PANEL_INSET
         let x = if s.menu_x + w + 12.0 > v.width() { s.menu_x - w } else { s.menu_x }
         let y = if s.menu_y + h + 12.0 > v.vp().h && s.menu_y >= h + 12.0 { s.menu_y - h } else { s.menu_y }
         pop_shell(mut v, "ctx-pop", x, y, w, h) { mut v =>
@@ -154,7 +166,7 @@ priv fn toast_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         v.spacer("t-top", .Fixed(1.0), .Fill)
         v.row("t-row", ui.Box { h: .Hug }) { mut v =>
             space(mut v)
-            v.row("toast", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 8.0, style: pill_st }.with_pad_xy(12.0, 0.0)) { mut v =>
+            v.row("toast", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: ITEM_GAP, style: pill_st }.with_pad_xy(12.0, 0.0)) { mut v =>
                 v.rect("tdot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
                 v.text("tmsg", s.hint, v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
             }

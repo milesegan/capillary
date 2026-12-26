@@ -23,6 +23,14 @@ priv fn toast(mut s: Desktop, msg: str) {
     s.toast_until = std.num.max(1, s.now_sec) + 4
 }
 
+priv fn handle_ui(mut s: Desktop, move action: Action, mut cmds: ui.Cmds<Action>, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
+    needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let opening = s.panel != "new"
+    let focus = action is .Command("focus-magnet")
+    if !focus { act(mut s, move action, jobs, live) }
+    if s.panel == "new" && (opening || focus) { cmds.focus(magnet_input_id()) }
+}
+
 priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.locked { return }

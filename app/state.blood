@@ -462,6 +462,13 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Update>, jobs: std.sync.
     changed
 }
 
+// Native menu actions and incoming URLs run outside UI dispatch. Wait
+// for the next draw to register the field before requesting focus.
+priv fn defer_magnet_focus(mut runner: ui.app.Runner<u64, Action>, mut s: Desktop) needs { ui.WindowHost } {
+    let _ = runner.send(mut s, 1, .Command("focus-magnet"),
+        { mut _state, move msg, mut cmds => cmds.after(std.time.Duration { ns: 0 }, move msg) })
+}
+
 priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>, update_events: std.sync.Channel<UpdateEvent>) -> u8 needs { Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(support)?
     let s = Desktop { file: std.path.join(support, "transfers.json"), directory: dir.clone() }
@@ -517,7 +524,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                 let more = runner.next(mut s,
                     { _state, mut shell => shell.window(1, "Perfusion", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
                     { _id, state, mut v => draw(state, mut v) },
-                    { mut state, move action, mut _cmds => act(mut state, move action, jobs, live) })
+                    { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, jobs, live) })
                 std.sync.Shared.with_mutex(budget) { mut b => b.prefs = s.prefs.clone() }
                 if !more || runner.open_count() == 0 { break }
                 if s.updater.request_check {
@@ -541,6 +548,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     s.prefs.width = std.num.max(900, win.w.to_u64())
                     s.prefs.height = std.num.max(600, win.h.to_u64())
                 }
+                let had_magnet = s.panel == "new"
                 let box = inbox()
                 while call(box, c"count") > 0 {
                     let op = string_value(call(box, c"firstObject"))
@@ -559,6 +567,9 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                         s.target = s.prefs.folder.clone()
                     }
                     runner.invalidate_all()
+                }
+                if !had_magnet && s.panel == "new" {
+                    defer_magnet_focus(mut runner, mut s)
                 }
                 let now = std.sys.Clock.wall().ns.to_u64() / 1000000000
                 if now != tick {
@@ -866,4 +877,34 @@ test "missing metadata after resolution fails without looping through discovery"
     assert updates.try_send(Update { key: 1, paused: true, name: "file", total: 3 }).is_ok()
     provide { std.sys.MemFs } { assert drain(mut s, updates, jobs, live) }
     assert s.rows[0].failed && s.running == 0 && jobs.try_recv().is_err()
+}
+
+test "native Add Magnet menu accepts the first typed character after opening" {
+    provide { std.sys.Host, Cocoa, ui.WindowHost } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            let s = Desktop { file: "list" }
+            let runner = ui.app.Runner.open_headless<u64, Action>()
+            defer runner.close()
+            runner.set_idle_wait_ms(0)
+            for turn in 0..3 {
+                let more = runner.next(mut s,
+                    { _state, mut shell => shell.window(1, "Perfusion", 1080.0, 714.0) },
+                    { _id, state, mut v => draw(state, mut v) },
+                    { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, jobs, live) })
+                assert !runner.has_open_error(1)
+                assert more
+                if turn == 0 {
+                    act(mut s, .Command("new"), jobs, live)
+                    runner.invalidate_all()
+                    defer_magnet_focus(mut runner, mut s)
+                    assert runner.with_window(1, { mut sh => assert sh.post_event(ui.engine.EV_TEXT, 0, 0, 109) })
+                }
+            }
+            assert s.input == "m"
+        }
+    }
 }

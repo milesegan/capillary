@@ -8,7 +8,8 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
     let row_st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
     let dir_st = v.style(ui.Style {
         text_align: .Some(.Left), pad: ui.Insets.xy(6.0, 0.0),
-        hover_bg: .Some(rgb(SURFACE)), radius: 5.0, ..font(13.0, ui.FACE_MEDIUM, INK2)
+        radius: 5.0, color: .Some(rgb(INK2)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        ..panel_button_style()
     })
     let shown = Set.new<str>()
     for i in 0..s.metadata.len() {
@@ -19,7 +20,7 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
             folder.push("/${chunks[j]}")
             if shown.insert(folder.clone()) {
                 let closed = s.collapsed.contains(folder)
-                v.button_box("dir$folder", if closed { "▸  ${chunks[j]}" } else { "▾  ${chunks[j]}" }, .Fill, .Fixed(24.0), dir_st, .Command("folder:$folder"))
+                v.button_box("dir$folder", if closed { "▸  ${chunks[j]}" } else { "▾  ${chunks[j]}" }, .Fill, .Fixed(26.0), dir_st, .Command("folder:$folder"))
             }
             if s.collapsed.contains(folder) { break true }
         } else { false }
@@ -27,7 +28,7 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
         if hidden || item.padding { continue }
         let skipped = r.omitted.contains(i)
         let high = r.priority.contains(i)
-        v.row_ix(i, ui.Box { h: .Fixed(28.0), align: .Center, gap: 8.0, style: row_st }.with_pad_xy(8.0, 0.0)) { mut v =>
+        v.row_ix(i, ui.Box { h: .Fixed(32.0), align: .Center, gap: CONTROL_GAP, style: row_st }.with_pad_xy(10.0, 0.0)) { mut v =>
             let indent = (chunks.len() - 1).to_f64().to_f32() * 10.0
             if indent > 0.0 { v.spacer("ind", .Fixed(indent), .Fixed(1.0)) }
             v.text_box("file", chunks[chunks.len() - 1], .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_REGULAR, if skipped { INK3 } else { INK1 })))
@@ -37,10 +38,10 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
                 let p_lbl = if skipped { "Skip" } else if high { "High" } else { "Normal" }
                 let p_st = v.style(ui.Style {
                     text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0),
-                    bg: .Some(rgb(p_bg)), hover_bg: .Some(rgb(SURFACE_HOVER)),
+                    bg: .Some(rgb(p_bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
                     ..font(11.0, ui.FACE_MEDIUM, p_ink)
                 })
-                v.button_box("file:$i", p_lbl, .Fixed(56.0), .Fixed(20.0), p_st, .Command("file:$i"))
+                v.button_box("file:$i", p_lbl, .Fixed(62.0), .Fixed(22.0), p_st, .Command("file:$i"))
             }
             v.text_box("size", amount(item.length), .Fixed(80.0), .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
             let pct = if item.length == 0 || (r.finished && !r.failed) { 100 } else { completed * 100 / item.length }
@@ -49,12 +50,13 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
     }
 }
 
-// DOCKED TELEMETRY INSPECTOR DECK (172px Peek / 296px Expanded)
+// DOCKED TELEMETRY INSPECTOR DECK
 priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let multi = s.selected.len() > 1
     let sel = chosen(s)
     if !multi && sel.is_none() { return }
-    let deck_h = if s.deck_expanded { 296.0f32 } else { 172.0f32 }
+    // Preserve space for the transfer list in short windows.
+    let deck_h = if s.deck_expanded { std.num.clamp(v.vp().h - 300.0, 296.0, 340.0) } else { 204.0f32 }
     let panel_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
     let seg_wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
@@ -64,16 +66,16 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 
     rule(mut v, "deck-top", BORDER_STRONG)
     v.col("deck", ui.Box { h: .Fixed(deck_h), style: panel_st, gap: 0.0 }) { mut v =>
-        // Deck header bar (34px)
-        v.row("deck-head", ui.Box { h: .Fixed(34.0), align: .Center, gap: 10.0, style: head_st }.with_pad_xy(14.0, 0.0)) { mut v =>
+        // Deck header bar
+        v.row("deck-head", ui.Box { h: .Fixed(42.0), align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
             let heading = if multi { "${s.selected.len()} transfers selected" } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
             v.text_box("dk-title", heading, .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
 
             if !multi {
-                v.row("dk-tabs", ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
+                v.row("dk-tabs", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 2.0, style: seg_wrap }.with_pad_all(2.0)) { mut v =>
                     for j in 0..tabs.len() {
                         let on = s.tab == j
-                        v.row_ix(j, ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(8.0, 0.0)) { mut v =>
+                        v.row_ix(j, ui.Box { w: .Hug, h: .Fixed(24.0), align: .Center, style: if on { seg_on } else { seg_off } }.with_pad_xy(10.0, 0.0)) { mut v =>
                             v.text("t", tabs[j], v.style(font(11.0, ui.FACE_MEDIUM, if on { INK1 } else { INK3 })))
                         }
                         v.on_click(.Tab(j))
@@ -91,11 +93,11 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
             }
             let exp_st = v.style(ui.Style {
-                text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(8.0, 0.0),
+                text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(10.0, 2.0),
                 bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
                 ..font(11.0, ui.FACE_MEDIUM, INK2)
             })
-            v.button_box("dk-exp", if s.deck_expanded { "Peek ▾" } else { "Expand ▴" }, .Hug, .Fixed(22.0), exp_st, .Command("expand-deck"))
+            v.button_box("dk-exp", if s.deck_expanded { "Peek ▾" } else { "Expand ▴" }, .Hug, .Fixed(26.0), exp_st, .Command("expand-deck"))
         }
         rule(mut v, "deck-hrule", BORDER)
 
@@ -115,7 +117,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 total_sent += r.sent
             }
             v.row("deck-multi", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-                v.col("m-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                v.col("m-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("ml-h", "SELECTION TOTALS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     kv_row(mut v, "ms-c", "Transfers", "${s.selected.len()}", INK1, false)
                     kv_row(mut v, "ms-b", "Combined", "${amount(total_done)} / ${amount(total_size)}", INK1, false)
@@ -123,7 +125,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     kv_row(mut v, "ms-u", "Uploaded", amount(total_sent), GREEN, false)
                 }
                 v.rect("ms-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
-                v.scroll("m-mid", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }.with_pad_all(12.0)) { mut v =>
+                v.scroll("m-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("mm-h", "SELECTED ITEMS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     for i in 0..s.rows.len() {
                         if s.selected.contains(s.rows[i].token) {
@@ -132,15 +134,15 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     }
                 }
                 v.rect("ms-v2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
-                v.col("m-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                v.col("m-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("mr-h", "BULK ACTIONS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                    v.row("mr-1", ui.Box { gap: 6.0 }) { mut v =>
-                        pill_btn(mut v, "ma-start", "Start all", .Fill, 26.0, SURFACE, INK1, 0, .Command("start"))
-                        pill_btn(mut v, "ma-pause", "Pause all", .Fill, 26.0, SURFACE, INK1, 0, .Command("pause"))
+                    v.row("mr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
+                        pill_btn(mut v, "ma-start", "Start all", .Fill, 28.0, SURFACE, INK1, 0, .Command("start"))
+                        pill_btn(mut v, "ma-pause", "Pause all", .Fill, 28.0, SURFACE, INK1, 0, .Command("pause"))
                     }
-                    v.row("mr-2", ui.Box { gap: 6.0 }) { mut v =>
-                        pill_btn(mut v, "ma-seed", "Toggle seed", .Fill, 26.0, SURFACE, GREEN, 0, .Command("toggle-seed"))
-                        pill_btn(mut v, "ma-rem", "Remove", .Fill, 26.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
+                    v.row("mr-2", ui.Box { gap: ITEM_GAP }) { mut v =>
+                        pill_btn(mut v, "ma-seed", "Toggle seed", .Fill, 28.0, SURFACE, GREEN, 0, .Command("toggle-seed"))
+                        pill_btn(mut v, "ma-rem", "Remove", .Fill, 28.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
                     }
                 }
             }
@@ -154,13 +156,13 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 
             v.row("deck-single", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 // Left Pane: Live Canvas Trace + Piece Map
-                v.col("dk-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                v.col("dk-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.row("dl-head", ui.Box { align: .Center }) { mut v =>
                         v.text("dl-lbl", if r.seeding { "Upload rate" } else { "Download rate" }, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         space(mut v)
                         v.text("dl-val", if r.seeding { rate_full(r.upload) } else { rate_full(r.rate) }, v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, accent, .Right)))
                     }
-                    single_sparkline(mut v, "deck-spark", r.history, 256.0, chart_h, accent)
+                    single_sparkline(mut v, "deck-spark", r.history, 280.0 - 2.0 * PANEL_INSET, chart_h, accent)
                     v.spacer("dl-gap", .Fixed(1.0), .Fill)
                     v.row("pm-head", ui.Box { align: .Center }) { mut v =>
                         v.text("pm-l", "Piece map", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
@@ -173,7 +175,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.rect("dk-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
 
                 // Center Pane: Tabbed Details
-                v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     if s.tab == 0 {
                         kv_row(mut v, "ov-st", "Status", r.status, accent, false)
                         kv_row(mut v, "ov-pr", "Verified", "${amount(r.done)} / ${amount(r.total)}   ·   ETA ${eta(r)}", INK1, false)
@@ -219,7 +221,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                         setting(mut v, "Upload KiB/s", "row_up", "${r.up_limit}")
                         setting(mut v, "Seed ratio (%)", "row_ratio", "${r.ratio}")
                         if r.finished && !r.failed {
-                            pill_btn(mut v, "toggle-seed", if r.seeding { "Stop seeding" } else { "Start seeding" }, .Hug, 26.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK1 } else { GREEN }, 0, .Command("toggle-seed"))
+                            pill_btn(mut v, "toggle-seed", if r.seeding { "Stop seeding" } else { "Start seeding" }, .Hug, 28.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK1 } else { GREEN }, 0, .Command("toggle-seed"))
                         }
                     }
                 }
@@ -227,25 +229,25 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.rect("dk-v2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
 
                 // Right Pane: Quick Actions
-                v.col("dk-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: 6.0 }.with_pad_all(12.0)) { mut v =>
+                v.col("dk-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("dr-h", "ACTIONS", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                    v.row("dr-1", ui.Box { gap: 6.0 }) { mut v =>
-                        pill_btn(mut v, "a-find", "Finder", .Fill, 26.0, SURFACE, INK1, 0, .Command("reveal"))
-                        pill_btn(mut v, "a-ver", "Verify", .Fill, 26.0, SURFACE, INK1, 0, .Command("verify"))
+                    v.row("dr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
+                        pill_btn(mut v, "a-find", "Finder", .Fill, 28.0, SURFACE, INK1, 0, .Command("reveal"))
+                        pill_btn(mut v, "a-ver", "Verify", .Fill, 28.0, SURFACE, INK1, 0, .Command("verify"))
                     }
-                    v.row("dr-2", ui.Box { gap: 6.0 }) { mut v =>
-                        pill_btn(mut v, "a-qf", "Queue ↑", .Fill, 26.0, SURFACE, INK1, 0, .Command("first"))
-                        pill_btn(mut v, "a-mv", "Move…", .Fill, 26.0, SURFACE, INK1, 0, .Command("move"))
+                    v.row("dr-2", ui.Box { gap: ITEM_GAP }) { mut v =>
+                        pill_btn(mut v, "a-qf", "Queue ↑", .Fill, 28.0, SURFACE, INK1, 0, .Command("first"))
+                        pill_btn(mut v, "a-mv", "Move…", .Fill, 28.0, SURFACE, INK1, 0, .Command("move"))
                     }
                     v.spacer("dr-sp", .Fixed(1.0), .Fill)
-                    v.row("dr-3", ui.Box { gap: 6.0 }) { mut v =>
+                    v.row("dr-3", ui.Box { gap: ITEM_GAP }) { mut v =>
                         if r.finished && !r.failed {
-                            pill_btn(mut v, "a-sd", if r.seeding { "Stop seed" } else { "Seed" }, .Fill, 26.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK2 } else { GREEN }, 0, .Command("toggle-seed"))
+                            pill_btn(mut v, "a-sd", if r.seeding { "Stop seed" } else { "Seed" }, .Fill, 28.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK2 } else { GREEN }, 0, .Command("toggle-seed"))
                         } else {
                             let res = r.paused || r.failed
-                            pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, .Fill, 26.0, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
+                            pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, .Fill, 28.0, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
                         }
-                        pill_btn(mut v, "a-rm", "Remove", .Fill, 26.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
+                        pill_btn(mut v, "a-rm", "Remove", .Fill, 28.0, ROSE_SOFT, ROSE, 0, .Command("remove"))
                     }
                 }
             }
