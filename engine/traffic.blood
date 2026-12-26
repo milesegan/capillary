@@ -16,6 +16,7 @@ pub struct Preferences {
     idle: u64 = 60
     seed: bool = false
     notifications: bool = false
+    auto_update: bool = true
     encrypted: bool = false
     dht: bool = true
     gateway: str = ""

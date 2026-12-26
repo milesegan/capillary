@@ -14,6 +14,16 @@ Package {
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep {
+            name: "self_update"
+            source: .Git {
+                url: "https://github.com/milesegan/blood-self-update.git"
+                rev: "a470973d5ff486481597bf1832d97b361b272942"
+                path: "self_update"
+            }
+            caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+            allow_ffi: true
+        }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]

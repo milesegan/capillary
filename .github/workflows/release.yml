@@ -1,0 +1,205 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.23"
+
+jobs:
+  release-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate version
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$'; then
+            echo "Invalid semver tag: $TAG" >&2
+            exit 1
+          fi
+          PKG_VER=$(grep -E '^[[:space:]]*version:' package.blood | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          APP_VER=$(grep -E '^priv const APP_VERSION:' app/updater.blood | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          PLIST_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Perfusion.app/Contents/Info.plist)
+          if [ "$VERSION" != "$PKG_VER" ] || [ "$VERSION" != "$APP_VER" ] || [ "$VERSION" != "$PLIST_VER" ]; then
+            echo "Version mismatch: tag=$VERSION package.blood=$PKG_VER app/updater.blood=$APP_VER Info.plist=$PLIST_VER" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install Blood toolchain
+        run: |
+          set -euo pipefail
+          ver="$BLOOD_VERSION"
+          archive="blood-${ver}-macos-arm64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${ver}"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  ${archive}\$" SHA256SUMS.txt | shasum -a 256 -c -)
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf "${tmp}/${archive}" -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+
+      - name: Check, test, lint, and build
+        run: |
+          set -euo pipefail
+          blood --version
+          blood pkg fetch
+          blood check
+          blood test
+          blood lint
+          blood build -o perfusion
+
+      - name: Assemble Perfusion.app
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/Perfusion.app/Contents/MacOS dist/Perfusion.app/Contents/Resources
+          cp Perfusion.app/Contents/Info.plist dist/Perfusion.app/Contents/Info.plist
+          ./perfusion --make-icon
+          mv Perfusion.icns dist/Perfusion.app/Contents/Resources/Perfusion.icns
+          cp perfusion dist/Perfusion.app/Contents/MacOS/Perfusion
+          chmod 755 dist/Perfusion.app/Contents/MacOS/Perfusion
+          xattr -cr dist/Perfusion.app
+
+      - name: Import Apple Developer ID certificate
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN_PATH="$RUNNER_TEMP/app-signing.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -base64 32)
+          CERT_PATH="$RUNNER_TEMP/dev-id.p12"
+          NOTARY_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+
+          printf '%s' "$APPLE_CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+          printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$NOTARY_KEY_PATH"
+          chmod 600 "$CERT_PATH" "$NOTARY_KEY_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          echo "NOTARY_KEY_PATH=$NOTARY_KEY_PATH" >> "$GITHUB_ENV"
+
+      - name: Sign, notarize, and staple Perfusion.app
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          codesign --force --deep --options runtime --timestamp \
+            --entitlements packaging/entitlements.plist \
+            --sign "$APPLE_SIGNING_IDENTITY" \
+            dist/Perfusion.app
+
+          codesign --verify --deep --strict --verbose=2 \
+            -R="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" \
+            dist/Perfusion.app
+
+          ditto -c -k --keepParent dist/Perfusion.app dist/notarize-app.zip
+          xcrun notarytool submit dist/notarize-app.zip \
+            --key "$NOTARY_KEY_PATH" \
+            --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER_ID" \
+            --wait
+          rm -f dist/notarize-app.zip
+
+          xcrun stapler staple dist/Perfusion.app
+          xcrun stapler validate dist/Perfusion.app
+          spctl --assess --type exec --verbose=4 dist/Perfusion.app
+
+      - name: Build self-update archive, notarized DMG, and checksums
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          TAR_NAME="perfusion-v${VERSION}-aarch64-apple-darwin.tar.gz"
+          DMG_NAME="Perfusion-${VERSION}-arm64.dmg"
+
+          # Self-update bundle archive (tar.gz without macOS AppleDouble files)
+          COPYFILE_DISABLE=1 tar -czf "dist/${TAR_NAME}" -C dist Perfusion.app
+
+          # Drag-to-Applications DMG
+          mkdir -p dist/dmg-root
+          cp -R dist/Perfusion.app dist/dmg-root/Perfusion.app
+          ln -s /Applications dist/dmg-root/Applications
+          hdiutil create \
+            -volname "Perfusion ${VERSION}" \
+            -srcfolder dist/dmg-root \
+            -ov -format UDZO \
+            "dist/${DMG_NAME}"
+          rm -rf dist/dmg-root
+
+          codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "dist/${DMG_NAME}"
+          xcrun notarytool submit "dist/${DMG_NAME}" \
+            --key "$NOTARY_KEY_PATH" \
+            --key-id "$APPLE_NOTARY_KEY_ID" \
+            --issuer "$APPLE_NOTARY_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "dist/${DMG_NAME}"
+          xcrun stapler validate "dist/${DMG_NAME}"
+
+          (cd dist && shasum -a 256 "${TAR_NAME}" "${DMG_NAME}" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAR_PATH="dist/perfusion-v${VERSION}-aarch64-apple-darwin.tar.gz"
+          DMG_PATH="dist/Perfusion-${VERSION}-arm64.dmg"
+          SUMS_PATH="dist/SHA256SUMS.txt"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$TAR_PATH" "$DMG_PATH" "$SUMS_PATH" --clobber
+          else
+            gh release create "$TAG" "$TAR_PATH" "$DMG_PATH" "$SUMS_PATH" \
+              --title "Perfusion ${TAG}" \
+              --generate-notes
+          fi
+
+      - name: Clean up signing materials
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/dev-id.p12" "$RUNNER_TEMP/AuthKey.p8"

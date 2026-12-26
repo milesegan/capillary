@@ -73,7 +73,29 @@ Run the binary directly for a one-shot download (automatic resume and seeding ar
 
 - Pass a new directory name as `output-path` for multi-file torrents.
 - Existing output paths are never overwritten.
+- Run `./perfusion --version`, `./perfusion --check-update`, or `./perfusion --update` to check or install signed app bundle updates.
 - Run `./perfusion --make-icon` to regenerate `Perfusion.icns`.
+
+## Packaging, Notarization & Self-Update
+
+Perfusion uses [blood-self-update](https://github.com/milesegan/blood-self-update) to check GitHub Releases once a day (and on demand via **Transfers → Check for Updates…** or **Settings → General**). Before replacing `Perfusion.app`, the updater verifies both the release's `SHA256SUMS.txt` digest and the staged bundle's Apple Developer ID signature (`codesign --verify --deep --strict` pinned to the publisher Team ID), swaps the bundle atomically, and relaunches.
+
+Signed and notarized releases are built automatically by [`.github/workflows/release.yml`](.github/workflows/release.yml) when pushing a semver tag (`vX.Y.Z` matching `package.blood`, `app/updater.blood`, and `Perfusion.app/Contents/Info.plist`). Configure these repository secrets in GitHub:
+
+| Secret | Description |
+| --- | --- |
+| `APPLE_CERT_P12_BASE64` | Base64-encoded `Developer ID Application` `.p12` certificate |
+| `APPLE_CERT_PASSWORD` | Export password for the `.p12` certificate |
+| `APPLE_SIGNING_IDENTITY` | Signing identity name (e.g. `Developer ID Application: Miles Egan (6E78X6CEHB)`) |
+| `APPLE_TEAM_ID` | Apple Developer Team ID (`6E78X6CEHB`) |
+| `APPLE_NOTARY_KEY_BASE64` | Base64-encoded App Store Connect API `.p8` key |
+| `APPLE_NOTARY_KEY_ID` | App Store Connect API Key ID |
+| `APPLE_NOTARY_ISSUER_ID` | App Store Connect API Issuer ID |
+
+Each tagged release publishes:
+- `Perfusion-<version>-arm64.dmg` — signed, notarized, and stapled disk image for installation
+- `perfusion-v<version>-aarch64-apple-darwin.tar.gz` — signed, notarized, and stapled app bundle archive used by in-app self-update
+- `SHA256SUMS.txt` — SHA-256 digests for both artifacts
 
 ## UI Screenshots (Public-Domain Fixture)
 

@@ -1,7 +1,13 @@
 namespace perfusion
 
-priv fn run() -> u8 needs { ui.WindowHost, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+priv fn run() -> u8 needs { ui.WindowHost, self_update.Http, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
     let args = std.os.args()
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("Perfusion $APP_VERSION\n")?
+        return 0
+    }
+    if args.len() == 1 && args[0] == "--check-update" { return update_cli(false)? }
+    if args.len() == 1 && args[0] == "--update" { return update_cli(true)? }
     if args.len() == 1 && args[0] == "--make-icon" { make_icon()?; return 0 }
     if args.len() > 0 && (args[0] == "--screenshot" || args[0] == "--screenshot-all") {
         return screenshot_cli(args)?
@@ -38,21 +44,46 @@ pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         if std.os.args().is_empty() {
             let home = std.sys.Env.var("HOME") ?? "."
-            provide { Cocoa } {
-                install_handlers()
-                return desktop(std.path.join(home, "Downloads"), std.path.join(home, "Library/Application Support/Perfusion")) ?? 2
+            let support = std.path.join(home, "Library/Application Support/Perfusion")
+            let update_reqs = std.sync.Channel.new<UpdateReq>(0)
+            defer std.sync.Channel.release(move update_reqs)
+            let update_events = std.sync.Channel.new<UpdateEvent>(0)
+            defer std.sync.Channel.release(move update_events)
+            let code: u8 = 2
+            scope {
+                let updater = fork {
+                    provide { std.sys.Env.Empty, http.DnsLookup } {
+                        provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
+                            provide { self_update.Native("") } {
+                                update_worker(update_reqs, update_events, support)
+                            }
+                        }
+                    }
+                }
+                provide { Cocoa } {
+                    install_handlers()
+                    code = desktop(std.path.join(home, "Downloads"), support, update_reqs, update_events) ?? 2
+                }
+                update_reqs.close()
+                update_events.close()
+                std.tasks.Task.cancel(move updater)
             }
+            return code
         }
-        provide { TransferControl.Unrestricted, Traffic.Unlimited } {
-            run() catch {
-                std.sys.IoError { path, .. } => {
-                    std.sys.Stdio.eprintln("  I/O error $path")
-                    1
-                },
-                std.os.Errno { .. } => {
-                    std.sys.Stdio.eprintln("  Could not initialize random ID")
-                    1
-                },
+        provide { TransferControl.Unrestricted, Traffic.Unlimited, http.DnsLookup } {
+            provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
+                provide { self_update.Native("") } {
+                    run() catch {
+                        std.sys.IoError { path, .. } => {
+                            std.sys.Stdio.eprintln("  I/O error $path")
+                            1
+                        },
+                        std.os.Errno { .. } => {
+                            std.sys.Stdio.eprintln("  Could not initialize random ID")
+                            1
+                        },
+                    }
+                }
             }
         }
     }

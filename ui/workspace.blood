@@ -41,6 +41,13 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
 
         space(mut v)
 
+        // Update badge when a signed release is available or installing
+        if s.updater.phase == "available" && !s.updater.available_version.is_empty() {
+            pill_btn(mut v, "upd-pill", "↑ v${s.updater.available_version}", .Hug, 28.0, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
+        } else if s.updater.phase == "installing" {
+            pill_btn(mut v, "upd-pill", "Updating…", .Hug, 28.0, BLUE_SOFT, BLUE, 0, .Command("open-update"))
+        }
+
         // Primary & secondary controls
         button(mut v, "new", "+ Add Magnet", .Hug, true, .Command("new"))
         pill_btn(mut v, "open", "Open…", .Hug, 28.0, SURFACE, INK2, 0, .Command("open"))

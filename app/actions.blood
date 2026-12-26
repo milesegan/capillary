@@ -349,6 +349,29 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "mse" { s.prefs.encrypted = !s.prefs.encrypted; return }
     if op == "dht" { s.prefs.dht = !s.prefs.dht; return }
     if op == "notify" { s.prefs.notifications = !s.prefs.notifications; return }
+    if op == "auto-update" { s.prefs.auto_update = !s.prefs.auto_update; return }
+    if op == "check-update" {
+        if s.updater.phase != "checking" && s.updater.phase != "installing" {
+            s.updater.phase = "checking"
+            s.updater.error = ""
+            s.updater.request_check = true
+            s.updater.request_manual = true
+            s.hint = "Checking for updates…"
+        }
+        return
+    }
+    if op == "open-update" {
+        if !s.updater.available_version.is_empty() { s.panel = "update" }
+        return
+    }
+    if op == "install-update" {
+        if s.updater.phase != "installing" && !s.updater.available_version.is_empty() {
+            s.updater.phase = "installing"
+            s.updater.error = ""
+            s.updater.request_install = true
+        }
+        return
+    }
     if op.starts_with("file:") {
         let index = std.num.parse_u64(op[5..]) ?? std.u64.MAX
         if index >= s.metadata.len() { return }

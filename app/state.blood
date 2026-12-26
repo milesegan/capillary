@@ -106,6 +106,7 @@ priv struct Desktop {
     hint: str = ""
     toast_until: u64 = 0
     now_sec: u64 = 0
+    updater: UpdaterState = UpdaterState {}
     down_history: Vec<u64> = []
     up_history: Vec<u64> = []
     rows: Vec<Update> = []
@@ -334,12 +335,12 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Update>) -> bool needs {
     changed
 }
 
-priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>, update_events: std.sync.Channel<UpdateEvent>) -> u8 needs { Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(support)?
     let s = Desktop { file: std.path.join(support, "transfers.json"), directory: dir.clone() }
     let guard = std.sys.Fs.try_lock_path(s.file)?
     let .Some(lock) = move guard else { return 2 }
-    defer std.sys.Fs.Lock.release(move lock)
+    let relaunch = ""
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
     let updates = std.sync.Channel.new<Update>(0)
@@ -356,6 +357,7 @@ priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.
     s.tab = s.prefs.tab % 5
     s.inspect = s.prefs.inspect
     s.now_sec = std.sys.Clock.wall().ns.to_u64() / 1000000000
+    if s.prefs.auto_update { let _ = update_reqs.try_send(.Check { manual: false }) }
     let loaded: Option<()> = try restore(mut s, jobs, live)
     if loaded.is_none() {
         s.locked = true
@@ -376,13 +378,29 @@ priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.
             let c = fork { worker(2, jobs, updates, dir, live) }
             let d = fork { worker(3, jobs, updates, dir, live) }
             loop {
-                runner.set_idle_wait_ms(if s.running > 0 { 100 } else { 1000 })
+                let busy = s.running > 0 || s.updater.phase == "checking" || s.updater.phase == "installing"
+                runner.set_idle_wait_ms(if busy { 100 } else { 1000 })
                 let more = runner.next(mut s,
                     { _state, mut shell => shell.window(1, "Perfusion", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
                     { _id, state, mut v => draw(state, mut v) },
                     { mut state, move action, mut _cmds => act(mut state, move action, jobs, live) })
                 std.sync.Shared.with_mutex(budget) { mut b => b.prefs = s.prefs.clone() }
                 if !more || runner.open_count() == 0 { break }
+                if s.updater.request_check {
+                    s.updater.request_check = false
+                    let manual = s.updater.request_manual
+                    s.updater.request_manual = false
+                    let _ = update_reqs.try_send(.Check { manual })
+                }
+                if s.updater.request_install {
+                    s.updater.request_install = false
+                    let _ = update_reqs.try_send(.Install)
+                }
+                if drain_updates(mut s, update_events) { runner.invalidate_all() }
+                if !s.updater.relaunch_app.is_empty() {
+                    relaunch = s.updater.relaunch_app.clone()
+                    break
+                }
                 let changed = drain(mut s, updates)
                 if item == 0 { item = setup_mac() }
                 if runner.window(1) is .Some(win) {
@@ -451,6 +469,8 @@ priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.
     std.sync.Shared.release_mutex(move live)
     let _ = drain(mut s, updates)
     save(mut s)
+    std.sys.Fs.Lock.release(move lock)
+    if !relaunch.is_empty() { let _ = launch_app(relaunch) }
     0
 }
 

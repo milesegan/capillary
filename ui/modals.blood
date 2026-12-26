@@ -70,7 +70,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     }
     rule(mut v, "set-rule", BORDER)
 
-    v.scroll("set-body", ui.Box { h: .Fixed(272.0), gap: 10.0 }.with_pad_all(16.0)) { mut v =>
+    v.scroll("set-body", ui.Box { h: .Fixed(328.0), gap: 10.0 }.with_pad_all(16.0)) { mut v =>
         if s.settings_tab == 0 {
             v.row("def-dir", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.text_box("dl", "Default download folder", .Fixed(174.0), .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
@@ -79,9 +79,35 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             }
             toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files with peers while Perfusion runs", p.seed, GREEN, "seed")
             toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, ROSE, "notify")
+            toggle_row(mut v, "tg-upd", "Check for updates automatically", "Check GitHub Releases once a day for signed updates", p.auto_update, BLUE, "auto-update")
             rule(mut v, "g-sep", BORDER)
             setting(mut v, "Global seed ratio (%)", "ratio", "${p.ratio}")
             setting(mut v, "Idle seed cutoff (min)", "idle", "${p.idle}")
+            rule(mut v, "g-sep2", BORDER)
+            v.row("upd-row", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                let upd_sub = if s.updater.phase == "checking" {
+                    "Checking GitHub Releases…"
+                } else if s.updater.phase == "installing" {
+                    "Installing v${s.updater.available_version}…"
+                } else if s.updater.phase == "available" {
+                    "Update available: v${s.updater.available_version}"
+                } else if s.updater.phase == "up-to-date" {
+                    "Up to date"
+                } else if s.updater.phase == "error" && !s.updater.error.is_empty() {
+                    s.updater.error.clone()
+                } else {
+                    "Signed updates via GitHub Releases"
+                }
+                v.col("upd-info", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    v.text("upd-ver", "Perfusion v$APP_VERSION", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                    v.text_box("upd-st", upd_sub, .Fill, .Fixed(15.0), v.style(font(11.0, ui.FACE_REGULAR, if s.updater.phase == "available" { BLUE } else if s.updater.phase == "error" { AMBER } else { INK3 })))
+                }
+                if s.updater.phase == "available" {
+                    pill_btn(mut v, "upd-view", "View Update…", .Hug, 26.0, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
+                } else {
+                    pill_btn(mut v, "upd-chk", if s.updater.phase == "checking" { "Checking…" } else { "Check Now" }, .Hug, 26.0, SURFACE, INK1, 0, .Command("check-update"))
+                }
+            }
         } else if s.settings_tab == 1 {
             setting(mut v, "Download limit (KiB/s)", "down", "${p.down}")
             setting(mut v, "Upload limit (KiB/s)", "up", "${p.up}")
@@ -137,6 +163,39 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     if s.panel == "settings" {
         modal_shell(mut v, "settings-modal", 580.0) { mut v => settings(s, mut v) }
+        return
+    }
+    if s.panel == "update" {
+        let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
+        let installing = s.updater.phase == "installing"
+        let notes = if s.updater.release_notes.trim().is_empty() {
+            "A new signed release of Perfusion is ready to download and verify."
+        } else {
+            s.updater.release_notes.trim()
+        }
+        modal_shell(mut v, "update-modal", 500.0) { mut v =>
+            v.row("up-head", ui.Box { align: .Center, gap: 8.0, style: head_st }.with_pad_xy(16.0, 12.0)) { mut v =>
+                v.col("up-titles", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                    v.text("up-t", "Perfusion v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                    v.text("up-sub", "Installed: v$APP_VERSION  ·  Verified via SHA-256 + Apple Developer ID", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                }
+            }
+            rule(mut v, "up-r1", BORDER)
+            v.scroll("up-notes", ui.Box { h: .Fixed(180.0), gap: 6.0 }.with_pad_all(16.0)) { mut v =>
+                v.text_box("up-body", notes, .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+            }
+            if !s.updater.error.is_empty() {
+                v.row("up-err", ui.Box { align: .Center }.with_pad_xy(16.0, 4.0)) { mut v =>
+                    v.text_box("up-etxt", s.updater.error, .Fill, .Hug, v.style(font(11.0, ui.FACE_MEDIUM, AMBER)))
+                }
+            }
+            rule(mut v, "up-r2", BORDER)
+            v.row("up-foot", ui.Box { align: .Center, gap: 8.0, style: head_st }.with_pad_xy(16.0, 12.0)) { mut v =>
+                space(mut v)
+                pill_btn(mut v, "up-later", "Later", .Hug, 28.0, SURFACE, INK2, 0, .Command("close"))
+                button(mut v, "up-go", if installing { "Installing…" } else { "Install & Restart" }, .Hug, true, .Command("install-update"))
+            }
+        }
         return
     }
     if s.panel == "remove" {

@@ -334,6 +334,11 @@ priv fn showcase_state(view: str) -> Desktop {
         s.selected = [bbb_tok.clone(), deb_tok.clone(), apollo_tok.clone()]
     } else if view == "settings" {
         s.panel = "settings"
+    } else if view == "update" {
+        s.updater.phase = "available"
+        s.updater.available_version = "0.2.0"
+        s.updater.release_notes = "What's new in Perfusion 0.2.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and piece map visualization"
+        s.panel = "update"
     } else if view == "review" {
         s.panel = "review"
         s.draft = Update {

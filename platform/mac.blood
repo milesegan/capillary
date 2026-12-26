@@ -154,6 +154,7 @@ priv fn setup_mac() -> u64 needs { Cocoa } {
     menu_item(menu,"Pause Selected","pause","")
     menu_item(menu,"Show Inspector","inspect","i")
     menu_item(menu,"Reveal in Finder","reveal","r")
+    menu_item(menu,"Check for Updates…","check-update","")
     menu_item(menu,"Settings…","settings",",")
     let _ = call(top,c"setSubmenu:",menu)
     let system = call(Cocoa.cls(c"NSStatusBar"),c"systemStatusBar")
