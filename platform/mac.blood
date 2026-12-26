@@ -1,11 +1,19 @@
 namespace perfusion
 
+@repr(C) @derive(Copy)
+pub struct MacPoint {
+    x: f64
+    y: f64
+}
+
 // Objective-C runtime bindings for macOS arm64. Only selectors with
 // integer/object arguments and scalar or object results use this entry.
 pub extern service Cocoa {
     fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
     fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
     fn msg(obj: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn point(obj: u64, sel: u64) -> MacPoint = "objc_msgSend"
+    fn convert(obj: u64, sel: u64, move point: MacPoint, from_view: u64) -> MacPoint = "objc_msgSend"
     fn floating(obj: u64, sel: u64, length: f64) -> u64 = "objc_msgSend"
     fn string(obj: u64, @ptr mut bytes: [u8], length: i64, encoding: u32) -> u8 = "CFStringGetCString"
     fn attach(obj: u64, key: u64, value: u64, mode: u64) = "objc_setAssociatedObject"
@@ -95,6 +103,17 @@ pub fn urls_received(_self: u64, _sel: u64, _app: u64, urls: u64) {
     }
 }
 
+// Host coordinates are logical points in sixteenths, relative to the view.
+priv fn secondary_event(local: MacPoint, scale: f64, down: bool) -> ui.engine.HostEvent {
+    ui.engine.HostEvent {
+        kind: if down { ui.engine.EV_DOWN } else { ui.engine.EV_UP },
+        mods: 1 << ui.engine.BUTTON_SHIFT,
+        a: (local.x * 16.0 / scale).to_i32(),
+        b: (local.y * 16.0 / scale).to_i32(),
+        t_ns: 0
+    }
+}
+
 @c_fn("pf_event")
 pub fn native_event(view: u64, selector: u64, sender: u64) -> u64 {
     provide { Cocoa } {
@@ -114,10 +133,20 @@ pub fn native_event(view: u64, selector: u64, sender: u64) -> u64 {
             }
             return 1
         }
-        if selector == Cocoa.sel(c"rightMouseDown:") {
-            let _ = call(view,c"mouseDown:",sender)
-            let _ = call(view,c"mouseUp:",sender)
-            post("!context")
+        let right_down = selector == Cocoa.sel(c"rightMouseDown:")
+        if right_down || selector == Cocoa.sel(c"rightMouseUp:") {
+            // The macOS host forwards secondary clicks to AppKit. Route them
+            // back through the same hit testing as primary clicks.
+            provide { ui.WindowHost } {
+                let host = call(view, c"shellHandle")
+                let pt = Cocoa.point(sender, Cocoa.sel(c"locationInWindow"))
+                let local = Cocoa.convert(view, Cocoa.sel(c"convertPoint:fromView:"), move pt, 0)
+                let scale = ui.WindowHost.ui_scale(host).to_f64()
+                if scale > 0.0 {
+                    let ev = secondary_event(local, scale, right_down)
+                    let _ = ui.WindowHost.post_event(host, ev.kind.to_u64(), ev.mods.to_u64(), ev.a.to_i64(), ev.b.to_i64())
+                }
+            }
             return 0
         }
         if selector == Cocoa.sel(c"pfPerform:") { post(string_value(call(sender,c"representedObject"))) }
@@ -133,6 +162,7 @@ priv fn install_handlers() needs { Cocoa } {
     let _ = Cocoa.method(view,Cocoa.sel(c"draggingEntered:"),Cocoa.event().raw(),c"Q@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"performDragOperation:"),Cocoa.event().raw(),c"B@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"rightMouseDown:"),Cocoa.event().raw(),c"v@:@")
+    let _ = Cocoa.method(view,Cocoa.sel(c"rightMouseUp:"),Cocoa.event().raw(),c"v@:@")
 }
 
 priv fn menu_item(menu: u64, title: str, action: str, key: str) needs { Cocoa } {

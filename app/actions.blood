@@ -30,8 +30,8 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
     if s.panel == "review" && action is .Select { return }
     if s.panel == "remove" && action is .Select { s.panel = "" }
     match move action {
-        .Search(query) => { s.query = move query; s.selected.clear(); s.context = false; s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
-        .Filter(index) => { s.filter = index; s.selected.clear(); s.context = false; s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
+        .Search(query) => { s.query = move query; s.selected.clear(); s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
+        .Filter(index) => { s.filter = index; s.selected.clear(); s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
         .Tracker(host) => { s.tracker_filter = move host; s.popover = ""; s.selected.clear(); return },
         .Sort(col) => {
             if s.sort == col { s.reverse = !s.reverse } else { s.sort = col; s.reverse = false }
@@ -116,7 +116,12 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         .Select { token, extend, range, context, x, y, clicks } => {
             s.menu_x = x
             s.menu_y = y
-            if range && !s.anchor.is_empty() {
+            if context {
+                if !s.selected.contains(token) {
+                    s.selected = [token.clone()]
+                    s.anchor = token.clone()
+                }
+            } else if range && !s.anchor.is_empty() {
                 let list = visible(s)
                 let a = list.len()
                 let b = list.len()
@@ -131,7 +136,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                     for i in lo..=hi { s.selected.push(s.rows[list[i]].token.clone()) }
                 }
             } else {
-                if !extend && !(context && s.selected.contains(token)) { s.selected.clear() }
+                if !extend { s.selected.clear() }
                 if extend && s.selected.contains(token) {
                     if s.selected.len() > 1 {
                         for i in 0..s.selected.len() {
@@ -143,7 +148,6 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                 }
                 s.anchor = token.clone()
             }
-            s.context = context
             s.popover = if context { "context" } else { "" }
             load_details(mut s)
             if clicks >= 2 && !context {
@@ -264,8 +268,8 @@ priv fn change_setting(mut s: Desktop, key: str, value: str) {
 
 priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>) needs { Cocoa, std.sys.Fs } {
     if op == "confirm" && s.panel != "remove" { return }
-    s.context = false
-    if op != "context" { s.popover = "" }
+    if op == "close" && !s.popover.is_empty() { s.popover = ""; return }
+    s.popover = ""
     s.hint = ""
     if op == "choose-files" { s.choose_files = !s.choose_files; return }
     if op == "expand-deck" { s.deck_expanded = !s.deck_expanded; return }
@@ -302,10 +306,6 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
             if s.selected.contains(r.token) && ((!r.finished && !r.paused) || r.seeding) { any_active = true }
         }
         command(mut s, if any_active { "pause" } else { "start" }, jobs, live)
-        return
-    }
-    if op == "context" {
-        if !s.selected.is_empty() { s.popover = "context"; s.context = true }
         return
     }
     if op == "sched-toggle" {
@@ -392,7 +392,6 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         return
     }
     if op == "close" {
-        if !s.popover.is_empty() { s.popover = ""; s.context = false; return }
         if !s.panel.is_empty() {
             let was_review = s.panel == "review"
             s.panel = ""

@@ -120,7 +120,12 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             menu_row(mut v, "cm-tr", "Tracker host", if s.show_tracker { "✓" } else { "" }, INK1, .Command("col-tracker"))
         }
     } else if s.popover == "context" {
-        pop_shell(mut v, "ctx-pop", s.menu_x, s.menu_y, 204.0, 324.0) { mut v =>
+        // Keep a corner at the pointer when the menu would cross a window edge.
+        let w: f32 = 204.0
+        let h: f32 = 9.0 * 26.0 + 2.0 + 10.0 * 6.0 + 16.0
+        let x = if s.menu_x + w + 12.0 > v.width() { s.menu_x - w } else { s.menu_x }
+        let y = if s.menu_y + h + 12.0 > v.vp().h && s.menu_y >= h + 12.0 { s.menu_y - h } else { s.menu_y }
+        pop_shell(mut v, "ctx-pop", x, y, w, h) { mut v =>
             menu_row(mut v, "cx-start", "Resume / Start", "", INK1, .Command("start"))
             menu_row(mut v, "cx-pause", "Pause", "", INK1, .Command("pause"))
             menu_row(mut v, "cx-seed", "Toggle Seeding", "", GREEN, .Command("toggle-seed"))

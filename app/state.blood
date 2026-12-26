@@ -93,7 +93,6 @@ priv struct Desktop {
     system_light: bool = false
     notice: str = ""
     free: u64 = 0
-    context: bool = false
     draft: Update = Update { key: 0 }
     target: str = ""
     metadata: Vec<Member> = []
@@ -263,7 +262,7 @@ priv fn apply(mut s: Desktop, move update: Update) {
             if (row.cancelling || row.stopping) && !update.finished { return }
             if update.paused {
                 s.running -= 1
-                if s.panel.is_empty() && s.popover.is_empty() && !s.context {
+                if s.panel.is_empty() && s.popover.is_empty() {
                     s.selected = [row.token.clone()]
                     s.anchor = row.token.clone()
                     s.inspect = true

@@ -283,7 +283,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
     let live_up = row.upload > 0
     let done_mode = row.finished && !row.failed
     let quiet = done_mode && !row.seeding
-    let row_h = if s.prefs.compact { 28.0f32 } else { 36.0f32 }
+    let row_h = if s.prefs.compact { 28.0f32 } else { 42.0f32 }
 
     let bg_st = if sel { rs.row_sel } else if live_down || live_up { rs.row_active } else if pos % 2 == 1 { rs.row_alt } else { rs.row_plain }
     let rail_st = if sel { rs.rail_rose } else if row.failed || stalled { rs.rail_amber } else if live_down { rs.rail_rose } else if row.seeding || live_up { rs.rail_green } else { rs.rail_clear }
@@ -397,20 +397,19 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
 
             // Spacer matching header ⋯ button
             v.spacer("tail", .Fixed(20.0), .Fixed(1.0))
-
-            v.on_input { move event =>
-                if event.kind is .Down { button, clicks } {
-                    ui.Reply.Send(Action.Select {
-                        token: row.token.clone(),
-                        extend: event.mods.cmd,
-                        range: event.mods.shift,
-                        context: button == .Right || event.mods.ctrl,
-                        x: event.rect.x + event.x,
-                        y: event.rect.y + event.y,
-                        clicks,
-                    })
-                } else { ui.Reply.Pass }
-            }
+        }
+        v.on_input { move event =>
+            if event.kind is .Down { button, clicks } && (button == .Left || button == .Right) {
+                ui.Reply.Send(Action.Select {
+                    token: row.token.clone(),
+                    extend: event.mods.cmd,
+                    range: event.mods.shift,
+                    context: button == .Right || event.mods.ctrl,
+                    x: event.rect.x + event.x,
+                    y: event.rect.y + event.y,
+                    clicks,
+                })
+            } else { ui.Reply.Pass }
         }
         v.rect("h", ui.Box { h: .Fixed(1.0), style: rs.hairline })
     }
@@ -599,4 +598,78 @@ test "Telemetry Deck renders cleanly across 200 rows, themes, popovers, modals, 
     let ve = ui.View.new<Action>(64, 900.0, 600.0)
     draw(empty, mut ve)
     assert ve.node_count() > 10
+}
+
+test "row clicks select across the full width and anchor the context menu at the pointer" {
+    provide { std.sys.Host, Cocoa } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        for compact in [true, false] {
+            let s = showcase_state("list")
+            s.prefs.compact = compact
+            s.selected.clear()
+            let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let base = ui.Id.root().child("root")
+            let list = base.child("deck-app").child("transfers")
+            let rows = visible(s)
+            for pos in 0..2 {
+                let row = s.rows[rows[pos]].clone()
+                let .Some(rect) = scene.rect_of(list.index(row.key).child("row")) else { assert false; return }
+                assert rect.h == (if compact { 28.0 } else { 42.0 })
+                let x = if pos == 0 { 950i32 } else { 155i32 }
+                let y = rect.y.to_i32() + 8
+                for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+                    let ev = if pos == 0 {
+                        ui.engine.HostEvent { kind, mods: 0, a: x * 16, b: y * 16, t_ns: 1 }
+                    } else {
+                        let pt = MacPoint { x: x.to_f64() * 1.5, y: y.to_f64() * 1.5 }
+                        secondary_event(pt, 1.5, kind == ui.engine.EV_DOWN)
+                    }
+                    assert ui.engine.dispatch_host_event_with(ev, mut scene, mut s, draw,
+                        { mut state, move msg, move cmds =>
+                            act(mut state, move msg, jobs, live)
+                            cmds
+                        })
+                }
+                assert s.selected == [row.token.clone()]
+                assert s.menu_x == x.to_f32() && s.menu_y == y.to_f32()
+                assert (s.popover == "context") == (pos == 1)
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            }
+            let card = base.child("ctx-pop").child("pop-pos").child("pop-row").child("pop-card")
+            let .Some(rect) = scene.rect_of(card) else { assert false; return }
+            assert rect.x == s.menu_x && rect.y == s.menu_y
+
+            // A Control-click on a selected row preserves the group, even
+            // with Shift held. Dismissing the menu must preserve it too.
+            act(mut s, .Command("close"), jobs, live)
+            s.selected.push(s.rows[rows[0]].token.clone())
+            let group = s.selected.clone()
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            for kind in [ui.engine.EV_DOWN, ui.engine.EV_UP] {
+                let ev = ui.engine.HostEvent { kind, mods: ui.engine.mac_mod_bits(ui.Mods { ctrl: true, shift: true }), a: 155 * 16, b: (s.menu_y * 16.0).to_i32(), t_ns: 2 }
+                assert ui.engine.dispatch_host_event_with(ev, mut scene, mut s, draw,
+                    { mut state, move msg, move cmds =>
+                        act(mut state, move msg, jobs, live)
+                        cmds
+                    })
+            }
+            assert s.popover == "context" && s.selected == group
+            act(mut s, .Command("close"), jobs, live)
+            assert s.popover.is_empty() && s.selected == group
+
+            s.popover = "context"
+            s.menu_x = 1160.0
+            s.menu_y = 700.0
+            let edge = ui.Scene.open<Action>(256, 1180.0, 740.0)
+            let _ = edge.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let .Some(flipped) = edge.rect_of(card) else { assert false; return }
+            assert flipped.x + flipped.w == s.menu_x && flipped.y + flipped.h == s.menu_y
+        }
+    }
 }
