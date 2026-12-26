@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv struct Transfer {
     tree: str = ""
@@ -231,10 +231,10 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
 priv fn download(m: Magnet, path: str, directory: str, key: u64, token: str, cache: str, updates: std.sync.Channel<Update>) -> u8
     needs { Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let id = std.bytes.Bytes.new()
-    id.push_str("-TF0100-")
+    id.push_str("-PF0100-")
     id.push_bytes(std.sys.Random.bytes(12)?)
     let tmp = if key == 0 {
-        "${path}.transfusion-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.part"
+        "${path}.perfusion-${std.enc.hex_str(std.sys.Random.bytes(8)?)}.part"
     } else { partial(directory, token) }
     let out = std.sys.Fs.open(tmp, if key == 0 { .ReadWriteCreateNew } else { .ReadWriteCreateNoFollow })?
     defer std.sys.Fs.close_quiet(move out)

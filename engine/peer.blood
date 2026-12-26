@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn exact(fd: std.os.Fd, mut p: std.sys.Poller, size: u64) -> Vec<u8>
     needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {

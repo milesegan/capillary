@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // States: missing, assigned, verified, excluded. The mutex protects only
 // scheduling and counters. Hashing, socket and file I/O run outside the lock.

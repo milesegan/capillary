@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn compact6(b: [u8]) -> Vec<std.sys.SocketAddr> fails { std.Malformed } {
     if b.len % 18 != 0 { fail std.Malformed { at: 0 } }

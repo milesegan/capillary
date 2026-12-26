@@ -1,10 +1,10 @@
-# Transfusion
+# Perfusion
 
 A native macOS BitTorrent client written in [Blood](https://github.com/anomalyco/blood).
 
-Transfusion implements its BitTorrent engine, high-density desktop UI, procedural icon generator, and loopback test peers in Blood, using Blood's GPU-accelerated `pkg/ui` toolkit with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
+Perfusion implements its BitTorrent engine, high-density desktop UI, procedural icon generator, and loopback test peers in Blood, using Blood's GPU-accelerated `pkg/ui` toolkit with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
 
-![Transfusion desktop UI showing public-domain BitTorrent transfers in progress](docs/screenshot.webp)
+![Perfusion desktop UI showing public-domain BitTorrent transfers in progress](docs/screenshot.webp)
 
 ## Highlights
 
@@ -32,15 +32,15 @@ Transfusion implements its BitTorrent engine, high-density desktop UI, procedura
 blood check
 blood test
 blood lint
-blood build -o transfusion
+blood build -o perfusion
 
-mkdir -p Transfusion.app/Contents/MacOS Transfusion.app/Contents/Resources
-./transfusion --make-icon
-mv Transfusion.icns Transfusion.app/Contents/Resources/
-cp transfusion Transfusion.app/Contents/MacOS/Transfusion
-codesign --force --sign - Transfusion.app
+mkdir -p Perfusion.app/Contents/MacOS Perfusion.app/Contents/Resources
+./perfusion --make-icon
+mv Perfusion.icns Perfusion.app/Contents/Resources/
+cp perfusion Perfusion.app/Contents/MacOS/Perfusion
+codesign --force --sign - Perfusion.app
 
-open Transfusion.app
+open Perfusion.app
 ```
 
 You can drop `.torrent` files or magnet links directly onto the window, or open them via `⌘O` / `⌘N`. The app bundle registers as an alternate handler without overriding your system defaults.
@@ -68,12 +68,12 @@ Double-clicking a finished transfer reveals it in Finder; double-clicking an act
 Run the binary directly for a one-shot download (automatic resume and seeding are GUI features):
 
 ```sh
-./transfusion [--mse] '<magnet-uri-or-torrent-path>' [output-path]
+./perfusion [--mse] '<magnet-uri-or-torrent-path>' [output-path]
 ```
 
 - Pass a new directory name as `output-path` for multi-file torrents.
 - Existing output paths are never overwritten.
-- Run `./transfusion --make-icon` to regenerate `Transfusion.icns`.
+- Run `./perfusion --make-icon` to regenerate `Perfusion.icns`.
 
 ## UI Screenshots (Public-Domain Fixture)
 
@@ -81,29 +81,29 @@ Render deterministic 2× Retina screenshots offscreen using a built-in fixture o
 
 ```sh
 # Single screenshot (defaults: screenshot.png, view=default, 1180x740)
-./transfusion --screenshot [output.png] [view] [width] [height]
+./perfusion --screenshot [output.png] [view] [width] [height]
 
 # Regenerate the README screenshot (PNG -> lossless WebP)
-./transfusion --screenshot docs/screenshot.png default
+./perfusion --screenshot docs/screenshot.png default
 uv run --with pillow python3 -c "from PIL import Image; Image.open('docs/screenshot.png').save('docs/screenshot.webp', 'WEBP', lossless=True, quality=100, method=6)"
 rm docs/screenshot.png
 
 # Capture a full gallery into a directory (default: screenshots/)
-./transfusion --screenshot-all [dir]
+./perfusion --screenshot-all [dir]
 ```
 
 Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peers`, `bw`, `tracker`, `bulk`, `settings`, `review`, `empty`.
 
 ## Persistence & Storage
 
-- **App state:** Stored in `~/Library/Application Support/Transfusion/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private.
-- **Partial data:** Stored alongside the destination as hidden `.transfusion-<id>.part` and `.part.files` entries until published.
+- **App state:** Stored in `~/Library/Application Support/Perfusion/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private.
+- **Partial data:** Stored alongside the destination as hidden `.perfusion-<id>.part` and `.part.files` entries until published.
 - **Lifecycle:** Active and queued transfers automatically restart on launch; paused transfers remain paused. Removing an unfinished transfer deletes its partial data after confirmation; removing a completed transfer always leaves published files untouched on disk.
 - **Single instance:** Enforced via a lock on `transfers.json`.
 
 ## Protocol Scope & Limitations
 
-Transfusion is an experimental client. Current scope and bounds:
+Perfusion is an experimental client. Current scope and bounds:
 
 - **Concurrency & transport:** Parallel piece downloads over TCP with outgoing uTP fallback (single outstanding packet in the uTP sender); seeding accepts one incoming TCP connection at a time; DHT lookup is read-only; NAT-PMP port mapping is optional (leave the router IPv4 field blank in **Settings → Network** to disable).
 - **Seeding:** Automatic seeding is off by default. Enable it in **Settings → General** or toggle seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
@@ -116,7 +116,7 @@ Transfusion is an experimental client. Current scope and bounds:
 In a fresh, empty directory, you can exercise the full transfer engine locally using the built-in test seeder:
 
 ```sh
-client=/path/to/transfusion
+client=/path/to/perfusion
 "$client" --fixture swarm > magnet &
 seed=$!
 sleep 1

@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 @derive(std.Json)
 pub struct Preferences {

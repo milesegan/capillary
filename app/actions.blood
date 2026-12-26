@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn toast(mut s: Desktop, msg: str) {
     s.hint = msg.clone()

@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // Outgoing uTP v1. Only small requests travel upstream. Allow one
 // outstanding datagram, acknowledge downstream data cumulatively.

@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn trackers_in(b: [u8], mut pos: u64, depth: u64, mut link: str) fails { std.Malformed } {
     if pos >= b.len || depth > 3 { fail std.Malformed { at: pos } }

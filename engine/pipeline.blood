@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // Track outstanding requests across piece boundaries. Each TCP connection
 // owns its slots until verification or disconnect.

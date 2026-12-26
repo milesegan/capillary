@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn btn_style(mut v: ui.View<Action>, primary: bool, accent: bool, tint_bg: u32, tint_ink: u32, pad_x: f32) -> ui.StyleId needs { Palette } {
     let bg = if primary { ROSE } else if accent { tint_bg } else { SURFACE }

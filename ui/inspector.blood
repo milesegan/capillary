@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette } {
     if s.metadata.is_empty() {

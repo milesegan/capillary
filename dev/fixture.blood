@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // One-shot local swarm for exercising the compiled client without public traffic.
 priv fn fixture_data() -> Vec<u8> {

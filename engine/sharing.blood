@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv struct Library {
     encrypted: bool = false

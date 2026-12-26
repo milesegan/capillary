@@ -6,7 +6,7 @@
 *.exp
 *.o
 *.obj
-/transfusion
+/perfusion
 
-/Transfusion.app/Contents/MacOS/
-/Transfusion.app/Contents/_CodeSignature/
+/Perfusion.app/Contents/MacOS/
+/Perfusion.app/Contents/_CodeSignature/

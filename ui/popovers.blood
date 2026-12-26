@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // PURE PKG/UI FLOATING POPOVERS (Zero native NSMenu!)
 priv fn pop_shell(mut v: ui.View<Action>, key: str, x: f32, y: f32, w: f32, est_h: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {

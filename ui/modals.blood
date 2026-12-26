@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn modal_shell(mut v: ui.View<Action>, key: str, width: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgba(BG, 0.72)) })
@@ -77,7 +77,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.field("folder", "Download folder", p.folder, input_style(mut v, 28.0)) { move text => Action.Change { field: "folder", value: move text } }
                 pill_btn(mut v, "b-def", "Choose…", .Hug, 28.0, SURFACE, INK1, 0, .Command("browse-default"))
             }
-            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files with peers while Transfusion runs", p.seed, GREEN, "seed")
+            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files with peers while Perfusion runs", p.seed, GREEN, "seed")
             toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, ROSE, "notify")
             rule(mut v, "g-sep", BORDER)
             setting(mut v, "Global seed ratio (%)", "ratio", "${p.ratio}")

@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // Objective-C runtime bindings for macOS arm64. Only selectors with
 // integer/object arguments and scalar or object results use this entry.
@@ -11,9 +11,9 @@ pub extern service Cocoa {
     fn attach(obj: u64, key: u64, value: u64, mode: u64) = "objc_setAssociatedObject"
     fn attached(obj: u64, key: u64) -> u64 = "objc_getAssociatedObject"
     fn method(class_id: u64, sel: u64, ptr: u64, types: std.ffi.CStr) -> u8 = "class_addMethod"
-    @c_symbol("tf_urls")
+    @c_symbol("pf_urls")
     fn urls() -> std.ffi.CFn<fn(u64,u64,u64,u64) -> ()>
-    @c_symbol("tf_event")
+    @c_symbol("pf_event")
     fn event() -> std.ffi.CFn<fn(u64,u64,u64) -> u64>
 }
 
@@ -61,7 +61,7 @@ priv fn app_object() -> u64 needs { Cocoa } {
 
 priv fn inbox() -> u64 needs { Cocoa } {
     let app = app_object()
-    let key = Cocoa.sel(c"tfInbox")
+    let key = Cocoa.sel(c"pfInbox")
     let box = Cocoa.attached(app,key)
     if box == 0 {
         box = call(Cocoa.cls(c"NSMutableArray"),c"array")
@@ -79,7 +79,7 @@ priv fn post(value: str) needs { Cocoa } {
     let _ = call(inbox(),c"addObject:",ns(value))
 }
 
-@c_fn("tf_urls")
+@c_fn("pf_urls")
 pub fn urls_received(_self: u64, _sel: u64, _app: u64, urls: u64) {
     provide { Cocoa } {
         for i in 0..std.num.min(64,call(urls,c"count")) {
@@ -90,7 +90,7 @@ pub fn urls_received(_self: u64, _sel: u64, _app: u64, urls: u64) {
     }
 }
 
-@c_fn("tf_event")
+@c_fn("pf_event")
 pub fn native_event(view: u64, selector: u64, sender: u64) -> u64 {
     provide { Cocoa } {
         if selector == Cocoa.sel(c"draggingEntered:") { return 1 }
@@ -115,7 +115,7 @@ pub fn native_event(view: u64, selector: u64, sender: u64) -> u64 {
             post("!context")
             return 0
         }
-        if selector == Cocoa.sel(c"tfPerform:") { post(string_value(call(sender,c"representedObject"))) }
+        if selector == Cocoa.sel(c"pfPerform:") { post(string_value(call(sender,c"representedObject"))) }
         0
     }
 }
@@ -124,14 +124,14 @@ priv fn install_handlers() needs { Cocoa } {
     let delegate = Cocoa.cls(c"UiAppDelegate")
     let view = Cocoa.cls(c"UiMetalView")
     let _ = Cocoa.method(delegate,Cocoa.sel(c"application:openURLs:"),Cocoa.urls().raw(),c"v@:@@")
-    let _ = Cocoa.method(delegate,Cocoa.sel(c"tfPerform:"),Cocoa.event().raw(),c"v@:@")
+    let _ = Cocoa.method(delegate,Cocoa.sel(c"pfPerform:"),Cocoa.event().raw(),c"v@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"draggingEntered:"),Cocoa.event().raw(),c"Q@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"performDragOperation:"),Cocoa.event().raw(),c"B@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"rightMouseDown:"),Cocoa.event().raw(),c"v@:@")
 }
 
 priv fn menu_item(menu: u64, title: str, action: str, key: str) needs { Cocoa } {
-    let item = call(menu,c"addItemWithTitle:action:keyEquivalent:",ns(title),Cocoa.sel(c"tfPerform:"),ns(key))
+    let item = call(menu,c"addItemWithTitle:action:keyEquivalent:",ns(title),Cocoa.sel(c"pfPerform:"),ns(key))
     let _ = call(item,c"setTarget:",call(app_object(),c"delegate"))
     let _ = call(item,c"setRepresentedObject:",ns("!$action"))
 }
@@ -176,7 +176,7 @@ priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
         if !row.finished && !row.paused { done += row.done; total += row.total }
     }
     let title = if down + up == 0 {
-        "TF"
+        "PF"
     } else if down > 0 && up > 0 {
         "↓${rate_short(down)} ↑${rate_short(up)}"
     } else if down > 0 {

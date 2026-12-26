@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv fn group(row: Update) -> u64 {
     if row.failed { return 5 }

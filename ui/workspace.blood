@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // 1. TOP TELEMETRY STRIP (44px) — clears native macOS traffic lights cleanly, zero native chrome
 priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up: u64) needs { Palette } {
@@ -11,7 +11,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
         // Brand droplet + wordmark (16pt Semibold)
         v.row("brand", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
             icon(mut v, "drop.fill", 16.0, ROSE)
-            v.text("title", "Transfusion", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+            v.text("title", "Perfusion", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
         }
         vrule(mut v, "bsep", 18.0)
 

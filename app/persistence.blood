@@ -1,7 +1,7 @@
-namespace transfusion
+namespace perfusion
 
 priv fn partial(dir: str, token: str) -> str {
-    "$dir/.transfusion-$token.part"
+    "$dir/.perfusion-$token.part"
 }
 
 priv fn destination(s: Desktop, r: Update) -> str {

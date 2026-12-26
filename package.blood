@@ -1,11 +1,11 @@
 Package {
-    name: "transfusion"
+    name: "perfusion"
     version: "0.1.0"
     ffi: Ffi {
-        symbols: ["objc_*", "sel_registerName", "class_addMethod", "CFStringGetCString", "tf_*"]
+        symbols: ["objc_*", "sel_registerName", "class_addMethod", "CFStringGetCString", "pf_*"]
         macos: Link { frameworks: ["AppKit", "Foundation", "CoreFoundation"] }
     }
-    entry: "transfusion.main"
+    entry: "perfusion.main"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http.tls", "tls"], caps: [.Fs] }

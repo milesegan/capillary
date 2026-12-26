@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 priv struct Job {
     verify: Option<Update> = .None
@@ -378,7 +378,7 @@ priv fn desktop(dir: str, support: str) -> u8 needs { Cocoa, ui.WindowHost, std.
             loop {
                 runner.set_idle_wait_ms(if s.running > 0 { 100 } else { 1000 })
                 let more = runner.next(mut s,
-                    { _state, mut shell => shell.window(1, "Transfusion", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
+                    { _state, mut shell => shell.window(1, "Perfusion", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
                     { _id, state, mut v => draw(state, mut v) },
                     { mut state, move action, mut _cmds => act(mut state, move action, jobs, live) })
                 std.sync.Shared.with_mutex(budget) { mut b => b.prefs = s.prefs.clone() }

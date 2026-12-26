@@ -1,4 +1,4 @@
-namespace transfusion
+namespace perfusion
 
 // Telemetry Deck palette tokens (Dark values; Light mapped 1-to-1 in Palette.Display)
 priv const BG: u32 = 0x0c0e12
