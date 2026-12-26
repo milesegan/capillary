@@ -69,6 +69,9 @@ Use `segmented_control` in [widgets.blood](../ui/widgets.blood) for a short list
 
 ## Controls and interaction
 
+- Match the inspector button to actual panel visibility. If no transfer is selected, one click should select the first visible transfer and open the inspector.
+- Keep toolbar actions out of native window dragging. Reserve the brand and unused title bar space for dragging.
+- Keep controls steady when their state changes. Reserve enough width for both Expand and Collapse, keep segment label weights constant and place the clear button inside the search field. Return focus to search after clearing.
 - Give `button_box` explicit idle, hover and pressed backgrounds. Omitted colors can inherit the window’s startup theme after a theme change. Use `panel_button_style()` for flat controls on `PANEL`.
 - Use SF Symbols through `icon` or `icon_btn` for new controls. Give icon-only buttons a label so screen readers can name them. Names come from text, not from `describe`.
 - Pass `empty: true` to `input_style` while a field shows its placeholder, so it does not look like entered text.
@@ -78,6 +81,20 @@ Use `segmented_control` in [widgets.blood](../ui/widgets.blood) for a short list
 - Preserve [transfer row](../ui/workspace.blood) heights of 42 standard and 28 compact. Keep the play/pause target mounted at 32 wide by the full row height. Limit its hover highlight to the centered 22 × 22 face. Verify that clicking elsewhere selects the row and right-click opens the menu near the pointer.
 - Keep fixed widths and gaps in sync between header and rows using `table_columns`. Check the `list` fixture at 900 × 600 with both optional columns enabled. Compact rows drop file counts before sacrificing the name.
 - Follow [inspector.blood](../ui/inspector.blood) for adaptive panel height. Derive chart widths from the column width and both insets, and chart heights from the panel height. Draw each chart series in its own canvas, because a canvas drops triangles beyond 128. `CHART_SAMPLES` keeps a series within that limit. Plot upload history while seeding and download history otherwise. Keep transfer rows visible above the expanded inspector on small windows.
+
+## Motion
+
+Use the two non-bouncing presets in [theme.blood](../ui/theme.blood), both drawn from Blood’s `ui.motion.SWIFT`. Use `QUICK_MOTION` (150 ms) for fades and `STANDARD_MOTION` (200 ms) for changes in position or size. Use the same timing in both directions. Pass the preset to `v.spring` or `motion_transition` and keep duration literals out of components. Keep click targets, text and live readings responsive. Render the first frame at the current value.
+
+| Element | Motion |
+| --- | --- |
+| Segments and switches | Move only the selection background or thumb. Scope shared tags to the control so repeated file rows stay independent. |
+| Inspector | Reveal or hide the inspector inside a clipped container. Match the expansion and collapse timing to the reveal. Derive panel and chart heights together. |
+| Progress and ratio | Use `v.spring_size()` with an explicit standard transition on stable, fixed-width fills, including at zero and full. Key inspector progress by transfer. Update numeric labels immediately. |
+| Popovers and dialogs | Use `overlay_opacity` from the persistent root to fade from 45% to full opacity. Starting at zero prevents immediate keyboard focus and hit testing. Dismiss immediately. |
+| Toasts | Use `fade_enter` and `fade_exit` with `QUICK_MOTION` on the toast wrapper. The fading copy must have no active hit target. |
+
+Respect macOS Reduce Motion through `Palette.motion()`. When disabled, use final values and skip shared transitions, springs and fades. Avoid stacking a style transition on a property already driven by `v.spring`. Exercise intermediate and settled frames with explicit ticks in [motion_test.blood](../ui/motion_test.blood).
 
 ## Checking a change
 

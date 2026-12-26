@@ -42,11 +42,17 @@ priv const BLUE_SOFT: u32 = 0x142233
 priv const AMBER: u32 = 0xf5a524
 priv const AMBER_SOFT: u32 = 0x292114
 
+// Reuse Blood's non-bouncing SWIFT timing scale for every transition.
+priv const STANDARD_MOTION: ui.motion.Token = ui.motion.Token { enter: ui.motion.SWIFT.enter, exit: ui.motion.SWIFT.enter }
+priv const QUICK_MOTION: ui.motion.Token = ui.motion.Token { enter: ui.motion.SWIFT.exit, exit: ui.motion.SWIFT.exit }
+
 pub service Palette {
+    fn motion() -> bool;
     fn color(value: u32) -> u32;
 }
 
-pub layer Palette.Display(move light: bool): Palette {
+pub layer Palette.Display(move light: bool, move reduced: bool): Palette {
+    fn motion() -> bool { !reduced }
     fn color(value: u32) -> u32 {
         if !light { return value }
         match value {
@@ -82,6 +88,17 @@ pub layer Palette.Display(move light: bool): Palette {
             _ => value
         }
     }
+}
+
+priv fn motion_transition(token: ui.motion.Token) -> ui.Transition needs { Palette } {
+    if Palette.motion() { .Curve(token.enter) } else { .Snap }
+}
+
+// A fully transparent interactive overlay loses focus and hit testing on its first frame.
+// Sample in the persistent root scope so the entrance starts before its children mount.
+priv fn overlay_opacity(mut v: ui.View<Action>, key: str, visible: bool) -> f32 needs { Palette } {
+    if !Palette.motion() { return 1.0 }
+    v.spring(key, if visible { 1.0 } else { 0.45 }, QUICK_MOTION)
 }
 
 priv fn rgb(hex: u32) -> ui.Color needs { Palette } { ui.Color.from_rgb(Palette.color(hex), 1.0) }
@@ -150,7 +167,7 @@ priv fn ratio_text(sent: u64, done: u64) -> str {
 }
 
 test "font_tnum keeps macOS face slots valid so layout never under-measures semibold/medium" {
-    provide { Palette.Display(false) } {
+    provide { Palette.Display(false, false) } {
         let reg = font_tnum(13.0, ui.FACE_REGULAR, INK1, .Left)
         let med = font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right)
         let semi = font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)

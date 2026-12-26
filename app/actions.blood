@@ -27,17 +27,22 @@ priv fn handle_ui(mut s: Desktop, move action: Action, mut cmds: ui.Cmds<Action>
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let opening = s.panel != "new"
     let focus = action is .Command("focus-magnet")
+    let clear_search = action is .Command("clear-search")
     if !focus { act(mut s, move action, jobs, live) }
+    if clear_search {
+        cmds.focus(ui.key("root").child("deck-app").child("filter-bar").child("search-wrap").child("search"))
+    }
     if s.panel == "new" && (opening || focus) { cmds.focus(magnet_input_id()) }
 }
 
 priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    if s.locked { return }
+    if s.locked && !(action is .WindowDrag) { return }
     if !s.panel.is_empty() && (action is .Nav || action is .QuickToggle) { return }
     if s.panel == "review" && action is .Select { return }
     if s.panel == "remove" && action is .Select { s.panel = "" }
     match move action {
+        .WindowDrag(kind) => { drag_window(mut s, kind); return },
         .Search(query) => { s.query = move query; s.selected.clear(); s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
         .Filter(index) => { s.filter = index; s.selected.clear(); s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
         .Tracker(host) => { s.tracker_filter = move host; s.popover = ""; s.selected.clear(); return },
@@ -427,11 +432,17 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "density-std" { s.prefs.compact = false; return }
     if op == "inspect" {
         if s.panel == "review" { return }
-        s.inspect = !s.inspect
-        if s.selected.is_empty() {
-            let list = visible(s)
-            if !list.is_empty() { s.selected.push(s.rows[list[0]].token.clone()) }
+        if inspector_visible(s) {
+            s.inspect = false
+            return
         }
+        if chosen(s).is_none() {
+            let list = visible(s)
+            if list.is_empty() { return }
+            s.anchor = s.rows[list[0]].token.clone()
+            s.selected = [s.anchor.clone()]
+        }
+        s.inspect = true
         load_details(mut s)
         return
     }

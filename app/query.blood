@@ -121,6 +121,10 @@ priv fn visible(s: Desktop) -> Vec<u64> {
     ids
 }
 
+priv fn inspector_visible(s: Desktop) -> bool {
+    s.inspect && chosen(s).is_some()
+}
+
 priv fn chosen(s: Desktop) -> Option<u64> {
     if s.selected.is_empty() { return .None }
     for i in 0..s.rows.len() {

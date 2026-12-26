@@ -4,8 +4,8 @@ priv fn magnet_input_id() -> ui.Id {
     ui.key("root").child("add-modal").child("m-center").child("m-mid").child("m-card").child("add-body").child("input")
 }
 
-priv fn modal_shell(mut v: ui.View<Action>, key: str, width: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
-    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgba(BG, 0.72)) })
+priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
+    let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgba(BG, 0.72)), opacity: alpha })
     let back_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let card_st = v.style(ui.Style {
         overlay: true, blocks_input: true, radius: 12.0,
@@ -144,9 +144,9 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     }
 }
 
-priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
     if s.panel == "settings" {
-        modal_shell(mut v, "settings-modal", 650.0) { mut v => settings(s, mut v) }
+        modal_shell(mut v, alpha, "settings-modal", 650.0) { mut v => settings(s, mut v) }
         return
     }
     if s.panel == "update" {
@@ -157,7 +157,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         } else {
             s.updater.release_notes.trim()
         }
-        modal_shell(mut v, "update-modal", 540.0) { mut v =>
+        modal_shell(mut v, alpha, "update-modal", 540.0) { mut v =>
             v.row("up-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("up-titles", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
                     v.text("up-t", "Perfusion v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
@@ -183,7 +183,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         return
     }
     if s.panel == "remove" {
-        modal_shell(mut v, "remove-modal", 470.0) { mut v =>
+        modal_shell(mut v, alpha, "remove-modal", 470.0) { mut v =>
             v.col("rm-body", ui.Box { gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
                 v.text("rm-t", "Remove selected transfers?", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                 v.text_box("rm-desc", "Partial download data for unfinished transfers will be deleted. Completed files always remain on disk.", .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
@@ -202,7 +202,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             if !s.metadata[i].padding && !s.draft.omitted.contains(i) { sel_bytes += s.metadata[i].length }
         }
         let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
-        modal_shell(mut v, "review-modal", 640.0) { mut v =>
+        modal_shell(mut v, alpha, "review-modal", 640.0) { mut v =>
             v.row("rv-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("rv-titles", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
                     v.text("rv-t", "Review Files", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
@@ -238,7 +238,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 
     // Add Magnet / Open Torrent Modal
     let is_magnet = s.panel == "new"
-    modal_shell(mut v, "add-modal", 550.0) { mut v =>
+    modal_shell(mut v, alpha, "add-modal", 550.0) { mut v =>
         v.col("add-body", ui.Box { gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
             v.key(.Escape, ui.Mods {}, .Command("close"))
             v.key(.Enter, ui.Mods {}, .Add)

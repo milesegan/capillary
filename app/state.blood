@@ -59,6 +59,7 @@ priv enum FileChoice {
 }
 
 priv enum Action {
+    WindowDrag { kind: ui.DragKind }
     FilePriority { index: u64, choice: FileChoice }
     Command { op: str }
     Select { token: str, extend: bool, range: bool, context: bool, x: f32, y: f32, clicks: u32 }
@@ -101,6 +102,8 @@ priv struct Desktop {
     show_added: bool = true
     show_tracker: bool = false
     system_light: bool = false
+    reduce_motion: bool = false
+    toolbar_grab: Option<MacPoint> = .None
     notice: str = ""
     free: u64 = 0
     draft: Update = Update { key: 0 }
@@ -584,6 +587,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     }
     let item: u64 = 0
     let tick: u64 = 0
+    s.reduce_motion = mac_reduce_motion()
     let runner = ui.app.Runner.open<u64, Action>()
     defer runner.close()
     let library = Mutex.new(Library {})
@@ -659,6 +663,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                 let now = std.sys.Clock.wall().ns.to_u64() / 1000000000
                 if now != tick {
                     let light = s.system_light
+                    let reduced = s.reduce_motion
                     let free = s.free
                     s.now_sec = now
                     update_mac(mut s, item)
@@ -680,7 +685,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                         s.toast_until = 0
                         cleared_toast = true
                     }
-                    if s.system_light != light || free / 1048576 != s.free / 1048576 || total_down + total_up > 0 || had_history || cleared_toast { runner.invalidate_all() }
+                    if s.system_light != light || s.reduce_motion != reduced || free / 1048576 != s.free / 1048576 || total_down + total_up > 0 || had_history || cleared_toast { runner.invalidate_all() }
                 }
                 if !s.notice.is_empty() { notify_complete(s.notice); s.notice = "" }
                 if seed_sync(mut s, library) || changed {

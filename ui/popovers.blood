@@ -6,12 +6,12 @@ priv const MENU_ROW_H: f32 = 28.0
 priv const MENU_PAD: f32 = 6.0
 
 // PURE PKG/UI FLOATING POPOVERS (Zero native NSMenu!)
-priv fn pop_shell(mut v: ui.View<Action>, key: str, x: f32, y: f32, w: f32, est_h: f32, pad: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
+priv fn pop_shell(mut v: ui.View<Action>, alpha: f32, key: str, x: f32, y: f32, w: f32, est_h: f32, pad: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
     let vw = std.num.max(320.0, v.width())
     let vh = std.num.max(360.0, v.vp().h)
     let left = std.num.clamp(x, 12.0, std.num.max(12.0, vw - w - 12.0))
     let top = std.num.clamp(y, 12.0, std.num.max(12.0, vh - est_h - 12.0))
-    let wrap_st = v.style(ui.Style { overlay: true, blocks_input: true })
+    let wrap_st = v.style(ui.Style { overlay: true, blocks_input: true, opacity: alpha })
     let back_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let card_st = v.style(ui.Style {
         overlay: true, blocks_input: true, radius: 10.0,
@@ -61,9 +61,9 @@ priv fn menu_row(mut v: ui.View<Action>, key: str, label_txt: str, hint_txt: str
     v.on_click(move action)
 }
 
-priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
     if s.popover == "bw" {
-        pop_shell(mut v, "bw-pop", s.menu_x, s.menu_y, 396.0, 256.0, PANEL_INSET) { mut v =>
+        pop_shell(mut v, alpha, "bw-pop", s.menu_x, s.menu_y, 396.0, 256.0, PANEL_INSET) { mut v =>
             v.col("bw-content", ui.Box { gap: SECTION_GAP }) { mut v =>
                 v.row("bw-head", ui.Box { align: .Center }) { mut v =>
                     v.text("bw-t", "Bandwidth Limits", v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
@@ -91,7 +91,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         }
     } else if s.popover == "tracker" {
         let trackers = tracker_counts(s)
-        pop_shell(mut v, "tracker-pop", s.menu_x, s.menu_y, 268.0, 320.0, MENU_PAD) { mut v =>
+        pop_shell(mut v, alpha, "tracker-pop", s.menu_x, s.menu_y, 268.0, 320.0, MENU_PAD) { mut v =>
             let all_on = s.tracker_filter.is_empty()
             let all_st = v.style(ui.Style { radius: 6.0, bg: if all_on { .Some(rgb(BLUE_SOFT)) } else { .None }, hover_bg: .Some(rgb(SURFACE)) })
             v.row("tr-all", ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: all_st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
@@ -116,7 +116,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             }
         }
     } else if s.popover == "columns" {
-        pop_shell(mut v, "col-pop", s.menu_x, s.menu_y, COLUMN_MENU_W, 124.0, MENU_PAD) { mut v =>
+        pop_shell(mut v, alpha, "col-pop", s.menu_x, s.menu_y, COLUMN_MENU_W, 124.0, MENU_PAD) { mut v =>
             v.row("cm-head", ui.Box {}.with_pad_xy(ITEM_GAP, 5.0)) { mut v =>
                 v.text("cm-h", "Optional columns", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
             }
@@ -154,7 +154,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         let h: f32 = n * MENU_ROW_H + 1.0 + n * MENU_GAP + 2.0 * MENU_PAD
         let x = if s.menu_x + w + 12.0 > v.width() { s.menu_x - w } else { s.menu_x }
         let y = if s.menu_y + h + 12.0 > v.vp().h && s.menu_y >= h + 12.0 { s.menu_y - h } else { s.menu_y }
-        pop_shell(mut v, "ctx-pop", x, y, w, h, MENU_PAD) { mut v =>
+        pop_shell(mut v, alpha, "ctx-pop", x, y, w, h, MENU_PAD) { mut v =>
             if can_start { menu_row(mut v, "cx-start", "Resume", if can_pause || seeding { "" } else { "⌘P" }, INK1, .Command("start")) }
             if can_pause { menu_row(mut v, "cx-pause", "Pause", if can_start { "" } else { "⌘P" }, INK1, .Command("pause")) }
             if !seed_op.is_empty() { menu_row(mut v, "cx-seed", if seed_op == "seed-stop" { "Stop Seeding" } else { "Start Seeding" }, "", INK1, .Command(seed_op.clone())) }
@@ -174,7 +174,10 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 // FLOATING BOTTOM-RIGHT TOAST (Zero layout shift!)
 priv fn toast_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     if s.hint.is_empty() { return }
-    let wrap_st = v.style(ui.Style { overlay: true, blocks_input: false })
+    let wrap_st = v.style(ui.Style {
+        overlay: true, blocks_input: false, fade_enter: Palette.motion(), fade_exit: Palette.motion(),
+        transition: motion_transition(QUICK_MOTION)
+    })
     let pill_st = v.style(ui.Style {
         radius: 9.0, bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
         shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.40

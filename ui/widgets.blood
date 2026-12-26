@@ -46,14 +46,14 @@ priv fn pill_btn(mut v: ui.View<Action>, key: str, text: str, w: ui.Sizing, h: f
 
 // An SF Symbol with a label. `icon_only` hides the label but keeps it for screen readers,
 // which take a button's name from its text.
-priv fn icon_btn(mut v: ui.View<Action>, key: str, symbol: str, text: str, icon_only: bool, bg: u32, hover: u32, ink: u32, move action: Action) needs { Palette } {
+priv fn icon_btn(mut v: ui.View<Action>, key: str, symbol: str, text: str, icon_only: bool, bg: u32, hover: u32, ink: u32, move action: Action, size: f32 = 28.0) needs { Palette } {
     let pressed = if bg == ROSE { ROSE_PRESS } else { BORDER_STRONG }
     if icon_only {
         let st = v.style(ui.Style {
             radius: 7.0, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, ui.FACE_REGULAR),
             bg: .Some(rgb(bg)), hover_bg: .Some(rgb(hover)), pressed_bg: .Some(rgb(pressed))
         })
-        v.stack(key, ui.Box { w: .Fixed(28.0), h: .Fixed(28.0) }) { mut v =>
+        v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
             v.button_box("action", text, .Fill, .Fill, st, move action)
             v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
@@ -91,23 +91,32 @@ priv struct SegmentStyle {
 
 priv fn segmented_control(mut v: ui.View<Action>, key: str, count: u64, style: SegmentStyle, item: |u64| -> Segment) needs { Palette } {
     let wrap = v.style(ui.Style { radius: 7.0, bg: .Some(rgb(SEG_BG)), border: .Some(rgb(BORDER)), border_w: 1.0 })
-    let selected = v.style(ui.Style { radius: 5.0, bg: .Some(rgb(style.selected_bg)) })
+    let selected = v.style(ui.Style {
+        radius: 5.0, bg: .Some(rgb(style.selected_bg)),
+        transition: motion_transition(STANDARD_MOTION)
+    })
     let idle = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(SURFACE_HOVER)) })
     let width = if style.fill { ui.Sizing.Fill } else { ui.Sizing.Hug }
     v.row(key, ui.Box { w: width, h: .Fixed(style.height), align: .Center, gap: 2.0, style: wrap }.with_pad_all(2.0)) { mut v =>
+        let group = v.scope_id()
         for i in 0..count {
             let part = item(i)
             let on = part.selected
             let ink = if on { style.selected_ink } else if part.warning { AMBER } else { style.idle_ink }
-            let weight = if on || style.size == 11.0 { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }
             if style.fill && i > 0 { vrule(mut v, "divider-$i", 14.0) }
-            v.row_ix(i, ui.Box {
-                w: width, h: .Fill, align: .Center, justify: .Center, gap: 6.0, style: if on { selected } else { idle }
-            }.with_pad_xy(style.pad, 0.0)) { mut v =>
-                v.text("lbl", part.label, v.style(font(style.size, weight, ink)))
-                if part.count is .Some(n) {
-                    let color = if on { INK2 } else if n == 0 { INK4 } else { INK3 }
-                    v.text("cnt", "$n", v.style(font_tnum(11.0, ui.FACE_REGULAR, color, .Left)))
+            // Only the background moves. Scope the handoff to this control, even in repeated file rows.
+            v.stack_ix(i, ui.Box { w: width, h: .Fill, style: if on { ui.StyleId.none() } else { idle } }) { mut v =>
+                if on {
+                    v.rect("selection", ui.Box { w: .Fill, h: .Fill, style: selected })
+                    if Palette.motion() { v.shared("selection-$group") }
+                    v.decorative()
+                }
+                v.row("label", ui.Box { w: width, h: .Fill, align: .Center, justify: .Center, gap: 6.0 }.with_pad_xy(style.pad, 0.0)) { mut v =>
+                    v.text("lbl", part.label, v.style(font(style.size, ui.FACE_MEDIUM, ink)))
+                    if part.count is .Some(n) {
+                        let color = if on { INK2 } else if n == 0 { INK4 } else { INK3 }
+                        v.text("cnt", "$n", v.style(font_tnum(11.0, ui.FACE_REGULAR, color, .Left)))
+                    }
                 }
             }
             v.on_click(part.action.clone())
@@ -137,7 +146,7 @@ priv fn space(mut v: ui.View<Action>) { v.spacer("space", .Fill, .Fixed(1.0)) }
 
 priv fn toggle_pill(mut v: ui.View<Action>, key: str, on: bool, active_col: u32, move action: Action) needs { Palette } {
     let track_st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(if on { active_col } else { TRACK })) })
-    let thumb_st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(ROSE_INK)) })
+    let thumb_st = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(ROSE_INK)), transition: motion_transition(STANDARD_MOTION) })
     v.row(key, ui.Box { w: .Fixed(34.0), h: .Fixed(20.0), align: .Center, justify: if on { .End } else { .Start }, style: track_st }.with_pad_xy(2.0, 0.0)) { mut v =>
         v.rect("thumb", ui.Box { w: .Fixed(16.0), h: .Fixed(16.0), style: thumb_st })
     }
@@ -229,7 +238,10 @@ priv fn progress_line(mut v: ui.View<Action>, r: Update, accent: u32) needs { Pa
         }
         let w = std.num.max(120.0, v.width() - 280.0 - 224.0 - 2.0 - 2.0 * PANEL_INSET)
         v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
-            if pct > 0 { v.rect("fill", ui.Box { w: .Fixed(w * pct.to_f64().to_f32() / 100.0), h: .Fill, style: fill }) }
+            // A newly selected transfer starts at its own progress, never the previous transfer's.
+            let target = pct.to_f32() / 100.0
+            let value = if Palette.motion() { v.spring("progress-${r.key}", target, STANDARD_MOTION) } else { target }
+            v.rect("fill", ui.Box { w: .Fixed(w * value), h: .Fill, style: fill })
         }
     }
 }

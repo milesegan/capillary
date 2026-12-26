@@ -64,17 +64,29 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
 
 // DOCKED TELEMETRY INSPECTOR DECK
 priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
-    let multi = s.selected.len() > 1
-    let sel = chosen(s)
-    if !multi && sel.is_none() { return }
+    let selection = chosen(s)
+    let shown = if s.inspect && selection.is_some() { 1.0f32 } else { 0.0f32 }
+    let reveal = if Palette.motion() { v.spring("inspector-visibility", shown, STANDARD_MOTION) } else { shown }
+    if reveal <= 0.0 || selection.is_none() { return }
     // Preserve space for the transfer list in short windows.
-    let deck_h = if s.deck_expanded { std.num.clamp(v.vp().h - 300.0, 296.0, 340.0) } else { 204.0f32 }
+    let expanded = if s.deck_expanded { 1.0f32 } else { 0.0f32 }
+    let fraction = if Palette.motion() { v.spring("deck-expansion", expanded, STANDARD_MOTION) } else { expanded }
+    let deck_h = 204.0 + fraction * (std.num.clamp(v.vp().h - 300.0, 296.0, 340.0) - 204.0)
+    // Clip the full-height contents so controls and charts don't squash while opening.
+    let clip = v.style(ui.Style { clip_children: true })
+    v.col("deck-reveal", ui.Box { h: .Fixed((deck_h + 1.0) * reveal), style: clip }) { mut v =>
+        inspector_body(s, mut v, deck_h, selection)
+    }
+}
+
+priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Option<u64>) needs { Palette } {
+    let multi = s.selected.len() > 1
     let panel_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
     let tabs: Vec<str> = ["Overview", "Files", "Peers", "Trackers", "Limits"]
 
     rule(mut v, "deck-top", BORDER_STRONG)
-    v.col("deck", ui.Box { h: .Fixed(deck_h), style: panel_st, gap: 0.0 }) { mut v =>
+    v.col("deck", ui.Box { h: .Fixed(deck_h), min_h: deck_h, style: panel_st, gap: 0.0 }) { mut v =>
         // Deck header bar
         v.row("deck-head", ui.Box { h: .Fixed(42.0), align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
             let heading = if multi { "${s.selected.len()} transfers selected" } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
@@ -87,20 +99,15 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             }
 
             if multi {
-                v.text("dk-tag", "Aggregate summary", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
-            } else if sel is .Some(i) {
+                v.text("dk-tag", "Selection summary", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            } else if v.width() >= 1060.0 && sel is .Some(i) {
                 if (try parse(s.rows[i].link)) is .Ok(m) {
                     let h = std.enc.hex_str(m.hash)
                     let short_h = if h.len() > 16 { "${h[0..16]}…" } else { h }
                     v.text("dk-hash", short_h, v.style(font_mono(11.0, INK3)))
                 }
             }
-            let exp_st = v.style(ui.Style {
-                text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(10.0, 2.0),
-                bg: .Some(rgb(SURFACE)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
-                ..font(11.0, ui.FACE_MEDIUM, INK2)
-            })
-            v.button_box("dk-exp", if s.deck_expanded { "Collapse" } else { "Expand" }, .Hug, .Fixed(26.0), exp_st, .Command("expand-deck"))
+            pill_btn(mut v, "dk-exp", if s.deck_expanded { "Collapse" } else { "Expand" }, .Fixed(76.0), 28.0, SURFACE, INK2, 0, .Command("expand-deck"))
         }
         rule(mut v, "deck-hrule", BORDER)
 

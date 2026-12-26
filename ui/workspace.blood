@@ -1,5 +1,9 @@
 namespace perfusion
 
+priv fn toolbar_drag(mut v: ui.View<Action>) {
+    v.on_drag { event => .Some(Action.WindowDrag(event.kind)) }
+}
+
 // 1. TOP TELEMETRY STRIP (44px) — clears native macOS traffic lights cleanly, zero native chrome
 priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up: u64) needs { Palette } {
     let capped = s.prefs.down > 0 || s.prefs.up > 0 || s.prefs.start != s.prefs.end
@@ -13,12 +17,14 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
             icon(mut v, "drop.fill", 16.0, ROSE)
             v.text("title", "Perfusion", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
         }
+        toolbar_drag(mut v)
         vrule(mut v, "bsep", 18.0)
 
         // Clickable Live Throughput Pill -> Bandwidth Popover
+        let bw_open = s.popover == "bw"
         let bw_st = v.style(ui.Style {
-            radius: 7.0, bg: .Some(rgb(BG)), hover_bg: .Some(rgb(SURFACE)),
-            border: .Some(rgb(if capped { AMBER } else { BORDER })), border_w: 1.0
+            radius: 7.0, bg: .Some(rgb(if bw_open { SURFACE } else { BG })), hover_bg: .Some(rgb(SURFACE)),
+            border: .Some(rgb(if capped { AMBER } else if bw_open { BLUE } else { BORDER })), border_w: 1.0
         })
         v.row("bw-pill", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: ITEM_GAP, style: bw_st }.with_pad_xy(10.0, 0.0)) { mut v =>
             v.text("tdown", "↓ ${rate_full(total_down)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)))
@@ -33,7 +39,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
                     v.text("cap-txt", "Cap", v.style(font(11.0, ui.FACE_MEDIUM, AMBER)))
                 }
             }
-            icon(mut v, "chevron.down", 8.0, INK3)
+            icon(mut v, if bw_open { "chevron.up" } else { "chevron.down" }, 10.0, INK2)
         }
         v.on_input { move event =>
             if event.kind is .Down { button: .Left, .. } {
@@ -41,7 +47,8 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
             } else { ui.Reply.Pass }
         }
 
-        space(mut v)
+        v.rect("drag-area", ui.Box { w: .Fill, h: .Fill })
+        toolbar_drag(mut v)
 
         // Update badge when a signed release is available or installing
         if s.updater.phase == "installing" {
@@ -55,7 +62,8 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
         pill_btn(mut v, "open", "Open…", .Hug, 28.0, SURFACE, INK2, 0, .Command("open"))
         let set_on = s.panel == "settings"
         icon_btn(mut v, "settings-btn", "gearshape", "Settings", true, if set_on { SEG_SEL } else { SURFACE }, SURFACE_HOVER, if set_on { INK1 } else { INK2 }, .Command("settings"))
-        icon_btn(mut v, "inspect", "rectangle.bottomthird.inset.filled", "Inspector", true, if s.inspect { ROW_SEL } else { SURFACE }, SURFACE_HOVER, if s.inspect { BLUE } else { INK2 }, .Command("inspect"))
+        let inspecting = inspector_visible(s)
+        icon_btn(mut v, "inspect", "rectangle.bottomthird.inset.filled", "Inspector", true, if inspecting { ROW_SEL } else { SURFACE }, SURFACE_HOVER, if inspecting { BLUE } else { INK2 }, .Command("inspect"))
     }
     rule(mut v, "top-rule", BORDER)
 }
@@ -101,16 +109,17 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         }
 
         // Tracker filter popover trigger (anchored to trigger's actual x)
+        let tr_open = s.popover == "tracker"
         let tr_on = !s.tracker_filter.is_empty()
         let tr_label = if tr_on { short_tracker(s.tracker_filter) } else { "All trackers" }
         let tr_st = v.style(ui.Style {
             radius: 6.0, bg: .Some(rgb(if tr_on { BLUE_SOFT } else { PANEL })),
             hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
-            border: .Some(rgb(if tr_on { BLUE } else { BORDER_STRONG })), border_w: 1.0
+            border: .Some(rgb(if tr_on || tr_open { BLUE } else { BORDER_STRONG })), border_w: 1.0
         })
         v.row("tracker-pop", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 6.0, style: tr_st }.with_pad_xy(10.0, 0.0)) { mut v =>
             v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if v.width() < 1000.0 { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
-            icon(mut v, "chevron.down", 8.0, INK3)
+            icon(mut v, if tr_open { "chevron.up" } else { "chevron.down" }, 10.0, if tr_on { BLUE } else { INK2 })
         }
         v.on_input { move event =>
             if event.kind is .Down { button: .Left, .. } {
@@ -121,15 +130,16 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         space(mut v)
 
         // Reserve room for the tracker selector at narrow widths.
-        v.row("search-wrap", ui.Box { w: .Fixed(if v.width() < 1000.0 { 184.0 } else { 220.0 }), align: .Center, gap: 4.0 }) { mut v =>
-            let box_st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0 })
-            v.row("search-box", ui.Box { w: .Fill, h: .Fixed(28.0), align: .Center, gap: 0.0, style: box_st, pad: ui.Insets { left: 9.0, right: 1.0, top: 0.0, bottom: 0.0 } }) { mut v =>
-                icon(mut v, "magnifyingglass", 12.0, INK3)
-                let bare = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 5.0, caret_ink: .Some(rgb(ROSE)), ..font(13.0, ui.FACE_REGULAR, if s.query.is_empty() { INK3 } else { INK1 }) })
-                v.field("search", "Search transfers…", s.query, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move value => Action.Search(move value) }
-            }
+        let box_st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0 })
+        v.row("search-wrap", ui.Box {
+            w: .Fixed(if v.width() < 1000.0 { 184.0 } else { 220.0 }), h: .Fixed(28.0), align: .Center,
+            style: box_st, pad: ui.Insets { left: 9.0, right: 2.0, top: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            icon(mut v, "magnifyingglass", 12.0, INK3)
+            let bare = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 5.0, caret_ink: .Some(rgb(ROSE)), ..font(13.0, ui.FACE_REGULAR, if s.query.is_empty() { INK3 } else { INK1 }) })
+            v.field("search", "Search transfers…", s.query, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move value => Action.Search(move value) }
             if !s.query.is_empty() {
-                icon_btn(mut v, "clear-q", "xmark", "Clear search", true, SURFACE, SURFACE_HOVER, INK3, .Command("clear-search"))
+                icon_btn(mut v, "clear-q", "xmark.circle.fill", "Clear search", true, BG, SURFACE, INK3, .Command("clear-search"), 24.0)
             }
         }
     }
@@ -258,13 +268,13 @@ priv fn make_row_styles(mut v: ui.View<Action>) -> RowStyles needs { Palette } {
         meta_left_ink3: v.style(font(11.0, ui.FACE_REGULAR, INK3)),
         meta_left_amber: v.style(font(11.0, ui.FACE_MEDIUM, AMBER)),
         meta_right_ink3: v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)),
-        track: v.style(ui.Style { bg: .Some(rgb(TRACK)), radius: 2.0 }),
-        track_sel: v.style(ui.Style { bg: .Some(rgb(TRACK_SEL)), radius: 2.0 }),
-        track_stalled: v.style(ui.Style { bg: .Some(rgb(TRACK)), border: .Some(rgb(AMBER_SOFT)), border_w: 1.0, radius: 2.0 }),
-        fill_rose: v.style(ui.Style { bg: .Some(rgb(ROSE)), radius: 2.0 }),
-        fill_green: v.style(ui.Style { bg: .Some(rgb(GREEN)), radius: 2.0 }),
-        fill_amber: v.style(ui.Style { bg: .Some(rgb(AMBER)), opacity: 0.65, radius: 2.0 }),
-        fill_muted: v.style(ui.Style { bg: .Some(rgb(INK3)), opacity: 0.42, radius: 2.0 }),
+        track: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK)), radius: 2.0 }),
+        track_sel: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK_SEL)), radius: 2.0 }),
+        track_stalled: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK)), border: .Some(rgb(AMBER_SOFT)), border_w: 1.0, radius: 2.0 }),
+        fill_rose: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(ROSE)), radius: 2.0 }),
+        fill_green: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(GREEN)), radius: 2.0 }),
+        fill_amber: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(AMBER)), opacity: 0.65, radius: 2.0 }),
+        fill_muted: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(INK3)), opacity: 0.42, radius: 2.0 }),
         tnum_ink1_med: v.style(font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right)),
         tnum_ink2: v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Right)),
         tnum_ink3: v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)),
@@ -355,9 +365,8 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                     let ratio_pct = std.num.min(100, row.sent * 100 / std.num.max(1, row.done) * 100 / std.num.max(1, target))
                     let fill_w = bar_w * ratio_pct.to_f64().to_f32() / 100.0
                     v.row("rtrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else { rs.track } }) { mut v =>
-                        if fill_w > 0.5 {
-                            v.rect("rfill", ui.Box { w: if ratio_pct >= 100 { .Fill } else { .Fixed(fill_w) }, h: .Fill, style: if row.seeding { rs.fill_green } else { rs.fill_muted } })
-                        }
+                        v.rect("rfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: if row.seeding { rs.fill_green } else { rs.fill_muted } })
+                        if Palette.motion() { v.spring_size() }
                     }
                     v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(50.0), .Fixed(18.0), if row.seeding { rs.tnum_ink1_med } else { rs.tnum_ink3 })
                 } else {
@@ -366,9 +375,8 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                     let f_st = if row.failed || stalled { rs.fill_amber } else if row.paused { rs.fill_muted } else { rs.fill_rose }
                     let p_st = if live_down { rs.tnum_ink1_med } else if row.paused { rs.tnum_ink3 } else { rs.tnum_ink2 }
                     v.row("ptrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else if stalled { rs.track_stalled } else { rs.track } }) { mut v =>
-                        if fill_w > 0.5 {
-                            v.rect("pfill", ui.Box { w: if pct >= 100 { .Fill } else { .Fixed(fill_w) }, h: .Fill, style: f_st })
-                        }
+                        v.rect("pfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: f_st })
+                        if Palette.motion() { v.spring_size() }
                     }
                     v.text_box("ptxt", "$pct%", .Fixed(50.0), .Fixed(18.0), p_st)
                 }
@@ -482,7 +490,7 @@ priv fn footer(s: Desktop, mut v: ui.View<Action>, vis_count: u64, vis_bytes: u6
 }
 
 priv fn draw(s: Desktop, mut v: ui.View<Action>) {
-    provide { Palette.Display(s.prefs.theme == 1 || (s.prefs.theme == 2 && s.system_light)) } { paint(s, mut v) }
+    provide { Palette.Display(s.prefs.theme == 1 || (s.prefs.theme == 2 && s.system_light), s.reduce_motion) } { paint(s, mut v) }
 }
 
 priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
@@ -520,15 +528,18 @@ priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     }
                 }
             }
-            if s.inspect && !s.rows.is_empty() { inspector(s, mut v) }
+            inspector(s, mut v)
             footer(s, mut v, list.len(), vis_bytes, total_peers)
         }
 
         // Layer 1: Floating Popovers (Bandwidth, Tracker, Context Menu, Columns)
-        if !s.popover.is_empty() && s.panel.is_empty() { popover_layer(s, mut v) }
+        let show_pop = !s.popover.is_empty() && s.panel.is_empty()
+        let pop_alpha = overlay_opacity(mut v, "popover-opacity", show_pop)
+        if show_pop { popover_layer(s, mut v, pop_alpha) }
 
         // Layer 2: Centered Overlay Modals (Add Magnet, Review Files, Remove, Settings)
-        if !s.panel.is_empty() { dialog(s, mut v) }
+        let modal_alpha = overlay_opacity(mut v, "modal-opacity", !s.panel.is_empty())
+        if !s.panel.is_empty() { dialog(s, mut v, modal_alpha) }
 
         // Layer 3: Non-Disruptive Floating Toast Pill
         toast_layer(s, mut v)
@@ -761,5 +772,40 @@ test "optional columns keep transfer names visible and progress aligned at minim
         let .Some(header) = scene.rect_of(base.child("table-header").child("h-prog")) else { assert false; return }
         assert name.w >= 120.0 && name.x + name.w <= progress.x
         assert progress.x == header.x && progress.w == header.w
+    }
+}
+
+test "clearing search keeps the field in place and ready for typing" {
+    provide { std.sys.Host, Cocoa } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            let s = showcase_state("default")
+            s.query = "big"
+            let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+            let sh = ui.Window.headless(.Dark)
+            let wrap = ui.key("root").child("deck-app").child("filter-bar").child("search-wrap")
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let .Some(before) = scene.rect_of(wrap) else { assert false; return }
+            let .Some(btn) = scene.rect_of(wrap.child("clear-q").child("action")) else { assert false; return }
+            let x = btn.x + btn.w / 2.0
+            let y = btn.y + btn.h / 2.0
+            let events: Vec<ui.Input> = [.Down { x, y }, .Up { x, y }, .Commit { text: "debian" }]
+            for i in 0..events.len() {
+                scene.input_with(mut s, events[i], draw, { mut state, move msg, move cmds =>
+                    handle_ui(mut state, move msg, mut cmds, jobs, live)
+                    cmds
+                })
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                if i == 1 {
+                    let .Some(after) = scene.rect_of(wrap) else { assert false; return }
+                    assert before.x == after.x && before.w == after.w
+                    assert s.query.is_empty() && scene.focused() == wrap.child("search")
+                }
+            }
+            assert s.query == "debian"
+        }
     }
 }

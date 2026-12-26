@@ -13,6 +13,7 @@ pub extern service Cocoa {
     fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
     fn msg(obj: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
     fn point(obj: u64, sel: u64) -> MacPoint = "objc_msgSend"
+    fn set_point(obj: u64, sel: u64, move pt: MacPoint) -> () = "objc_msgSend"
     fn convert(obj: u64, sel: u64, move point: MacPoint, from_view: u64) -> MacPoint = "objc_msgSend"
     fn floating(obj: u64, sel: u64, length: f64) -> u64 = "objc_msgSend"
     fn string(obj: u64, @ptr mut bytes: [u8], length: i64, encoding: u32) -> u8 = "CFStringGetCString"
@@ -171,9 +172,44 @@ priv fn menu_item(menu: u64, title: str, action: str, key: str) needs { Cocoa } 
     let _ = call(item,c"setRepresentedObject:",ns("!$action"))
 }
 
+// The full-size content view puts real buttons in the native title bar.
+// Only a press on the unused toolbar background should begin a window move.
+priv fn drag_window(mut s: Desktop, kind: ui.DragKind) needs { Cocoa } {
+    let app = app_object()
+    let window = call(app, c"mainWindow")
+    if window == 0 { return }
+    let key = Cocoa.sel(c"pfToolbarMouseDown")
+    if kind is .Start {
+        let event = call(app, c"currentEvent")
+        // Blood may have polled another event before routing the press. Only
+        // hand the original leftMouseDown to AppKit, never a later event.
+        let down = if call(event, c"type") == 1 && call(event, c"window") == window { event } else { 0 }
+        Cocoa.attach(app, key, down, 1)
+        s.toolbar_grab = if down == 0 { .Some(Cocoa.point(window, Cocoa.sel(c"mouseLocationOutsideOfEventStream"))) } else { .None }
+        return
+    }
+    let down = Cocoa.attached(app, key)
+    if kind is .Move && s.toolbar_grab is .Some(grab) {
+        let pt = Cocoa.point(Cocoa.cls(c"NSEvent"), Cocoa.sel(c"mouseLocation"))
+        Cocoa.set_point(window, Cocoa.sel(c"setFrameOrigin:"), MacPoint { x: pt.x - grab.x, y: pt.y - grab.y })
+        return
+    }
+    s.toolbar_grab = .None
+    if down == 0 { return }
+    defer Cocoa.attach(app, key, 0, 1)
+    if kind is .End && call(down, c"clickCount") == 2 {
+        let _ = call(window, c"performZoom:", 0)
+    } else if kind is .Move {
+        let _ = call(window, c"setMovable:", 1)
+        defer { let _ = call(window, c"setMovable:", 0) }
+        let _ = call(window, c"performWindowDragWithEvent:", down)
+    }
+}
+
 priv fn setup_mac() -> u64 needs { Cocoa } {
     let app = app_object()
     let window = call(app,c"mainWindow")
+    let _ = call(window, c"setMovable:", 0)
     let view = call(window,c"contentView")
     let types = call(Cocoa.cls(c"NSMutableArray"),c"array")
     for name in ["NSFilenamesPboardType","public.file-url","public.utf8-plain-text","public.url"] {
@@ -199,8 +235,14 @@ priv fn setup_mac() -> u64 needs { Cocoa } {
     status
 }
 
+priv fn mac_reduce_motion() -> bool needs { Cocoa } {
+    let workspace = call(Cocoa.cls(c"NSWorkspace"), c"sharedWorkspace")
+    call(workspace, c"accessibilityDisplayShouldReduceMotion") & 1 != 0
+}
+
 priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
     let defaults = call(Cocoa.cls(c"NSUserDefaults"),c"standardUserDefaults")
+    s.reduce_motion = mac_reduce_motion()
     s.system_light = string_value(call(defaults,c"stringForKey:",ns("AppleInterfaceStyle"))) != "Dark"
     let down: u64 = 0
     let up: u64 = 0

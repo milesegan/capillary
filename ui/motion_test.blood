@@ -1,0 +1,130 @@
+namespace perfusion
+
+test "motion keeps targets fixed, settles and respects Reduce Motion" {
+    for reduced in [false, true] {
+        let s = showcase_state("bw")
+        s.reduce_motion = reduced
+        let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        let root = ui.key("root")
+        let app = root.child("deck-app")
+        let deck = app.child("deck-reveal").child("deck")
+        let content = root.child("bw-pop").child("pop-pos").child("pop-row").child("pop-card").child("bw-content")
+        let caps = content.child("dl-group").child("dl-caps")
+        let thumb = content.child("sched-row").child("sc-tog").child("thumb")
+        let fill = app.child("transfers").index(s.rows[0].key).child("row").child("prog-cell").child("ptrack").child("pfill")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let tabs = deck.child("deck-head").child("dk-tabs")
+        let .Some(initial_tabs) = scene.rect_of(tabs) else { assert false; return }
+        let .Some(start) = scene.rect_of(caps.index(1).child("selection")) else { assert false; return }
+        let .Some(target) = scene.rect_of(caps.index(3)) else { assert false; return }
+        let .Some(off) = scene.rect_of(thumb) else { assert false; return }
+        let .Some(before) = scene.rect_of(fill) else { assert false; return }
+        s.prefs.down = 1024
+        s.prefs.start = 1
+        s.prefs.end = 2
+        s.deck_expanded = true
+        s.rows[0].done = s.rows[0].total
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        for t in [50000000u64, 1000000000u64] {
+            scene.input_with(mut s, .Tick { now_ns: t }, draw, { mut _state, move _msg, move cmds => cmds })
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let .Some(box) = scene.rect_of(caps.index(3)) else { assert false; return }
+            let .Some(plate) = scene.rect_of(caps.index(3).child("selection")) else { assert false; return }
+            let .Some(knob) = scene.rect_of(thumb) else { assert false; return }
+            let .Some(panel) = scene.rect_of(deck) else { assert false; return }
+            let .Some(bar) = scene.rect_of(fill) else { assert false; return }
+            let .Some(current_tabs) = scene.rect_of(tabs) else { assert false; return }
+            assert current_tabs.x == initial_tabs.x
+            assert box.x == target.x && box.w == target.w
+            if reduced || t == 1000000000 {
+                assert plate.x == target.x
+                assert knob.x == off.x + 14.0
+                assert panel.h == 340.0
+                assert bar.w == 88.0
+            } else {
+                assert plate.x > start.x && plate.x < target.x
+                assert knob.x > off.x && knob.x < off.x + 14.0
+                assert panel.h > 204.0 && panel.h < 340.0
+                assert bar.w > before.w && bar.w < 88.0
+            }
+        }
+    }
+}
+
+test "overlays fade on entry and dismissed toasts leave no active target" {
+    for layer in ["popover", "modal", "toast"] {
+        let s = showcase_state("default")
+        let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if layer == "modal" { s.panel = "remove" }
+        if layer == "popover" { s.popover = "columns" }
+        if layer == "toast" { s.hint = "Limit cleared" }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.wants_frame()
+        scene.input_with(mut s, .Tick { now_ns: 1000000000 }, draw, { mut _state, move _msg, move cmds => cmds })
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert !scene.wants_frame()
+        if layer == "toast" {
+            let toast = ui.key("root").child("toast-wrap").child("t-row").child("toast")
+            assert scene.rect_of(toast).is_some()
+            s.hint = ""
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            assert scene.rect_of(toast).is_none()
+            assert scene.wants_frame()
+            scene.input_with(mut s, .Tick { now_ns: 2000000000 }, draw, { mut _state, move _msg, move cmds => cmds })
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            assert !scene.wants_frame()
+        }
+    }
+}
+
+test "the first inspector click opens a restored list with no selection and the next click closes it" {
+    provide { std.sys.Host, Cocoa } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            for saved in [true, false] {
+                let s = showcase_state("default")
+                s.inspect = saved
+                s.selected.clear()
+                let sh = ui.Window.headless(.Dark)
+                let scene = ui.Scene.open<Action>(256, 980.0, 640.0)
+                let app = ui.key("root").child("deck-app")
+                let deck = app.child("deck-reveal")
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                assert !inspector_visible(s) && scene.rect_of(deck).is_none()
+                let .Some(btn) = scene.rect_of(app.child("top-strip").child("inspect").child("action")) else { assert false; return }
+                let x = btn.x + btn.w / 2.0
+                let y = btn.y + btn.h / 2.0
+                for turn in 0..2u64 {
+                    let events: Vec<ui.Input> = [
+                        .Down { x, y }, .Up { x, y },
+                        .Tick { now_ns: turn * 1000000000 + 80000000 },
+                        .Tick { now_ns: (turn + 1) * 1000000000 }
+                    ]
+                    for i in 0..events.len() {
+                        scene.input_with(mut s, events[i], draw, { mut state, move msg, move cmds =>
+                            handle_ui(mut state, move msg, mut cmds, jobs, live)
+                            cmds
+                        })
+                        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                        if i == 2 {
+                            let .Some(mid) = scene.rect_of(deck) else { assert false; return }
+                            assert mid.h > 0.0 && mid.h < 205.0
+                        }
+                    }
+                    assert chosen(s) == .Some(visible(s)[0])
+                    assert inspector_visible(s) == (turn == 0)
+                    assert scene.rect_of(deck).is_some() == (turn == 0)
+                }
+            }
+        }
+    }
+}
