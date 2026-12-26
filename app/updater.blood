@@ -1,6 +1,6 @@
 namespace perfusion
 
-priv const APP_VERSION: str = "0.1.0"
+priv const APP_VERSION: str = "0.1.1"
 priv const UPDATE_OWNER: str = "milesegan"
 priv const UPDATE_REPO: str = "perfusion"
 priv const APPLE_TEAM_ID: str = "6E78X6CEHB"
