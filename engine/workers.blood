@@ -40,6 +40,46 @@ priv fn tune(mut s: Scaling, now: u64, remaining: u64, size: u64) {
     s.limited = false
 }
 
+priv fn swarm_finished(b: Book) -> bool {
+    b.disk_error || b.done >= b.goal ||
+        (b.running == 1 && b.candidates.is_empty() && b.retries.is_empty())
+}
+
+priv fn has_work(b: Book, now: u64, size: u64) -> bool {
+    if b.running >= b.scaling.target { return false }
+    if !b.candidates.is_empty() || (b.online > 0 && !b.udp_pending.is_empty()) { return true }
+    for retry in b.retries { if now >= retry.after { return true } }
+    !b.refreshing && !b.backups.is_empty() && b.online > 0 && b.goal-b.done > 8*size
+}
+
+// Keep a bounded number of slots available for late PEX and tracker
+// results even after the target settles. Never wait for another idle slot.
+priv fn follow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
+    updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    while !TransferControl.stopped() {
+        let (stop,ready) = book.with { mut b =>
+            let finished = b.disk_error || b.done >= b.goal || b.running == 0
+            (finished,!finished && has_work(b,std.sys.Clock.now(),t.size))
+        }
+        if stop { return }
+        if !ready || !Traffic.try_peer() {
+            std.sys.Clock.sleep(std.time.Duration { ns: 200000000 })
+            continue
+        }
+        defer Traffic.release_peer()
+        let claimed = book.with { mut b =>
+            if b.disk_error || b.done >= b.goal || b.running == 0 || !has_work(b,std.sys.Clock.now(),t.size) { return false }
+            b.running += 1
+            true
+        }
+        if claimed {
+            helper(m,id,book,t,info,hashes,updates,seeds)
+            book.with { mut b => b.running -= 1 }
+        }
+    }
+}
+
 // Each scope owns one helper. Only the innermost scope monitors demand.
 // The winning metadata lane already owns the first worker and its permit.
 priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
@@ -49,15 +89,17 @@ priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u
     if initial < 4 && workers >= initial { return }
     while !TransferControl.stopped() {
         let target = book.with { mut b =>
-            if b.disk_error || b.done >= b.goal { return 0u64 }
+            if b.disk_error || b.done >= b.goal || b.running == 0 { return 0u64 }
             if b.scaling.settled { return 0u64 }
-            if workers == b.scaling.target && initial == 4 {
+            // Do not grade a larger pool while its connections are still
+            // handshaking. Keep watching for new addresses after a dry spell.
+            if workers == b.scaling.target && initial == 4 && b.online >= workers {
                 tune(mut b.scaling,std.sys.Clock.now(),b.goal-b.done,t.size)
                 if b.scaling.settled { return 0u64 }
             }
-            if b.candidate >= b.candidates.len() {
-                if workers == b.scaling.target && b.scaling.previous > 0 && b.online > 0 { return workers }
-                if workers >= initial || b.backups.is_empty() { return 0u64 }
+            if !has_work(b,std.sys.Clock.now(),t.size) {
+                if b.goal-b.done <= t.size { return 0u64 }
+                return workers
             }
             b.scaling.target
         }
@@ -65,10 +107,13 @@ priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u
         // Losing probes may still be draining their handshakes.
         let probes = race.with { mut r => r.pending.len()-1 }
         if workers+probes < target && Traffic.try_peer() {
+            book.with { mut b => b.running += 1 }
             scope {
                 let task = fork {
-                    defer Traffic.release_peer()
                     helper(m,id,book,t,info,hashes,updates,seeds)
+                    book.with { mut b => b.running -= 1 }
+                    Traffic.release_peer()
+                    follow_swarm(m,id,book,t,info,hashes,updates,seeds)
                 }
                 grow_swarm(m,id,book,t,info,hashes,updates,race,workers+1,seeds)
                 std.tasks.Task.join_ok(move task)
@@ -85,7 +130,7 @@ priv fn should_rotate(b: Book, bits: Vec<u8>, speed: u64, size: u64) -> bool {
     let remaining = b.online-b.scaling.draining
     if remaining <= 4 || b.goal-b.done <= b.online*size { return false }
     if remaining <= b.scaling.target &&
-        (b.scaling.draining > 0 || b.candidate >= b.candidates.len() || b.scaling.limited || speed*4*b.online >= b.rate.rate) { return false }
+        (b.scaling.draining > 0 || b.candidates.is_empty() || b.scaling.limited || speed*4*b.online >= b.rate.rate) { return false }
     covered_after_departure(b,bits,b.scaling.draining+1)
 }
 
@@ -202,4 +247,49 @@ test "a draining helper stays when the other source disconnects" {
     assert covered_after_departure(b,[128],b.scaling.draining)
     register_peer(mut b,[128],false)
     assert !covered_after_departure(b,[128],b.scaling.draining)
+}
+
+test "late addresses wake a settled swarm and spent candidates do not fill the queue" {
+    let b = Book { state: [], demand: [], rarity: [], goal: 1000000, online: 1,
+        scaling: Scaling { target: 4, settled: true } }
+    for i in 0..128 { b.candidates.push(std.sys.SocketAddr.localhost((5000+i).to_u16())) }
+    for _ in 0..128 { assert next_address(mut b,0).is_some() }
+    assert !has_work(b,0,1000)
+    let addr = std.sys.SocketAddr.parse("203.0.113.8:6881")?
+    offer_peers(mut b,[addr,addr,std.sys.SocketAddr.localhost(5000)])
+    assert has_work(b,0,1000)
+    assert next_address(mut b,0) == .Some((addr,false))
+    offer_peers(mut b,[addr])
+    assert !has_work(b,0,1000)
+    b.backups.push("tracker:9000")
+    assert has_work(b,0,1000)
+    b.running = 4
+    assert !has_work(b,0,1000)
+}
+
+test "verified peer retries back off, deduplicate and stop after two attempts" {
+    let b = Book { state: [], demand: [], rarity: [], goal: 1000000, online: 1 }
+    let addr = std.sys.SocketAddr.localhost(6881)
+    retry_peer(mut b,addr.text(),0,true)
+    retry_peer(mut b,addr.text(),0,true)
+    assert !has_work(b,999999999,1000) && b.retries.len() == 1
+    assert next_address(mut b,1000000000) == .Some((addr,true))
+    retry_peer(mut b,addr.text(),2000000000,true)
+    assert next_address(mut b,11999999999).is_none()
+    assert next_address(mut b,12000000000) == .Some((addr,true))
+    retry_peer(mut b,addr.text(),13000000000,true)
+    assert b.retries.is_empty()
+}
+
+test "the last download lane waits for a pending retry but exits on exhaustion" {
+    let b = Book { state: [], demand: [], rarity: [], goal: 1000000 }
+    let addr = std.sys.SocketAddr.localhost(6881)
+    assert swarm_finished(b)
+    retry_peer(mut b,addr.text(),0,false)
+    assert !swarm_finished(b) && !has_work(b,500000000,1000)
+    assert next_address(mut b,1000000000) == .Some((addr,false))
+    b.running = 2
+    assert !swarm_finished(b)
+    b.running = 1
+    assert swarm_finished(b)
 }

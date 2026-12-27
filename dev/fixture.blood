@@ -124,6 +124,7 @@ priv fn seed(fd: std.os.Fd, info: [u8], data: [u8], corrupt: bool, reconnect: bo
             let last = replies.pop() ?? []
             wire_write(fd,mut p,mut state, last)?
         }
+        if utp && !corrupt && i == 3 { let _ = receive(fd,mut p,mut state,4)? }
         if corrupt || i == 3 { return }
     }
 }
@@ -422,4 +423,42 @@ priv fn request_prefix(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
     wire_write(fd,mut p,mut state,[6,0,0,0,0,0,0,0,0,0,0,0,32])?
     let msg = receive(fd,mut p,mut state,7)?
     if msg.len() != 41 || msg.slice(9,41) != data.slice(0,32) { fail std.Malformed { at: 0 } }
+}
+
+test "a download helper falls back to a uTP-only source while another peer is online" {
+    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("perfusion-utp-helper-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move server)
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
+        let data = fixture_data()
+        let info = fixture_info(data,false)
+        let hash: Vec<u8> = []
+        hash.push_bytes(std.crypto.sha1(info))
+        let m = Magnet { hash: move hash, trackers: [] }
+        let hashes = binary(info,"pieces")?
+        let t = Transfer { key: 0, path: "$dir/file", resume: "$dir/state", size: 32768, total: data.len(), goal: data.len() }
+        setup_parts(mut t)?
+        let b = playbook(t,m,t.size,4)
+        b.online = 1
+        b.candidates.push(addr)
+        b.scaling.settled = true
+        let book = Mutex.new(move b)
+        defer { let _ = Mutex.into_inner(move book) }
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let seeds = std.sync.Channel.new<SeedSocket>(32)
+        defer drain_seeds(move seeds)
+        scope {
+            let peer = fork { seed(server,info,data,false,false,true) ?? () }
+            let worker = fork { follow_swarm(m,"-TFTEST-000000000009",book,t,info,hashes,updates,seeds) }
+            std.tasks.Task.join_ok(move peer)
+            book.with { mut state => state.running -= 1 }
+            std.tasks.Task.join_ok(move worker)
+        }
+        assert (book.with { mut state => state.done }) == data.len()
+        assert std.sys.Fs.read("$dir/file.part")? == data
+    }
 }

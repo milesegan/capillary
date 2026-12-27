@@ -1,7 +1,7 @@
 """Compare Perfusion binaries on identical loopback swarms (macOS, Python 3).
 
 Run python3 dev/bench_swarm.py /path/to/baseline /path/to/adaptive
-Each run has a fresh private tracker and 20 peers. Rates are per connection.
+Each run has a fresh private tracker and up to 20 peers. Rates are per connection.
 """
 import argparse
 import hashlib
@@ -20,7 +20,7 @@ from contextlib import ExitStack
 HOST = "127.0.0.1"
 MIB = 1024 * 1024
 PIECE = 256 * 1024
-PROFILES = {"slow": (32, 0.5), "fast": (64, 8), "mixed": (32, 0.5), "shared": (32, 4)}
+PROFILES = {"slow": (32, 0.5), "fast": (64, 8), "mixed": (32, 0.5), "shared": (32, 4), "churn": (16, 1), "outage": (4, 1)}
 
 
 def read(conn, size):
@@ -36,6 +36,7 @@ def run(binary, profile):
     hashes = b"".join(hashlib.sha1(p).digest() for p in pieces)
     info = (b"d6:lengthi%de4:name4:test12:piece lengthi%de6:pieces%d:" %
             (size * MIB, PIECE, len(hashes)) + hashes + b"7:privatei1ee")
+    peer_count = {"churn": 4, "outage": 1}.get(profile, 20)
     lock = threading.Lock()
     active = peak = started = 0
     shared_deadline = 0.0
@@ -57,6 +58,9 @@ def run(binary, profile):
                         streaming = True
                         with lock:
                             started += 1
+                            drop = ((profile == "churn" and 2 <= started <= peer_count)
+                                    or (profile == "outage" and started == 1))
+                            sent = 0
                             active += 1
                             peak = max(peak, active)
                             # Make later candidates faster regardless of tracker shuffle.
@@ -73,6 +77,9 @@ def run(binary, profile):
                     time.sleep(max(0, deadline - time.monotonic()))
                     conn.sendall(struct.pack("!IBII", length + 9, 7, index, offset)
                                  + pieces[index][offset:offset + length])
+                    sent += length
+                    if drop and sent >= MIB:
+                        return
             except (EOFError, OSError):
                 pass
             finally:
@@ -91,7 +98,7 @@ def run(binary, profile):
             threading.Thread(target=seed, args=(conn,), daemon=True).start()
 
     def announce():
-        for payload in (struct.pack("!Q", 42), struct.pack("!III", 900, 0, 20) + peers):
+        for payload in (struct.pack("!Q", 42), struct.pack("!III", 900, 0, peer_count) + peers):
             packet, addr = tracker.recvfrom(2048)
             tracker.sendto(packet[8:16] + payload, addr)
 
@@ -100,7 +107,7 @@ def run(binary, profile):
         tracker = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
         tracker.bind((HOST, 0))
         peers = b""
-        for _ in range(20):
+        for _ in range(peer_count):
             listener = stack.enter_context(socket.socket())
             listener.bind((HOST, 0))
             listener.listen()

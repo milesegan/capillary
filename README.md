@@ -17,7 +17,7 @@ Perfusion implements its BitTorrent engine, high-density desktop UI, procedural 
 
 ### BitTorrent Engine
 - **v1, v2, and hybrid** `.torrent` files and magnet links (hybrid torrents use their v1 representation).
-- **Peer discovery & transport:** UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only trackerless DHT lookup, Peer Exchange (PEX), pipelined piece requests with priority and rarest-first selection, outgoing uTP fallback, and optional legacy MSE encryption.
+- **Peer discovery & transport:** UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only DHT lookup, Peer Exchange (PEX), pipelined piece requests with priority and rarest-first selection, outgoing uTP fallback, and optional legacy MSE encryption.
 - **Resume & integrity:** Piece-level resume verification, visible `.part` files during downloads, selective file publication, manual verification, and automatic seeding with optional ratio and idle limits.
 - **CLI mode:** One-shot terminal downloads alongside the full desktop app.
 
@@ -127,7 +127,7 @@ Available `view` presets: `default`, `light`, `system-light`, `list`, `expanded`
 
 Perfusion is an experimental client. Current scope and bounds:
 
-- **Download workers** start with up to four peers per torrent and can grow to eight or sixteen when more sources could help. The desktop shares a budget of 64 active peer workers across downloads, metadata probes and seeding. The simultaneous downloads setting separately controls active torrents and defaults to ten.
+- **Download workers** start with up to four peers per torrent and can grow to eight or sixteen when more sources could help. Idle workers can pick up new addresses from peer exchange and backup trackers. Public downloads can also fall back to DHT when enabled. Peers that sent verified data get up to two retries after disconnecting. The desktop shares a budget of 64 active peer workers across downloads, metadata probes and seeding. The simultaneous downloads setting separately controls active torrents and defaults to ten.
 - **Transport:** Parallel piece downloads over TCP with outgoing uTP fallback (single outstanding packet in the uTP sender); DHT lookup is read-only; NAT-PMP port mapping is optional (leave the router IPv4 field blank in **Settings → Network** to disable).
 - **Sharing while downloading:** Peers on active download connections can request pieces as soon as they pass verification. These uploads count toward the ratio and respect upload limits. Automatic seeding controls sharing after completion.
 - **Seeding:** After publication, Perfusion keeps live download connections, accepts incoming TCP peers and dials peers returned by trackers. For trackerless public torrents it can also look up peers via DHT. Up to 4 retained or incoming connections and 2 new outbound connections can upload concurrently across the app, subject to the shared 64-peer budget. Turn off automatic seeding or set ratio and idle limits in **Settings → General**, or start and stop seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
@@ -169,6 +169,6 @@ Build each revision with `blood build --release -o /tmp/perfusion-baseline` or `
 python3 dev/bench_swarm.py --runs 3 /tmp/perfusion-baseline /tmp/perfusion-adaptive
 ```
 
-The benchmark alternates client order and verifies every output byte. Each private torrent has 20 loopback peers and 256 KiB pieces. The slow swarm offers 0.5 MiB/s per connection. The mixed swarm offers 0.5 MiB/s on the first four payload connections and 4 MiB/s on later connections. The shared swarm divides 4 MiB/s across all peers. These profiles use 32 MiB files. The fast swarm uses a 64 MiB file and 8 MiB/s per connection.
+The benchmark alternates client order and verifies every output byte. Each private torrent uses 256 KiB pieces. The churn profile starts four peers at 1 MiB/s each. Three disconnect after sending 1 MiB and accept new connections for the remainder of the 16 MiB download. The outage profile disconnects the only peer after 1 MiB and verifies that the client reconnects to finish the 4 MiB file. The other profiles use 20 loopback peers. The slow swarm offers 0.5 MiB/s per connection. The mixed swarm offers 0.5 MiB/s on the first four payload connections and 4 MiB/s on later connections. The shared swarm divides 4 MiB/s across all peers. These profiles use 32 MiB files. The fast swarm uses a 64 MiB file and 8 MiB/s per connection.
 
 The CSV reports end-to-end time, throughput, peak payload connections, connections at 75% of block requests, peak resident memory and CPU seconds. Each run measures a single CLI download. The desktop worker budget is exercised separately by `blood test`.

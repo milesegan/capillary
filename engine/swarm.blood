@@ -3,6 +3,13 @@ namespace perfusion
 // States: missing, assigned, verified, excluded. The mutex protects only
 // scheduling and counters. Hashing, socket and file I/O run outside the lock.
 priv struct Book {
+    // The winning lane is initially the only live worker. Waiting helpers
+    // hold neither a global peer permit nor a place in this count.
+    running: u64 = 1
+    udp_pending: Vec<std.sys.SocketAddr> = []
+    attempted: Set<str> = Set.new()
+    retries: Vec<RetryPeer> = []
+    attempts: Map<str,u64> = Map.new()
     verified: Vec<u64> = []
     proofs: Vec<u8> = []
     state: Vec<u8>
@@ -22,7 +29,6 @@ priv struct Book {
     contacted: Vec<str> = []
     refreshing: bool = false
     candidates: Vec<std.sys.SocketAddr> = []
-    candidate: u64 = 0
     next: u64 = 0
     pex: Vec<std.sys.SocketAddr> = []
 }
@@ -100,12 +106,55 @@ priv fn scan_saved(mut b: Book, t: Transfer, hashes: [u8]) needs { MacRename, st
     }
 }
 
+@derive(Copy)
+priv struct RetryPeer {
+    addr: std.sys.SocketAddr
+    after: u64
+    udp: bool
+}
+
+// Only a peer that delivered verified data earns a retry. Back off after
+// repeated disconnects, and never retry a deliberately retired connection.
+priv fn retry_peer(mut b: Book, endpoint: str, now: u64, udp: bool) {
+    if b.disk_error || b.done >= b.goal || b.retries.len() >= 32 { return }
+    let count = b.attempts.get(endpoint) ?? 0
+    if count >= 2 { return }
+    let .Ok(addr) = try std.sys.SocketAddr.parse(endpoint) else { return }
+    for retry in b.retries { if retry.addr == addr { return } }
+    b.attempts.insert(endpoint.clone(),count+1)
+    b.retries.push(RetryPeer { addr, udp, after: now + if count == 0 { 1000000000 } else { 10000000000 } })
+}
+
+// The limit applies to pending addresses. Spent entries must not crowd
+// out a later tracker response or peer exchange.
+priv fn offer_peers(mut b: Book, peers: Vec<std.sys.SocketAddr>) {
+    for addr in peers {
+        if b.candidates.len() >= 128 { break }
+        if public_peer(addr) && !b.attempted.contains(addr.text()) && !b.candidates.contains(addr) {
+            b.candidates.push(addr)
+        }
+    }
+}
+
+priv fn next_address(mut b: Book, now: u64) -> Option<(std.sys.SocketAddr,bool)> {
+    for i in 0..b.retries.len() {
+        if now < b.retries[i].after { continue }
+        let retry = b.retries[i]
+        let _ = b.retries.try_remove(i)
+        return .Some((retry.addr,retry.udp))
+    }
+    let .Some(addr) = b.candidates.try_remove(0) else { return .None }
+    if b.attempted.len() >= 1024 { b.attempted.clear() }
+    b.attempted.insert(addr.text())
+    .Some((addr,false))
+}
+
 priv fn release_peer(book: Mutex<Book>, bits: Vec<u8>, peer: Session, endpoint: str) {
     book.with { mut b =>
         if peer.retiring { b.scaling.draining -= 1 }
         register_peer(mut b, bits, false)
         let _ = b.connections.remove(endpoint)
-        if !peer.private_swarm { merge(mut b.pex, peer.pex) }
+        if !peer.private_swarm { offer_peers(mut b,peer.pex); merge(mut b.pex, peer.pex) }
     }
 }
 
@@ -128,6 +177,11 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
     defer release_slots(book,pending)
     let exchanged = false
     let downloaded: u64 = 0
+    errdefer {
+        if downloaded > 0 && !state.retiring && !TransferControl.stopped() {
+            book.with { mut b => retry_peer(mut b,endpoint,std.sys.Clock.now(),state.udp.enabled) }
+        }
+    }
     let started = std.sys.Clock.now()
     let meter = MeterSample { at: started }
     while !TransferControl.stopped() {
@@ -146,6 +200,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
         let buf = move item.bytes
         let n = buf.len()
         if !check_data(t,hashes,i,buf) {
+            downloaded = 0
             book.with { mut b => b.state[i] = 0 }
             fail std.Malformed { at: 0 }
         }
@@ -164,7 +219,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
         let ready: Vec<u64> = []
         book.with { mut b =>
             if !state.private_swarm && !additional.is_empty() {
-                merge(mut b.candidates,additional)
+                offer_peers(mut b,additional)
             }
             b.connections.insert(endpoint.clone(),"$transport · $client · ↓ $speed KiB/s")
             b.state[i] = 2
@@ -198,9 +253,24 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
     }
 }
 
-priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+priv fn extra(addr: std.sys.SocketAddr, udp: bool, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let fd = dial(addr)?
+    let fd = if udp {
+        std.sys.dial_udp(addr)?
+    } else {
+        dial(addr) catch {
+            e => {
+                // Try fresh TCP addresses first. A failed TCP dial does
+                // not rule out a uTP-only peer on the same port.
+                if !m.encrypted && !TransferControl.stopped() {
+                    book.with { mut b =>
+                        if b.udp_pending.len() < 128 && !b.udp_pending.contains(addr) { b.udp_pending.push(addr) }
+                    }
+                }
+                fail e
+            }
+        }
+    }
     errdefer std.sys.Net.close_quiet(move fd)
     let p = watch(fd)?
     errdefer release(mut p)
@@ -209,6 +279,8 @@ priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, 
         let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
         negotiate(fd,mut p,mut session,m.hash,secret)?
     }
+    if udp { open_utp(fd,mut p,mut session,id,true)? }
+    errdefer { if udp { packet_out(fd,session.udp,1,[]) ?? () } }
     let _ = metadata(fd, mut p, mut session, m.hash, id, true)?
     pump_peer(fd, mut p, mut session, book, t, hashes, updates, addr.text(), true)?
     release(mut p)
@@ -219,24 +291,31 @@ priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], 
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !TransferControl.stopped() {
         if (book.with { mut b => b.scaling.settled && b.online >= b.scaling.target }) { return }
-        let candidate: Option<std.sys.SocketAddr> = book.with { mut b =>
-            if b.disk_error || b.done == b.goal || b.candidate >= b.candidates.len() { return .None }
-            b.candidate += 1
-            .Some(b.candidates[b.candidate-1])
+        let candidate: Option<(std.sys.SocketAddr,bool)> = book.with { mut b =>
+            if b.disk_error || b.done == b.goal { return .None }
+            next_address(mut b,std.sys.Clock.now())
         }
-        let .Some(addr) = candidate else {
+        let .Some((addr,udp)) = candidate else {
             let source = book.with { mut b => backup_tracker(mut b,t.size) }
-            let .Some(host) = source else { return }
-            if host.is_empty() { std.sys.Clock.sleep(std.time.Duration { ns: 200000000 }); continue }
+            let .Some(host) = source else {
+                let fallback: Option<std.sys.SocketAddr> = book.with { mut b =>
+                    if b.done >= b.goal || b.disk_error || b.online == 0 || m.encrypted { return .None }
+                    b.udp_pending.try_remove(0)
+                }
+                let .Some(peer) = fallback else { return }
+                extra(peer,true,m,id,book,t,info,hashes,updates,seeds) ?? ()
+                continue
+            }
+            if host.is_empty() { continue }
             let seconds: u64 = 0
-            let more = discover(host,m,id,mut seconds)
+            let more = if host == "DHT" { lookup_peers(m,6) } else { discover(host,m,id,mut seconds) }
             book.with { mut b =>
-                merge_public(mut b.candidates,more)
+                offer_peers(mut b,more)
                 b.refreshing = false
             }
             continue
         }
-        extra(addr, m, id, book, t, info, hashes, updates,seeds) ?? ()
+        extra(addr, udp, m, id, book, t, info, hashes, updates,seeds) ?? ()
     }
 }
 
@@ -348,11 +427,12 @@ priv fn merge_public(mut peers: Vec<std.sys.SocketAddr>, offered: Vec<std.sys.So
 }
 
 // A backup is claimed once, outside the connection loop's critical section.
-// Wait for another worker's announce without holding the scheduling mutex.
+// Other workers can probe uTP while the tracker responds.
 priv fn backup_tracker(mut b: Book, size: u64) -> Option<str> {
     if b.disk_error || b.done >= b.goal || b.goal-b.done <= 8*size { return .None }
-    if b.candidate < b.candidates.len() || b.refreshing { return .Some("") }
-    if b.backups.is_empty() || b.online == 0 || b.candidates.len() >= 128 { return .None }
+    if !b.candidates.is_empty() { return .Some("") }
+    if b.refreshing { return .None }
+    if b.backups.is_empty() || b.online == 0 { return .None }
     let .Some(host) = b.backups.try_remove(0) else { return .None }
     b.refreshing = true
     b.contacted.push(host.clone())
@@ -362,7 +442,7 @@ priv fn backup_tracker(mut b: Book, size: u64) -> Option<str> {
 test "idle workers share a single backup announce while a transfer is active" {
     let b = Book { state: [], demand: [], rarity: [], online: 1, goal: 1000, backups: ["tracker:1234"] }
     assert backup_tracker(mut b,10) == .Some("tracker:1234")
-    assert backup_tracker(mut b,10) == .Some("")
+    assert backup_tracker(mut b,10).is_none()
     b.refreshing = false
     assert backup_tracker(mut b,10).is_none()
     assert b.contacted.len() == 1

@@ -1,6 +1,6 @@
 namespace perfusion
 
-// Outgoing uTP v1. Only small requests travel upstream. Allow one
+// Outgoing uTP v1. Allow one
 // outstanding datagram, acknowledge downstream data cumulatively.
 priv struct Utp {
     enabled: bool = false
@@ -81,6 +81,17 @@ priv fn transmit(fd: std.os.Fd, mut p: std.sys.Poller, mut u: Utp, kind: u8, dat
         }
     }
     fail std.Malformed { at: 0 }
+}
+
+priv fn open_utp(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, id: [u8], probe: bool)
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    state.udp.enabled = true
+    state.udp.id = (word(id,8)+stamp())%65536
+    if probe {
+        packet_out(fd,state.udp,4,[])?
+        if !packet_in(fd,mut p,mut state.udp,true,1)? { fail std.Malformed { at: 0 } }
+        state.udp.seq += 1
+    } else { transmit(fd,mut p,mut state.udp,4,[])? }
 }
 
 priv fn wire_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u64) -> Vec<u8>

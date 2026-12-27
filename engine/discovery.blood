@@ -100,7 +100,7 @@ priv fn dht_query(addr: std.sys.SocketAddr, hash: [u8], id: [u8], mut nodes: Vec
     }
 }
 
-priv fn lookup_peers(m: Magnet) -> Vec<std.sys.SocketAddr>
+priv fn lookup_peers(m: Magnet, max_queries: u64 = 32) -> Vec<std.sys.SocketAddr>
     needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns } {
     let peers: Vec<std.sys.SocketAddr> = []
     if m.private_swarm { return peers }
@@ -111,7 +111,7 @@ priv fn lookup_peers(m: Magnet) -> Vec<std.sys.SocketAddr>
         if (try resolve(host)) is .Ok(addr) { nodes.push(addr) }
     }
     let next: u64 = 0
-    while next < nodes.len() && next < 32 && peers.len() < 12 && !TransferControl.stopped() {
+    while next < nodes.len() && next < max_queries && peers.len() < 12 && !TransferControl.stopped() {
         let addr = nodes[next]
         next += 1
         dht_query(addr, m.hash, id, mut nodes, mut peers) ?? ()

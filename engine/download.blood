@@ -148,15 +148,7 @@ priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sy
         let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
         negotiate(fd, mut p, mut state, m.hash, secret)?
     }
-    if udp {
-        state.udp.enabled = true
-        state.udp.id = (word(id, 8) + stamp()) % 65536
-        if peers.len() > 4 {
-            packet_out(fd, state.udp, 4, [])?
-            if !packet_in(fd, mut p, mut state.udp, true, 1)? { fail std.Malformed { at: 0 } }
-            state.udp.seq += 1
-        } else { transmit(fd, mut p, mut state.udp, 4, [])? }
-    }
+    if udp { open_utp(fd,mut p,mut state,id,peers.len()>4)? }
     errdefer { if udp { packet_out(fd, state.udp, 1, []) ?? () } }
     let received = metadata(fd, mut p, mut state, m.hash, id, !m.info.is_empty())?
     let info = if m.info.is_empty() { received.view_of() } else { m.info.view_of() }
@@ -215,14 +207,19 @@ priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sy
     b.rate = MeterSample { at: std.sys.Clock.now(), bytes: b.done }
     // The other metadata probes may be the only peers with missing pieces.
     // Keep their addresses eligible once the winning probe starts downloading.
-    b.candidates = peers.clone()
-    b.candidate = next
+    for i in 0..next { b.attempted.insert(peers[i].text()) }
     for index in retry { b.candidates.push(peers[index]) }
+    for i in next..peers.len() { b.candidates.push(peers[i]) }
     b.contacted = t.contacted.clone()
     if !state.private_swarm {
         for host in m.trackers {
             if !b.contacted.contains(host) && !b.backups.contains(host) && b.backups.len() < 8 { b.backups.push(host.clone()) }
         }
+    }
+    // A small public tracker response shouldn't disable DHT for the
+    // rest of the transfer. Only use it after metadata confirms privacy.
+    if m.dht && !state.private_swarm && public_peer(addr) && !b.contacted.contains("DHT") {
+        b.backups.push("DHT")
     }
     b.scaling = Scaling { at: std.sys.Clock.now(), target: std.num.clamp(m.parallel,1,4) }
     let book = Mutex.new(move b)
@@ -230,7 +227,15 @@ priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sy
         let workers = fork { grow_swarm(m,id,book,t,info,hashes,updates,race,1,seeds) }
         let connected: Option<()> = try pump_peer(fd, mut p, mut state, book, t, hashes, updates, addr.text())
         if connected.is_none() { state.handoff = false }
-        helper(m, id, book, t, info, hashes, updates,seeds)
+        // This lane already owns a permit until the scope joins. Keep it
+        // available if the last live peer drops before its retry is due.
+        while !TransferControl.stopped() {
+            helper(m,id,book,t,info,hashes,updates,seeds)
+            let finished = book.with { mut b => swarm_finished(b) }
+            if finished { break }
+            std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+        }
+        book.with { mut b => b.running -= 1 }
         std.tasks.Task.join_ok(move workers)
     }
     let end_state = Mutex.into_inner(move book)
