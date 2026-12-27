@@ -64,9 +64,25 @@ priv struct Contest {
     result: Option<Transfer> = .None
 }
 
+// Snapshot the other probes under the winner lock. They can finish and
+// leave pending while the winner scans saved data.
+priv fn win_probe(mut r: Contest, cursor: u64) -> Option<(u64,Vec<u64>)> {
+    if r.winner != std.u64.MAX { return .None }
+    r.winner = cursor
+    let retry: Vec<u64> = []
+    for index in r.pending { if index != cursor { retry.push(index) } }
+    .Some((r.next,move retry))
+}
+
 priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Update>, directory: str)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     while !TransferControl.stopped() {
+        if !Traffic.try_peer() {
+            if (race.with { mut r => r.winner != std.u64.MAX || r.next >= peers.len() }) { return }
+            std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+            continue
+        }
+        defer Traffic.release_peer()
         let cursor = race.with { mut r =>
             if r.winner != std.u64.MAX || r.next >= peers.len() { return peers.len() }
             r.pending.push(r.next)
@@ -79,7 +95,7 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
         if t.key != 0 { report(updates, t, "Connecting · ${cursor + 1}/${peers.len()}", 0, false, false) }
         let result: Option<()> = try fetch(peers[cursor], m, peers, cursor, id, mut t, updates, directory, race)
         let stop = race.with { mut r =>
-            if r.winner == std.u64.MAX {
+            if r.winner != cursor {
                 for i in 0..r.pending.len() {
                     if r.pending[i] == cursor { let _ = r.pending.try_remove(i); break }
                 }
@@ -148,12 +164,8 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     } else { Vec.new<u8>() }
     let layers = if m.layers.is_empty() { received_layers.view_of() } else { m.layers.view_of() }
     let plan = describe(info, layers)?
-    let first = race.with { mut r =>
-        if r.winner != std.u64.MAX { return false }
-        r.winner = cursor
-        true
-    }
-    if !first { fail std.Malformed { at: 0 } }
+    let first = race.with { mut r => win_probe(mut r,cursor) }
+    let .Some((next,retry)) = move first else { fail std.Malformed { at: 0 } }
     let total = plan.total
     if size == 0 || size > 16777216 || total == 0 { fail std.Malformed { at: 0 } }
     let hashes: [u8] = if plan.lengths.is_empty() { binary(info, "pieces")? } else { plan.digests.view_of() }
@@ -198,28 +210,21 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     // The other metadata probes may be the only peers with missing pieces.
     // Keep their addresses eligible once the winning probe starts downloading.
     b.candidates = peers.clone()
-    b.candidate = race.with { mut r =>
-        for index in r.pending {
-            if index != cursor { b.candidates.push(peers[index]) }
-        }
-        r.next
-    }
+    b.candidate = next
+    for index in retry { b.candidates.push(peers[index]) }
     b.contacted = t.contacted.clone()
     if !state.private_swarm {
         for host in m.trackers {
             if !b.contacted.contains(host) && !b.backups.contains(host) && b.backups.len() < 8 { b.backups.push(host.clone()) }
         }
     }
+    b.scaling = Scaling { at: std.sys.Clock.now(), target: std.num.clamp(m.parallel,1,4) }
     let book = Mutex.new(move b)
     scope {
-        let a = fork { if m.parallel > 1 { helper(m, id, book, t, info, hashes, updates) } }
-        let c = fork { if m.parallel > 2 { helper(m, id, book, t, info, hashes, updates) } }
-        let d = fork { if m.parallel > 3 { helper(m, id, book, t, info, hashes, updates) } }
+        let workers = fork { grow_swarm(m,id,book,t,info,hashes,updates,race,1) }
         pump_peer(fd, mut p, mut state, book, t, hashes, updates, addr.text()) ?? ()
         helper(m, id, book, t, info, hashes, updates)
-        std.tasks.Task.join_ok(move a)
-        std.tasks.Task.join_ok(move c)
-        std.tasks.Task.join_ok(move d)
+        std.tasks.Task.join_ok(move workers)
     }
     let end_state = Mutex.into_inner(move book)
     t.contacted = move end_state.contacted
@@ -383,4 +388,12 @@ test "peer progress uses live counters while sharing the transfer layout" {
         assert u.done == 5 && u.total == 9 && u.file_done[0] == 5 && u.rate == 12
         assert t.file_done[0] == 0 && t.peer == "old"
     }
+}
+
+test "metadata probes remain retryable after leaving the race" {
+    let r = Contest { next: 7, pending: [3,5,6] }
+    let .Some((next,retry)) = win_probe(mut r,5) else { assert false; return }
+    let _ = r.pending.try_remove(0)
+    assert win_probe(mut r,6).is_none()
+    assert next == 7 && retry == [3,6] && r.pending.len() == 2
 }

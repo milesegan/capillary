@@ -23,6 +23,7 @@ priv struct Session {
     remote: str = ""
     private_swarm: bool = false
     unchoked: bool = false
+    retiring: bool = false
 }
 
 // Preserve choke transitions even while waiting for extension messages.

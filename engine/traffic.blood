@@ -42,6 +42,7 @@ priv fn scheduled(p: Preferences, hour: u64) -> bool {
 // A worker can keep discovering peers after its download slot expires.
 // All peer connections for one transfer share its slot and activity clock.
 pub struct Budget {
+    peer_workers: u64 = 0
     downloads: Map<u64, u64> = Map.new()
     recovering: Vec<u64> = []
     verifying: u64 = 0
@@ -64,13 +65,20 @@ priv fn advance_activity(mut b: Budget, key: u64, now: u64) {
     if (try b.downloads.get(key)) is .Ok(last) && now > last { b.downloads.insert(key, now) }
 }
 
+priv const GLOBAL_PEERS: u64 = 64
+
 pub shareable service Traffic {
+    fn try_peer() -> bool;
+    fn release_peer();
     fn request_slot(key: u64, now: u64) -> bool;
     fn received(key: u64, now: u64);
     fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64;
 }
 
+// CLI downloads run one torrent per process.
 pub layer Traffic.Unlimited: Traffic {
+    fn try_peer() -> bool { true }
+    fn release_peer() {}
     fn request_slot(_key: u64, _now: u64) -> bool { true }
     fn received(_key: u64, _now: u64) {}
     fn delay(_key: u64, _up: bool, _bytes: u64, _local: u64, _now: u64, _hour: u64) -> u64 { 0 }
@@ -102,6 +110,16 @@ priv fn reserve(mut b: Budget, key: u64, up: bool, n: u64, local: u64, now: u64,
 }
 
 pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
+    fn try_peer() -> bool {
+        std.sync.Shared.with_mutex(shared) { mut b =>
+            if b.peer_workers >= GLOBAL_PEERS { return false }
+            b.peer_workers += 1
+            true
+        }
+    }
+    fn release_peer() {
+        std.sync.Shared.with_mutex(shared) { mut b => b.peer_workers -= 1 }
+    }
     fn request_slot(key: u64, now: u64) -> bool {
         std.sync.Shared.with_mutex(shared) { mut b =>
             if take_slot(mut b, key, now) { return true }
@@ -124,22 +142,25 @@ pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
     }
 }
 
-priv fn pace(key: u64, up: bool, bytes: u64, cap: u64)
+priv fn pace(key: u64, up: bool, bytes: u64, cap: u64) -> bool
     needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
-    if cap > 0 { wait_budget(key, up, bytes, cap)? }
-    wait_budget(key, up, bytes, 0)?
+    let personal = if cap > 0 { wait_budget(key, up, bytes, cap)? } else { false }
+    let global = wait_budget(key, up, bytes, 0)?
+    personal || global
 }
 
-priv fn wait_budget(key: u64, up: bool, bytes: u64, cap: u64)
+priv fn wait_budget(key: u64, up: bool, bytes: u64, cap: u64) -> bool
     needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
     let hour = if (try std.time.local(std.sys.Clock.wall())) is .Ok(dt) { dt.time.hour.to_u64() } else { 0 }
     let wait = Traffic.delay(key, up, bytes, cap, std.sys.Clock.now(), hour)
+    let paced = wait > 0
     while wait > 0 {
         if TransferControl.stopped() { fail std.Malformed { at: 0 } }
         let slice = std.num.min(wait, 100000000)
         std.sys.Clock.sleep(std.time.Duration { ns: slice.to_i64() })
         wait -= slice
     }
+    paced
 }
 
 test "limits are shared across workers and schedules cross midnight" {

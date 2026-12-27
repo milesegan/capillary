@@ -42,12 +42,16 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
     needs { TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
     let outstanding: u64 = 0
     for item in pending { outstanding += item.sent-item.got }
-    let window = if state.udp.enabled || t.size < 65536 { 8u64 } else { state.window }
-    let cap: u64 = if state.udp.enabled || t.size < 65536 { 1 } else { 8 }
+    // Keep roughly four default TCP windows across the swarm. Already sent
+    // requests drain naturally before the smaller window takes effect.
+    // A larger target can be blocked by the global budget or slow handshakes.
+    let online = book.with { mut b => b.online }
+    let window = if state.udp.enabled || t.size < 65536 { 8u64 } else if online > 4 { std.num.min(state.window,256/online) } else { state.window }
+    let cap: u64 = if state.udp.enabled || t.size < 65536 || (t.size >= 1048576 && online > 4) { 1 } else { 8 }
     while !TransferControl.stopped() {
         while outstanding < window {
             if pending.is_empty() || pending[pending.len()-1].sent == pending[pending.len()-1].seen.len() {
-                if pending.len() >= cap { break }
+                if state.retiring || pending.len() >= cap { break }
                 let slot = book.with { mut b => assign(mut b,state.bits) }
                 let .Some(i) = slot else { break }
                 let n = wire_length(t,i)
@@ -59,13 +63,15 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
             // A recovered peer must wait if a queued download took its slot.
             // Drain any outstanding replies before sleeping.
             if !Traffic.request_slot(t.key, std.sys.Clock.now()) {
+                book.with { mut b => b.scaling.limited = true }
                 if outstanding > 0 { break }
                 if TransferControl.stopped() { return .None }
                 std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
                 continue
             }
             let before = std.sys.Clock.now()
-            pace(t.key,false,n,t.limit)?
+            let paced = pace(t.key,false,n,t.limit)?
+            if paced { book.with { mut b => b.scaling.limited = true } }
             if !Traffic.request_slot(t.key, std.sys.Clock.now()) { continue }
             let q = std.bytes.Bytes.new()
             q.push_byte(6)
@@ -79,6 +85,17 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
             if std.sys.Clock.now()-before >= 10000000 { break }
         }
         if outstanding == 0 {
+            if state.retiring {
+                // Availability can change while outstanding blocks drain.
+                let leave = book.with { mut b =>
+                    if covered_after_departure(b,state.bits,b.scaling.draining) { return true }
+                    b.scaling.draining -= 1
+                    false
+                }
+                if leave { return .None }
+                state.retiring = false
+                continue
+            }
             // Retain a usable connection while another peer owns the final
             // pieces. A disconnect releases those assignments for retry.
             let wait = book.with { mut b =>
@@ -95,6 +112,7 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         let msg = receive(fd,mut p,mut state,7)?
         outstanding -= 1
         let completed = accept_block(mut pending,msg)?
+        book.with { mut b => b.scaling.bytes += msg.len()-9 }
         Traffic.received(t.key, std.sys.Clock.now())
         if completed is .Some(j) { return pending.try_remove(j) }
     }

@@ -1,0 +1,203 @@
+namespace perfusion
+
+priv const MAX_PEERS: u64 = 16
+
+// Sample blocks, not completed pieces: a single piece can be 16 MiB.
+@derive(Copy)
+priv struct Scaling {
+    target: u64 = 4
+    previous: u64 = 0
+    settled: bool = false
+    draining: u64 = 0
+    at: u64 = 0
+    bytes: u64 = 0
+    limited: bool = false
+}
+
+priv fn tune(mut s: Scaling, now: u64, remaining: u64, size: u64) {
+    let elapsed = now-s.at
+    if elapsed < 1000000000 || s.settled { return }
+    // Probe twice as many sources below 2 MiB/s per worker. Avoid growing
+    // while pacing, or when there is little more than a second of work.
+    let rate = s.bytes*1000000/(elapsed/1000)
+    if s.previous > 0 && rate < s.previous + s.previous/10 {
+        // A shared bottleneck: keep the smaller set instead of repeatedly
+        // connecting and disconnecting the same peers.
+        s.target /= 2
+        s.settled = true
+    } else if s.target == MAX_PEERS {
+        s.settled = true
+    } else if !s.limited && rate < s.target*2097152 && remaining > std.num.max(rate,size*s.target)
+        && size*s.target*2 <= 67108864 {
+        // Cap the first piece buffer of each worker at 64 MiB in aggregate.
+        s.previous = rate
+        s.target *= 2
+    } else {
+        s.previous = 0
+    }
+    s.at = now
+    s.bytes = 0
+    s.limited = false
+}
+
+// Each scope owns one helper. Only the innermost scope monitors demand.
+// The winning metadata lane already owns the first worker and its permit.
+priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
+    updates: std.sync.Channel<Update>, race: Mutex<Contest>, workers: u64)
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let initial = std.num.clamp(m.parallel,1,4)
+    if initial < 4 && workers >= initial { return }
+    while !TransferControl.stopped() {
+        let target = book.with { mut b =>
+            if b.disk_error || b.done >= b.goal { return 0u64 }
+            if b.scaling.settled { return 0u64 }
+            if workers == b.scaling.target && initial == 4 {
+                tune(mut b.scaling,std.sys.Clock.now(),b.goal-b.done,t.size)
+                if b.scaling.settled { return 0u64 }
+            }
+            if b.candidate >= b.candidates.len() {
+                if workers == b.scaling.target && b.scaling.previous > 0 && b.online > 0 { return workers }
+                if workers >= initial || b.backups.is_empty() { return 0u64 }
+            }
+            b.scaling.target
+        }
+        if target == 0 { return }
+        // Losing probes may still be draining their handshakes.
+        let probes = race.with { mut r => r.pending.len()-1 }
+        if workers+probes < target && Traffic.try_peer() {
+            scope {
+                let task = fork {
+                    defer Traffic.release_peer()
+                    helper(m,id,book,t,info,hashes,updates)
+                }
+                grow_swarm(m,id,book,t,info,hashes,updates,race,workers+1)
+                std.tasks.Task.join_ok(move task)
+            }
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+    }
+}
+
+// A persistently slow peer drains its pending requests before the worker
+// tries another candidate. Never voluntarily give up a unique source.
+priv fn should_rotate(b: Book, bits: Vec<u8>, speed: u64, size: u64) -> bool {
+    let remaining = b.online-b.scaling.draining
+    if remaining <= 4 || b.goal-b.done <= b.online*size { return false }
+    if remaining <= b.scaling.target &&
+        (b.scaling.draining > 0 || b.candidate >= b.candidates.len() || b.scaling.limited || speed*4*b.online >= b.rate.rate) { return false }
+    covered_after_departure(b,bits,b.scaling.draining+1)
+}
+
+priv fn covered_after_departure(b: Book, bits: Vec<u8>, leaving: u64) -> bool {
+    for i in 0..b.state.len() {
+        if b.state[i] <= 1 && b.rarity[i].to_u64() <= leaving && offered(bits,i) { return false }
+    }
+    true
+}
+
+test "worker growth measures useful bandwidth and respects the ceiling" {
+    let s = Scaling { bytes: 2097152 }
+    tune(mut s,999999999,100000000,262144)
+    assert s.target == 4
+    tune(mut s,1000000000,100000000,262144)
+    assert s.target == 8
+    s.bytes = 4194304
+    tune(mut s,2000000000,90000000,262144)
+    assert s.target == 16
+    s.bytes = 8388608
+    tune(mut s,3000000000,80000000,262144)
+    assert s.target == 16 && s.settled
+}
+
+test "fast, paced, large-piece and nearly finished swarms avoid expansion" {
+    let s = Scaling { bytes: 16777216 }
+    tune(mut s,1000000000,100000000,262144)
+    assert s.target == 4
+    s.limited = true
+    tune(mut s,2000000000,100000000,262144)
+    assert s.target == 4
+    tune(mut s,3000000000,100000000,16777216)
+    assert s.target == 4
+    tune(mut s,4000000000,1048576,262144)
+    assert s.target == 4
+}
+
+test "a shared bottleneck rolls back expansion and protects rare sources" {
+    let b = Book { state: [0,0], demand: [1,1], rarity: [1,8], goal: 100000000, online: 8 }
+    b.scaling.bytes = 4194304
+    tune(mut b.scaling,1000000000,b.goal,262144)
+    assert b.scaling.target == 8
+    b.scaling.bytes = 4194304
+    tune(mut b.scaling,2000000000,b.goal,262144)
+    assert b.scaling.target == 4 && b.scaling.settled
+    assert !should_rotate(b,[192],512,262144)
+    assert should_rotate(b,[64],512,262144)
+    b.scaling.draining = 4
+    assert !should_rotate(b,[64],512,262144)
+}
+
+test "desktop peer permits are shared and reusable" {
+    let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {} })
+    defer std.sync.Shared.release_mutex(move shared)
+    provide { Traffic.Meter(shared.share()) } {
+        for _ in 0..64 { assert Traffic.try_peer() }
+        assert !Traffic.try_peer()
+        Traffic.release_peer()
+        assert Traffic.try_peer()
+        assert !Traffic.try_peer()
+        for _ in 0..64 { Traffic.release_peer() }
+    }
+    assert (std.sync.Shared.with_mutex(shared) { mut b => b.peer_workers }) == 0
+}
+
+test "cancelling a peer handshake returns the last global permit" {
+    let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {}, peer_workers: 63 })
+    defer std.sync.Shared.release_mutex(move shared)
+    let live = std.sync.Shared.new_mutex<Map<u64,bool>>(Map.new())
+    defer std.sync.Shared.release_mutex(move live)
+    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1,true) }
+    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Meter(shared.share()), TransferControl.Tracked(live.share(),1) } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let m = Magnet { hash: Vec.filled<u8>(20,0), trackers: [] }
+        let p = watch(listener)?
+        defer release(mut p)
+        scope {
+            let client = fork {
+                let t = Transfer { key: 1, path: "" }
+                compete(m,[addr,addr,addr,addr,addr],0,Vec.filled<u8>(20,1),mut t,updates,"")
+            }
+            let connected: Option<()> = try ready(mut p,3)
+            let full = !Traffic.try_peer()
+            std.sync.Shared.with_mutex(live) { mut entries => entries.clear() }
+            let (ok,attempts) = std.tasks.Task.join_ok(move client)
+            assert connected.is_some() && full && !ok && attempts == 1
+        }
+        assert Traffic.try_peer()
+        assert !Traffic.try_peer()
+        Traffic.release_peer()
+    }
+}
+
+test "only slow redundant helpers rotate when replacements are available" {
+    let b = Book { state: [0,1], demand: [1,1], rarity: [8,8], goal: 100000000, online: 8,
+        scaling: Scaling { target: 8 }, rate: MeterSample { rate: 8192 } }
+    assert !should_rotate(b,[],100,262144)
+    b.candidates.push(std.sys.SocketAddr.localhost(6881))
+    assert should_rotate(b,[],100,262144)
+    assert !should_rotate(b,[],512,262144)
+    b.scaling.limited = true
+    assert !should_rotate(b,[],100,262144)
+}
+
+test "a draining helper stays when the other source disconnects" {
+    let b = Book { state: [0], demand: [1], rarity: [2], online: 6,
+        scaling: Scaling { draining: 1 } }
+    assert covered_after_departure(b,[128],b.scaling.draining)
+    register_peer(mut b,[128],false)
+    assert !covered_after_departure(b,[128],b.scaling.draining)
+}

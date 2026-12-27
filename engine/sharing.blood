@@ -201,7 +201,7 @@ priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Chan
         let len = word(msg,9)
         if index >= count || len == 0 || len > 16384 || off+len > wire_length(t,index) { fail std.Malformed { at: index } }
         if index != current { data = verified_bytes(t,hashes,index)?; current = index }
-        pace(r.key,true,len,r.up_limit)?
+        let _ = pace(r.key,true,len,r.up_limit)?
         if !available(lib,r.token) { return }
         let packet = std.bytes.Bytes.new()
         packet.push_byte(7)

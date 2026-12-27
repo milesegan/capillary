@@ -127,7 +127,8 @@ Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peer
 
 Perfusion is an experimental client. Current scope and bounds:
 
-- **Concurrency & transport:** Parallel piece downloads over TCP with outgoing uTP fallback (single outstanding packet in the uTP sender); seeding accepts one incoming TCP connection at a time; DHT lookup is read-only; NAT-PMP port mapping is optional (leave the router IPv4 field blank in **Settings → Network** to disable).
+- **Download workers** start with up to four peers per torrent and can grow to eight or sixteen when more sources could help. The desktop shares 64 outgoing peer workers across downloads and metadata probes. The simultaneous downloads setting separately controls active torrents and defaults to ten.
+- **Transport:** Parallel piece downloads over TCP with outgoing uTP fallback (single outstanding packet in the uTP sender); seeding accepts one incoming TCP connection at a time; DHT lookup is read-only; NAT-PMP port mapping is optional (leave the router IPv4 field blank in **Settings → Network** to disable).
 - **Seeding:** Completed transfers stay in the list and keep seeding while Perfusion runs. Turn off automatic seeding or set ratio and idle limits in **Settings → General**, or start and stop seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
 - **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, and up to 209,715 pieces per transfer. V2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
 - **MSE encryption:** **Require MSE** (`--mse` on CLI) enables legacy encrypted TCP peer sessions. It does not conceal tracker traffic, authenticate peers, or provide anonymity; leave it off for standard TCP/uTP compatibility.
@@ -156,3 +157,17 @@ Available fixture modes (run each in a separate empty directory):
 - `encrypted` — MSE encrypted session (pass `--mse` to the downloading client)
 - `multi torrent` — multi-file magnet + `sample.torrent` (verify `cat Fixture/first.bin Fixture/nested/middle.bin Fixture/last.bin` matches `expected.bin`, and `Fixture/nested/empty.txt` is empty)
 - `multi resume` — slow multi-file seeder that accepts reconnections for GUI pause/resume testing
+
+## Benchmarking download workers
+
+The scheduler samples received bytes once a second. Below 2 MiB/s per worker, it can double the target if more peers and enough work remain. It skips expansion during rate limiting and when the first piece buffer per worker would exceed 64 MiB in total. After expansion, a throughput gain below 10% triggers a return to the previous target. Surplus helpers finish outstanding requests before leaving, and the scheduler keeps peers that hold unique pieces. These thresholds are heuristics.
+
+Build each revision with `blood build --release -o /tmp/perfusion-baseline` or `blood build --release -o /tmp/perfusion-adaptive`, then run the comparison on macOS with Python 3.
+
+```sh
+python3 dev/bench_swarm.py --runs 3 /tmp/perfusion-baseline /tmp/perfusion-adaptive
+```
+
+The benchmark alternates client order and verifies every output byte. Each private torrent has 20 loopback peers and 256 KiB pieces. The slow swarm offers 0.5 MiB/s per connection. The mixed swarm offers 0.5 MiB/s on the first four payload connections and 4 MiB/s on later connections. The shared swarm divides 4 MiB/s across all peers. These profiles use 32 MiB files. The fast swarm uses a 64 MiB file and 8 MiB/s per connection.
+
+The CSV reports end-to-end time, throughput, peak payload connections, connections at 75% of block requests, peak resident memory and CPU seconds. Each run measures a single CLI download. The desktop worker budget is exercised separately by `blood test`.
