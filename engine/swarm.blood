@@ -3,6 +3,7 @@ namespace perfusion
 // States: missing, assigned, verified, excluded. The mutex protects only
 // scheduling and counters. Hashing, socket and file I/O run outside the lock.
 priv struct Book {
+    verified: Vec<u64> = []
     proofs: Vec<u8> = []
     state: Vec<u8>
     // Priority is 0..2 and at most sixteen peer workers register per download.
@@ -92,6 +93,7 @@ priv fn scan_saved(mut b: Book, t: Transfer, hashes: [u8]) needs { MacRename, st
         if ok {
             if !t.omitted.is_empty() { put_proof(mut b,i,selected_proof(t,at,buf)) }
             b.state[i] = 2
+            b.verified.push(i)
             let ready = record_piece(mut b,t,at,n)
             for j in ready { finish_file(t,j)? }
         }
@@ -110,8 +112,10 @@ priv fn release_peer(book: Mutex<Book>, bits: Vec<u8>, peer: Session, endpoint: 
 priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>,
     t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>, endpoint: str, helper_peer: bool = false)
     needs { MacRename, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    defer flush_upload(mut state,t.key,updates)
+    announce_verified(fd,mut p,mut state,book)?
     wire_write(fd,mut p,mut state,[2])?
-    if !state.unchoked { let _ = receive(fd, mut p, mut state, 1)? }
+    if !state.unchoked { let _ = receive_duplex(fd,mut p,mut state,1,book,t,hashes,updates)? }
     let bits = state.bits.clone()
     let transport = if state.udp.enabled { "uTP" } else if !state.tx.s.is_empty() { "MSE" } else { "TCP" }
     let client = state.remote.clone()
@@ -134,7 +138,8 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
                 exchanged = true
             }
         }
-        let next = next_piece(fd,mut p,mut state,book,t,mut pending)?
+        announce_verified(fd,mut p,mut state,book)?
+        let next = next_piece(fd,mut p,mut state,book,t,hashes,updates,mut pending)?
         let .Some(item) = move next else { break }
         let i = item.index
         let at = offset_for(t,i)
@@ -163,6 +168,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
             }
             b.connections.insert(endpoint.clone(),"$transport · $client · ↓ $speed KiB/s")
             b.state[i] = 2
+            b.verified.push(i)
             put_proof(mut b,i,proof)
             ready = record_piece(mut b,t,at,n)
             if helper_peer && !state.retiring && (b.online > b.scaling.target || now-started >= 3000000000)
@@ -183,14 +189,21 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
             }
         }
     }
+    if t.key != 0 && t.omitted.is_empty() && !TransferControl.stopped() &&
+        (book.with { mut b => !b.disk_error && b.done == b.goal }) {
+        announce_verified(fd,mut p,mut state,book)?
+        wire_write(fd,mut p,mut state,[3])?
+        state.handoff = true
+        state.cached_piece = []
+    }
 }
 
-priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>)
+priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let fd = dial(addr)?
-    defer std.sys.Net.close_quiet(move fd)
+    errdefer std.sys.Net.close_quiet(move fd)
     let p = watch(fd)?
-    defer release(mut p)
+    errdefer release(mut p)
     let session = Session { private_swarm: (number(info,"private") ?? 0) == 1 }
     if m.encrypted {
         let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
@@ -198,9 +211,11 @@ priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, 
     }
     let _ = metadata(fd, mut p, mut session, m.hash, id, true)?
     pump_peer(fd, mut p, mut session, book, t, hashes, updates, addr.text(), true)?
+    release(mut p)
+    finish_socket(move fd,move session,t.key,seeds)
 }
 
-priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>)
+priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !TransferControl.stopped() {
         if (book.with { mut b => b.scaling.settled && b.online >= b.scaling.target }) { return }
@@ -221,7 +236,7 @@ priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], 
             }
             continue
         }
-        extra(addr, m, id, book, t, info, hashes, updates) ?? ()
+        extra(addr, m, id, book, t, info, hashes, updates,seeds) ?? ()
     }
 }
 

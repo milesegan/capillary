@@ -38,8 +38,8 @@ priv fn accept_block(mut pending: Vec<InFlight>, msg: Vec<u8>) -> Option<u64> fa
 }
 
 priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>, t: Transfer,
-    mut pending: Vec<InFlight>) -> Option<InFlight>
-    needs { TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    hashes: [u8], updates: std.sync.Channel<Update>, mut pending: Vec<InFlight>) -> Option<InFlight>
+    needs { std.sys.Fs, TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
     let outstanding: u64 = 0
     for item in pending { outstanding += item.sent-item.got }
     // Keep roughly four default TCP windows across the swarm. Already sent
@@ -106,10 +106,14 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
                 false
             }
             if !wait { return .None }
-            std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+            announce_verified(fd,mut p,mut state,book)?
+            let events: Vec<std.sys.PollEvent> = []
+            if state.udp.pos < state.udp.buffer.len() || std.sys.Poll.wait(mut p,mut events,.Some(100000000))? > 0 {
+                let _ = receive_duplex(fd,mut p,mut state,0,book,t,hashes,updates)?
+            }
             continue
         }
-        let msg = receive(fd,mut p,mut state,7)?
+        let msg = receive_duplex(fd,mut p,mut state,7,book,t,hashes,updates)?
         outstanding -= 1
         let completed = accept_block(mut pending,msg)?
         book.with { mut b => b.scaling.bytes += msg.len()-9 }

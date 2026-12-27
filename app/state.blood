@@ -28,6 +28,7 @@ priv struct Update {
     halted: bool = false
     peers: u64 = 0
     upload: u64 = 0
+    upload_bytes: u64 = 0
     last_upload: u64 = 0
     ratio: u64 = 0
     sent: u64 = 0
@@ -246,17 +247,17 @@ priv fn dispatch(mut q: Queue, mut b: Budget, now: u64, jobs: std.sync.Channel<J
 
 // Each growth request adds one scoped worker. Closing the channels unwinds
 // the scopes and cancels outstanding network operations on shutdown.
-priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
+priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     if (try pool_io.grow.recv()).is_err() || pool_io.grow.is_closed() { return }
     scope {
-        let task = fork { worker(pool_io, updates, dir, live) }
-        pool(pool_io, updates, dir, live)
+        let task = fork { worker(pool_io, updates, dir, live, seeds) }
+        pool(pool_io, updates, dir, live, seeds)
         std.tasks.Task.cancel(move task)
     }
 }
 
-priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
+priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     while !pool_io.ready.is_closed() {
         let .Ok(job) = try pool_io.ready.recv() else { break }
@@ -269,7 +270,7 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
         }
 
         let result: Option<u8> = provide { TransferControl.Tracked(live.share(), job.key) } {
-            let outcome: Option<u8> = try download(job.magnet, "", if job.destination.is_empty() { dir } else { job.destination }, job.key, job.cache, updates)
+            let outcome: Option<u8> = try download(job.magnet, "", if job.destination.is_empty() { dir } else { job.destination }, job.key, job.cache, updates, seeds)
             outcome
         }
         let pending = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(job.key) }
@@ -284,6 +285,12 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
 priv fn apply(mut s: Desktop, move update: Update) {
     for row in mut s.rows {
         if row.key == update.key {
+            if update.sent > 0 {
+                row.sent += update.sent
+                row.upload_bytes += update.sent
+                row.last_upload = update.last_upload
+                return
+            }
             if (row.cancelling || row.stopping) && !update.finished { return }
             if update.paused {
                 s.running -= 1
@@ -296,12 +303,6 @@ priv fn apply(mut s: Desktop, move update: Update) {
                 }
             } else { update.preview = row.preview }
             update.destination = row.destination.clone()
-            if update.seeding {
-                row.sent += update.sent
-                row.upload = update.upload
-                row.last_upload = update.last_upload
-                return
-            }
             if update.finished && !update.failed && s.prefs.notifications { s.notice = title(update) }
             if update.finished && !update.failed && s.prefs.seed && row.omitted.is_empty() {
                 update.seeding = true
@@ -309,6 +310,12 @@ priv fn apply(mut s: Desktop, move update: Update) {
             }
             if update.status.starts_with("Downloading") && row.status.starts_with("Downloading") && update.done < row.done { return }
             if update.file_done.is_empty() { update.file_done = row.file_done.clone() }
+            update.sent = row.sent
+            if update.seeding || (!update.finished && !update.paused) {
+                update.upload = row.upload
+                update.upload_bytes = row.upload_bytes
+                if !update.finished { update.last_upload = row.last_upload }
+            }
             update.ratio = row.ratio
             update.added = row.added
             update.priority = row.priority.clone()
@@ -343,6 +350,8 @@ priv fn push_sample(mut samples: Vec<u64>, value: u64) {
 // Sample once a second: upload messages arrive in bursts and stop when peers go idle.
 priv fn sample_uploads(mut s: Desktop) {
     for r in mut s.rows {
+        r.upload = if r.seeding || (!r.finished && !r.paused) { r.upload_bytes/1024 } else { 0 }
+        r.upload_bytes = 0
         if !r.seeding {
             r.upload_history.clear()
             continue
@@ -351,13 +360,30 @@ priv fn sample_uploads(mut s: Desktop) {
     }
 }
 
+test "active uploads aggregate across peers and survive progress updates" {
+    let s = Desktop { rows: [Update { key: 1, done: 4096, total: 16384 }] }
+    apply(mut s,Update { key: 1, sent: 1536, last_upload: 3 })
+    apply(mut s,Update { key: 1, done: 8192, total: 16384, rate: 4 })
+    apply(mut s,Update { key: 1, sent: 512, last_upload: 4 })
+    sample_uploads(mut s)
+    assert s.rows[0].upload == 2 && s.rows[0].rate == 4 && s.rows[0].sent == 2048
+    sample_uploads(mut s)
+    assert s.rows[0].upload == 0 && s.rows[0].sent == 2048
+    s.running = 1
+    apply(mut s,Update { key: 1, sent: 4096, last_upload: 7 })
+    apply(mut s,Update { key: 1, done: 16384, total: 16384, finished: true })
+    sample_uploads(mut s)
+    assert s.rows[0].seeding && s.rows[0].upload == 4 && s.rows[0].sent == 6144
+    assert s.rows[0].last_upload == 0
+}
+
 test "seeding records upload samples and keeps download history separate" {
     let s = Desktop { rows: [
-        Update { key: 1, seeding: true, finished: true, upload: 40, history: [900, 800] },
+        Update { key: 1, seeding: true, finished: true, upload_bytes: 40960, history: [900, 800] },
         Update { key: 2, rate: 7, upload: 9 },
     ] }
     sample_uploads(mut s)
-    apply(mut s, Update { key: 1, seeding: true, sent: 1024, upload: 60 })
+    apply(mut s, Update { key: 1, sent: 61440, last_upload: 1 })
     sample_uploads(mut s)
     assert s.rows[0].upload_history == [40, 60] && s.rows[0].history == [900, 800]
     assert s.rows[1].upload_history.is_empty()
@@ -454,6 +480,7 @@ priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shar
         row.key = s.serial
         row.rate = 0
         row.upload = 0
+        row.upload_bytes = 0
         // Time spent closed does not count toward the idle seeding limit.
         row.last_upload = 0
         row.upload_history.clear()
@@ -602,6 +629,8 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     s.reduce_motion = mac_reduce_motion()
     let runner = ui.app.Runner.open<u64, Action>()
     defer runner.close()
+    let seeds = std.sync.Channel.new<SeedSocket>(32)
+    defer drain_seeds(move seeds)
     let library = Mutex.new(Library {})
     if seed_sync(mut s, library) { save(mut s) }
     let queue = Queue {}
@@ -610,11 +639,12 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     let budget = std.sync.Shared.new_mutex(Budget { prefs: s.prefs.clone() })
     provide { Traffic.Meter(budget.share()) } {
         scope {
-            let sharing = fork { share_loop(library, updates) }
-            let workers = fork { pool(pool_io, updates, dir, live) }
+            let sharing = fork { share_loop(library, updates, seeds) }
+            let workers = fork { pool(pool_io, updates, dir, live, seeds) }
             loop {
                 let instant = std.sys.Clock.now()
                 let stalled = std.sync.Shared.with_mutex(budget) { mut b =>
+                    sync_upload_caps(mut b,s.rows)
                     let changed = expire_downloads(mut b, mut s.rows, instant)
                     dispatch(mut queue, mut b, instant, jobs, pool_io, live)
                     changed
@@ -682,6 +712,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     s.hour = local_hour()
                     update_mac(mut s, item)
                     tick = now
+                    sample_uploads(mut s)
                     let total_down: u64 = 0
                     let total_up: u64 = 0
                     for r in s.rows { total_down += r.rate; total_up += r.upload }
@@ -692,7 +723,6 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     if s.up_history.len() >= 48 { let _ = s.up_history.try_remove(0) }
                     s.down_history.push(total_down)
                     s.up_history.push(total_up)
-                    sample_uploads(mut s)
                     let cleared_toast = false
                     if s.toast_until > 0 && now >= s.toast_until && !s.hint.is_empty() {
                         s.hint = ""
@@ -707,6 +737,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     runner.invalidate_all()
                 }
             }
+            std.sync.Shared.with_mutex(budget) { mut b => b.upload_caps.clear() }
             library.with { mut state => state.quitting = true }
             std.tasks.Task.cancel(move sharing)
             jobs.close()
@@ -854,6 +885,8 @@ test "a magnet resolves past a full download queue and waits for a payload slot"
 
 test "scoped worker pool grows and shuts down while idle" {
     provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited } {
+        let seeds = std.sync.Channel.new<SeedSocket>(32)
+        defer drain_seeds(move seeds)
         let pool_io = WorkerChannels {}
         defer release_channels(move pool_io)
         let updates = std.sync.Channel.new<Update>(0)
@@ -861,7 +894,7 @@ test "scoped worker pool grows and shuts down while idle" {
         let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
         defer std.sync.Shared.release_mutex(move live)
         scope {
-            let tasks = fork { pool(pool_io, updates, "", live) }
+            let tasks = fork { pool(pool_io, updates, "", live, seeds) }
             for i in 0..12 {
                 assert pool_io.grow.try_send(true).is_ok()
                 assert pool_io.ready.try_send(Job { key: 0, magnet: Magnet { hash: [], trackers: [] }, verify: .Some(Update { key: i }) }).is_ok()

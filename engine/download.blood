@@ -74,7 +74,7 @@ priv fn win_probe(mut r: Contest, cursor: u64) -> Option<(u64,Vec<u64>)> {
     .Some((r.next,move retry))
 }
 
-priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Update>, directory: str)
+priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Update>, directory: str, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     while !TransferControl.stopped() {
         if !Traffic.try_peer() {
@@ -93,7 +93,7 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
         let t = base.clone()
         t.peer = peers[cursor].text()
         if t.key != 0 { report(updates, t, "Connecting · ${cursor + 1}/${peers.len()}", 0, false, false) }
-        let result: Option<()> = try fetch(peers[cursor], m, peers, cursor, id, mut t, updates, directory, race)
+        let result: Option<()> = try fetch(peers[cursor], m, peers, cursor, id, mut t, updates, directory, race,seeds)
         let stop = race.with { mut r =>
             if r.winner != cursor {
                 for i in 0..r.pending.len() {
@@ -110,15 +110,15 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
     }
 }
 
-priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str) -> (bool, u64)
+priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, seeds: std.sync.Channel<SeedSocket>) -> (bool, u64)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let race = Mutex.new(Contest { next: cursor })
     let base = t.clone()
     scope {
-        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race, m, peers, id, base, updates, directory) } }
-        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race, m, peers, id, base, updates, directory) } }
-        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race, m, peers, id, base, updates, directory) } }
-        lane(race, m, peers, id, base, updates, directory)
+        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race, m, peers, id, base, updates, directory,seeds) } }
+        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race, m, peers, id, base, updates, directory,seeds) } }
+        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race, m, peers, id, base, updates, directory,seeds) } }
+        lane(race, m, peers, id, base, updates, directory,seeds)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move b)
         std.tasks.Task.join_ok(move c)
@@ -128,16 +128,22 @@ priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8]
     (end.ok, end.next)
 }
 
-priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>)
+priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let udp = false
     let fd = dial(addr) catch {
         _ => { if m.encrypted { fail std.Malformed { at: 0 } }; udp = true; std.sys.dial_udp(addr)? }
     }
-    defer std.sys.Net.close_quiet(move fd)
+    errdefer std.sys.Net.close_quiet(move fd)
+    let state = Session { v2: m.v2.clone(), private_swarm: m.private_swarm }
+    fetch_session(fd,udp,mut state,addr,m,peers,cursor,id,mut t,updates,directory,race,seeds)?
+    finish_socket(move fd,move state,t.key,seeds)
+}
+
+priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>, seeds: std.sync.Channel<SeedSocket>)
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let p = watch(fd)?
     defer release(mut p)
-    let state = Session { v2: m.v2.clone(), private_swarm: m.private_swarm }
     if m.encrypted {
         let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
         negotiate(fd, mut p, mut state, m.hash, secret)?
@@ -151,7 +157,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
             state.udp.seq += 1
         } else { transmit(fd, mut p, mut state.udp, 4, [])? }
     }
-    defer { if udp { packet_out(fd, state.udp, 1, []) ?? () } }
+    errdefer { if udp { packet_out(fd, state.udp, 1, []) ?? () } }
     let received = metadata(fd, mut p, mut state, m.hash, id, !m.info.is_empty())?
     let info = if m.info.is_empty() { received.view_of() } else { m.info.view_of() }
     let end: u64 = 0
@@ -221,9 +227,10 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     b.scaling = Scaling { at: std.sys.Clock.now(), target: std.num.clamp(m.parallel,1,4) }
     let book = Mutex.new(move b)
     scope {
-        let workers = fork { grow_swarm(m,id,book,t,info,hashes,updates,race,1) }
-        pump_peer(fd, mut p, mut state, book, t, hashes, updates, addr.text()) ?? ()
-        helper(m, id, book, t, info, hashes, updates)
+        let workers = fork { grow_swarm(m,id,book,t,info,hashes,updates,race,1,seeds) }
+        let connected: Option<()> = try pump_peer(fd, mut p, mut state, book, t, hashes, updates, addr.text())
+        if connected.is_none() { state.handoff = false }
+        helper(m, id, book, t, info, hashes, updates,seeds)
         std.tasks.Task.join_ok(move workers)
     }
     let end_state = Mutex.into_inner(move book)
@@ -245,7 +252,7 @@ priv fn output_path(m: Magnet, info: [u8], directory: str) -> str fails { std.Ma
     if directory.is_empty() { leaf.clone() } else { std.path.join(directory,leaf) }
 }
 
-priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, updates: std.sync.Channel<Update>) -> u8
+priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>) -> u8
     needs { MacRename, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let id = std.bytes.Bytes.new()
     id.push_str("-PF0100-")
@@ -303,7 +310,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
             if TransferControl.stopped() || updates.is_closed() { break }
             report(updates, t, "Connecting", 0, false, false)
             if key == 0 { std.sys.Stdio.write_out("  Connecting    ${peer.text()}\n")? }
-            let (success, after) = compete(m, peers, cursor, id, mut t, updates, directory)
+            let (success, after) = compete(m, peers, cursor, id, mut t, updates, directory,seeds)
             next = after
             merge(mut peers, t.extra_peers)
             if success && m.preview {

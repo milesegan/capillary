@@ -1,0 +1,241 @@
+namespace perfusion
+
+// A zero key denotes a newly accepted socket. A download hands off both
+// the descriptor and the exact stream position (including MSE and uTP).
+priv linear struct SeedSocket {
+    fd: std.os.Fd
+    key: u64
+    expires: u64 = 0
+    state: Session
+}
+
+priv fn close_seed(move job: SeedSocket) needs { std.sys.Net, std.sys.Clock } {
+    let SeedSocket { fd, key: _, expires: _, state } = move job
+    if state.udp.enabled { packet_out(fd,state.udp,1,[]) ?? () }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn drain_seeds(move seeds: std.sync.Channel<SeedSocket>) needs { std.sys.Net, std.sys.Clock } {
+    std.sync.Channel.close_drain(move seeds) { move job => close_seed(move job) }
+}
+
+priv fn queue_seed(seeds: std.sync.Channel<SeedSocket>, move job: SeedSocket) needs { std.sys.Net, std.sys.Clock } {
+    match seeds.try_send(move job) {
+        .Ok(_) => ()
+        .Err(.Full { item }) => close_seed(move item)
+        .Err(.Closed { item }) => close_seed(move item)
+    }
+}
+
+priv fn finish_socket(move fd: std.os.Fd, move state: Session, key: u64, seeds: std.sync.Channel<SeedSocket>)
+    needs { std.sys.Net, std.sys.Clock } {
+    let keep = state.handoff
+    let job = SeedSocket { fd: move fd, key, state: move state, expires: std.sys.Clock.now()+120000000000 }
+    if keep { queue_seed(seeds,move job) } else { close_seed(move job) }
+}
+
+@derive(Copy)
+priv struct SeedTarget {
+    key: u64
+    addr: std.sys.SocketAddr
+}
+
+priv fn seed_row(lib: Mutex<Library>, key: u64) -> Option<(Update,str)> {
+    lib.with { mut l =>
+        if l.quitting { return .None }
+        for r in l.rows {
+            if r.key == key { return .Some((r.clone(),l.file.clone())) }
+        }
+        .None
+    }
+}
+
+// Helpers can finish before publication. Keep their sockets queued without
+// consuming an upload permit or waiting indefinitely for a successful rename.
+@derive(Copy)
+priv enum SeedStatus { Pending, Ready, Stopped }
+
+priv fn seed_status(l: Library, key: u64) -> SeedStatus {
+    if l.quitting { return .Stopped }
+    for r in l.rows { if r.key == key { return .Ready } }
+    if l.pending.contains(key) { .Pending } else { .Stopped }
+}
+
+test "handoff waits for publication and rejects failed or stopped transfers" {
+    let l = Library { pending: [7] }
+    assert seed_status(l,7) is .Pending
+    l.pending.clear()
+    assert seed_status(l,7) is .Stopped
+    l.rows.push(Update { key: 7, finished: true, seeding: true })
+    assert seed_status(l,7) is .Ready
+    l.quitting = true
+    assert seed_status(l,7) is .Stopped
+}
+
+// A just-finished swarm can hand over more idle sockets than there are
+// workers. Rotate them until they have data, without repeating the handshake.
+priv fn retained_ready(job: SeedSocket) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
+    if job.state.udp.pos < job.state.udp.buffer.len() { return true }
+    let p = watch(job.fd)?
+    defer release(mut p)
+    let events: Vec<std.sys.PollEvent> = []
+    std.sys.Poll.wait(mut p,mut events,.Some(100000000))? > 0
+}
+
+priv fn serve_socket(move job: SeedSocket, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    let SeedSocket { fd, key, expires: _, state } = move job
+    defer std.sys.Net.close_quiet(move fd)
+    defer { if state.udp.enabled { packet_out(fd,state.udp,1,[]) ?? () } }
+    if key == 0 { return upload_stream(fd,lib,updates,id)? }
+    let .Some(pair) = seed_row(lib,key) else { return }
+    let (r,path) = move pair
+    let p = watch(fd)?
+    defer release(mut p)
+    seed_session(fd,mut p,mut state,lib,updates,r,path,false)?
+}
+
+priv fn dial_seed(target: SeedTarget, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    let .Some(pair) = seed_row(lib,target.key) else { return }
+    let (r,path) = move pair
+    let m = parse(r.link)?
+    let fd = dial(target.addr)?
+    defer std.sys.Net.close_quiet(move fd)
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session {}
+    if (lib.with { mut l => l.encrypted }) {
+        let .Ok(secret) = try std.sys.Random.bytes(20) else { return }
+        negotiate(fd,mut p,mut state,m.hash,secret)?
+    }
+    let hello = handshake(m.hash,id)
+    wire_write(fd,mut p,mut state,hello,false)?
+    let reply = wire_read(fd,mut p,mut state,68)?
+    for i in 0..48 {
+        if (i < 20 || i >= 28) && reply[i] != hello[i] { fail std.Malformed { at: i } }
+    }
+    if reply.slice(48,68) == id { return }
+    seed_session(fd,mut p,mut state,lib,updates,r,path,reply[25] & 16 != 0)?
+}
+
+priv fn discover_seeds(lib: Mutex<Library>, id: [u8], targets: std.sync.Channel<SeedTarget>)
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
+    let next = Map.new<str,u64>()
+    loop {
+        let (quit,rows,port,file,dht) = lib.with { mut l => (l.quitting,l.rows.clone(),l.port,l.file.clone(),l.dht) }
+        if quit { return }
+        let now = now_seconds()
+        for row in rows {
+            let tag = "${row.key}:$port"
+            if (next.get(tag) ?? 0) > now { continue }
+            next.insert(tag.clone(),now+120)
+            let .Ok(m) = try cached(Desktop { file: file.clone() },row) else { continue }
+            if m.info.is_empty() { continue }
+            m.port = port
+            m.complete = true
+            m.sent = row.sent
+            if dht && !m.private_swarm && m.trackers.is_empty() { m.trackers.push("DHT") }
+            let seconds: u64 = 0
+            for host in m.trackers {
+                if !available(lib,row.token) { break }
+                let peers = discover(host,m,id,mut seconds)
+                let candidates: Vec<std.sys.SocketAddr> = []
+                merge(mut candidates,peers)
+                for addr in candidates {
+                    // Remote discovery must not turn the seeder into a LAN client.
+                    let local = host.starts_with("127.0.0.1:") && addr.text().starts_with("127.0.0.1:")
+                    if !public_peer(addr) && !local { continue }
+                    if addr.text() == "127.0.0.1:$port" { continue }
+                    if targets.try_send(SeedTarget { key: row.key, addr }).is_err() { break }
+                }
+                if !peers.is_empty() || seconds > 0 { break }
+            }
+            next.insert(tag,now+std.num.clamp(seconds,120,7200))
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
+    }
+}
+
+// Independent queues keep the listener responsive during slow outbound
+// handshakes. Both sets of workers also share the desktop peer budget.
+priv const SEED_INBOUND: u64 = 4
+priv const SEED_OUTBOUND: u64 = 2
+
+priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>,
+    targets: std.sync.Channel<SeedTarget>, id: [u8], outbound: bool)
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
+    if !outbound {
+        while !seeds.is_closed() {
+            let .Ok(job) = seeds.recv_timeout(1000000000) else { continue }
+            if job.key != 0 {
+                let status = lib.with { mut l => seed_status(l,job.key) }
+                if status is .Stopped || std.sys.Clock.now() >= job.expires { close_seed(move job); continue }
+                if status is .Pending {
+                    std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+                    queue_seed(seeds,move job)
+                    continue
+                }
+                let .Ok(ready) = try retained_ready(job) else { close_seed(move job); continue }
+                if !ready { queue_seed(seeds,move job); continue }
+            }
+            // The download worker may still own the last permit during handoff.
+            if !Traffic.try_peer() {
+                if job.key == 0 { close_seed(move job) }
+                else {
+                    std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
+                    queue_seed(seeds,move job)
+                }
+                continue
+            }
+            defer Traffic.release_peer()
+            serve_socket(move job,lib,updates,id) ?? ()
+        }
+        return
+    }
+    while !targets.is_closed() {
+        let .Ok(target) = targets.recv_timeout(1000000000) else { continue }
+        let tag = "${target.key}:${target.addr.text()}"
+        let claimed = lib.with { mut l =>
+            if l.quitting || l.dialing.contains(tag) { return false }
+            l.dialing.insert(tag.clone())
+        }
+        if !claimed { continue }
+        defer { lib.with { mut l => let _ = l.dialing.remove(tag) } }
+        while !Traffic.try_peer() {
+            if targets.is_closed() { return }
+            std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+        }
+        defer Traffic.release_peer()
+        dial_seed(target,lib,updates,id) ?? ()
+    }
+}
+
+priv fn seed_workers(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>,
+    targets: std.sync.Channel<SeedTarget>, id: [u8], count: u64)
+    needs { std.tasks.Tasks, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
+    if count == 1 { return seed_worker(lib,updates,seeds,targets,id,false) }
+    scope {
+        let task = fork { seed_worker(lib,updates,seeds,targets,id,count > SEED_INBOUND) }
+        seed_workers(lib,updates,seeds,targets,id,count-1)
+        std.tasks.Task.join_ok(move task)
+    }
+}
+
+priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+    needs { std.tasks.Tasks, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+    provide { TransferControl.Unrestricted } {
+        let .Ok(id) = try std.sys.Random.bytes(20) else { return }
+        let targets = std.sync.Channel.new<SeedTarget>(128)
+        defer std.sync.Channel.release(move targets)
+        scope {
+            let announce = fork { discover_seeds(lib,id,targets) }
+            let workers = fork { seed_workers(lib,updates,seeds,targets,id,SEED_INBOUND+SEED_OUTBOUND) }
+            listen_seeds(lib,updates,seeds)
+            seeds.close()
+            targets.close()
+            std.tasks.Task.cancel(move announce)
+            std.tasks.Task.cancel(move workers)
+        }
+    }
+}

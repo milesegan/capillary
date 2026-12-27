@@ -1,0 +1,171 @@
+namespace perfusion
+
+// Metadata negotiation may already have sent extension messages. HAVE is
+// valid at any point and each connection walks the shared completion log once.
+priv fn announce_verified(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    loop {
+        let batch = book.with { mut b =>
+            let end = std.num.min(state.announced+1024,b.verified.len())
+            b.verified.slice(state.announced,end)
+        }
+        if batch.is_empty() { return }
+        let packet = std.bytes.Bytes.new()
+        for i in batch {
+            packet.push_u32_be(5)
+            packet.push_byte(4)
+            packet.push_u32_be(i.to_u32())
+        }
+        wire_write(fd,mut p,mut state,packet,false)?
+        state.announced += batch.len()
+    }
+}
+
+// Coalesce fast peers' accounting updates and flush short tails on disconnect.
+priv fn flush_upload(mut state: Session, key: u64, updates: std.sync.Channel<Update>) needs { std.sys.Clock } {
+    if state.pending_upload == 0 { return }
+    let _ = updates.try_send(Update { key, sent: state.pending_upload, last_upload: now_seconds() })
+    state.pending_upload = 0
+    state.upload_reported = std.sys.Clock.now()
+}
+
+priv fn send_block(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, msg: [u8], data: [u8],
+    key: u64, updates: std.sync.Channel<Update>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let packet = std.bytes.Bytes.new()
+    packet.push_byte(7)
+    packet.push_bytes(msg[1..9])
+    packet.push_bytes(data)
+    wire_write(fd,mut p,mut state,packet)?
+    if key != 0 {
+        state.pending_upload += data.len
+        if state.upload_reported == 0 || std.sys.Clock.now()-state.upload_reported >= 250000000 {
+            flush_upload(mut state,key,updates)
+        }
+    }
+}
+
+// The remote's choke controls our requests independently of its interest
+// in our pieces. Serve requests even while waiting for the first unchoke.
+priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: u8,
+    book: Mutex<Book>, t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>) -> Vec<u8>
+    needs { std.sys.Fs, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.Malformed, std.sys.IoError } {
+    // With no download outstanding, process one frame then revisit the
+    // scheduler. Otherwise bound unrelated traffic just as receive does.
+    let started = std.sys.Clock.now()
+    for frame in 0..512 {
+        if kind == 0 && frame > 0 { return [] }
+        if TransferControl.stopped() || std.sys.Clock.now()-started >= 12000000000 { break }
+        let msg = receive(fd,mut p,mut state,kind,true)?
+        if msg.is_empty() { continue }
+        if kind != 0 && msg[0] == kind { return msg }
+        if msg[0] == 0 && kind == 0 { fail std.Malformed { at: 0 } }
+        if msg[0] == 2 || msg[0] == 3 {
+            if msg.len() != 1 { fail std.Malformed { at: 0 } }
+            if msg[0] == 2 && !state.sharing { wire_write(fd,mut p,mut state,[1])? }
+            state.sharing = msg[0] == 2
+            continue
+        }
+        if msg[0] != 6 || !state.sharing || msg.len() != 13 { continue }
+        let index = word(msg,1)
+        let off = word(msg,5)
+        let len = word(msg,9)
+        let verified = book.with { mut b => index < b.state.len() && b.state[index] == 2 }
+        if !verified || len == 0 || len > 16384 || off+len > wire_length(t,index) { continue }
+        if state.cached_index != index {
+            let bytes = std.bytes.Bytes.new()
+            if !read_piece(t,offset_for(t,index),wire_length(t,index),mut bytes)? ||
+                !check_data(t,hashes,index,bytes) { fail std.Malformed { at: index } }
+            state.cached_piece = std.bytes.Bytes.into_vec(move bytes)
+            state.cached_index = index
+        }
+        // Do not charge our own bandwidth limiter to the remote's deadline.
+        let before = std.sys.Clock.now()
+        pace_upload(t.key,len)?
+        started += std.sys.Clock.now()-before
+        let block = state.cached_piece.slice(off,off+len)
+        send_block(fd,mut p,mut state,msg,block,t.key,updates)?
+    }
+    fail std.Malformed { at: 0 }
+}
+
+test "a peer requests a verified block while our next piece is outstanding" {
+    provide { MacRename, std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("perfusion-duplex-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let t = Transfer { key: 1, path: "$dir/file", resume: "$dir/resume", size: 3, total: 6 }
+        setup_parts(mut t)?
+        let hashes: Vec<u8> = []
+        hashes.push_bytes(std.crypto.sha1("abc"))
+        hashes.push_bytes(std.crypto.sha1("def"))
+        let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },3,2))
+        defer { let _ = Mutex.into_inner(move book) }
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let fd = dial(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move fd)
+        let remote = std.sys.Net.accept(server)?
+        defer std.sys.Net.close_quiet(move remote)
+        let p = watch(fd)?
+        defer release(mut p)
+        let q = watch(remote)?
+        defer release(mut q)
+        let peer = Session {}
+        let state = Session {}
+        wire_write(remote,mut q,mut peer,[1])?
+        wire_write(remote,mut q,mut peer,[7,0,0,0,0,0,0,0,0,97,98,99])?
+        wire_write(remote,mut q,mut peer,[2])?
+        // An assigned piece and a range past the end must never be served.
+        wire_write(remote,mut q,mut peer,[6,0,0,0,1,0,0,0,0,0,0,0,1])?
+        wire_write(remote,mut q,mut peer,[6,0,0,0,0,0,0,0,2,0,0,0,2])?
+        wire_write(remote,mut q,mut peer,[6,0,0,0,0,0,0,0,1,0,0,0,2])?
+        wire_write(remote,mut q,mut peer,[7,0,0,0,1,0,0,0,0,100,101,102])?
+        pump_peer(fd,mut p,mut state,book,t,hashes,updates,"local")?
+        assert receive(remote,mut q,mut peer,4)? == [4,0,0,0,0]
+        assert receive(remote,mut q,mut peer,6)? == [6,0,0,0,1,0,0,0,0,0,0,0,3]
+        assert receive(remote,mut q,mut peer,1)? == [1]
+        assert receive(remote,mut q,mut peer,7)? == [7,0,0,0,0,0,0,0,1,98,99]
+        assert receive(remote,mut q,mut peer,4)? == [4,0,0,0,1]
+        let s = Desktop { running: 1, rows: [Update { key: 1 }] }
+        loop {
+            let .Ok(item) = updates.try_recv() else { break }
+            apply(mut s,move item)
+        }
+        assert s.rows[0].sent == 2 && s.rows[0].done == 6 && !s.rows[0].seeding
+        apply(mut s,Update { key: 1, finished: true, done: 6, total: 6 })
+        assert s.rows[0].sent == 2 && s.rows[0].seeding
+    }
+}
+
+test "idle peers yield after one frame and unrelated traffic cannot hold a download slot" {
+    provide { std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let fd = dial(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move fd)
+        let remote = std.sys.Net.accept(server)?
+        defer std.sys.Net.close_quiet(move remote)
+        let p = watch(fd)?
+        defer release(mut p)
+        let book = Mutex.new(Book { state: [1], demand: [1], rarity: [1], goal: 1 })
+        defer { let _ = Mutex.into_inner(move book) }
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let t = Transfer { key: 1, path: "" }
+        let state = Session {}
+        let messages = std.bytes.Bytes.new()
+        messages.push_bytes([0,0,0,1,2])
+        for _ in 0..512 { messages.push_bytes([0,0,0,1,3]) }
+        messages.push_bytes([0,0,0,1,1])
+        std.sys.Net.send(remote,messages)?
+        let _ = receive_duplex(fd,mut p,mut state,0,book,t,[],updates)?
+        assert state.sharing
+        let reply: Option<Vec<u8>> = try receive_duplex(fd,mut p,mut state,1,book,t,[],updates)
+        assert reply.is_none()
+        assert !state.unchoked
+    }
+}

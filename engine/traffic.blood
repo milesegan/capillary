@@ -55,6 +55,7 @@ pub struct Budget {
     prefs: Preferences
     down_at: u64 = 0
     up_at: u64 = 0
+    upload_caps: Map<u64,u64> = Map.new()
     upload_next: Map<u64, u64> = Map.new()
     next: Map<u64, u64> = Map.new()
 }
@@ -74,6 +75,7 @@ priv fn advance_activity(mut b: Budget, key: u64, now: u64) {
 priv const GLOBAL_PEERS: u64 = 64
 
 pub shareable service Traffic {
+    fn upload_cap(key: u64) -> Option<u64>;
     fn try_peer() -> bool;
     fn release_peer();
     fn request_slot(key: u64, now: u64) -> bool;
@@ -83,6 +85,7 @@ pub shareable service Traffic {
 
 // CLI downloads run one torrent per process.
 pub layer Traffic.Unlimited: Traffic {
+    fn upload_cap(_key: u64) -> Option<u64> { .Some(0) }
     fn try_peer() -> bool { true }
     fn release_peer() {}
     fn request_slot(_key: u64, _now: u64) -> bool { true }
@@ -113,6 +116,9 @@ priv fn reserve(mut b: Budget, key: u64, up: bool, n: u64, local: u64, now: u64,
 }
 
 pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
+    fn upload_cap(key: u64) -> Option<u64> {
+        std.sync.Shared.with_mutex(shared) { mut b => try b.upload_caps.get(key) }
+    }
     fn try_peer() -> bool {
         std.sync.Shared.with_mutex(shared) { mut b =>
             if b.peer_workers >= GLOBAL_PEERS { return false }
@@ -145,6 +151,26 @@ pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
     }
 }
 
+// Keep the same reservation across publication. Removing a transfer or
+// changing its limit invalidates the old personal reservation.
+priv fn sync_upload_caps(mut b: Budget, rows: Vec<Update>) {
+    let caps = Map.new<u64,u64>()
+    for r in rows {
+        if r.seeding || (!r.finished && !r.paused && !r.stopping && !r.cancelling) {
+            caps.insert(r.key,r.up_limit)
+        }
+    }
+    for key in b.upload_caps.keys() {
+        if !caps.contains(key) || (caps.get(key) ?? 0) != (b.upload_caps.get(key) ?? 0) { let _ = b.upload_next.remove(key) }
+    }
+    b.upload_caps = move caps
+}
+
+priv fn pace_upload(key: u64, bytes: u64) needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
+    let .Some(limit) = Traffic.upload_cap(key) else { fail std.Malformed { at: 0 } }
+    let _ = pace(key,true,bytes,limit)?
+}
+
 priv fn pace(key: u64, up: bool, bytes: u64, cap: u64) -> bool
     needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
     let personal = if cap > 0 { wait_budget(key, up, bytes, cap)? } else { false }
@@ -163,6 +189,10 @@ priv fn wait_budget(key: u64, up: bool, bytes: u64, cap: u64) -> bool
     let paced = wait > 0
     while wait > 0 {
         if TransferControl.stopped() { fail std.Malformed { at: 0 } }
+        if up {
+            let .Some(limit) = Traffic.upload_cap(key) else { fail std.Malformed { at: 0 } }
+            if cap > 0 && cap != limit { return true }
+        }
         let slice = std.num.min(wait, 100000000)
         std.sys.Clock.sleep(std.time.Duration { ns: slice.to_i64() })
         wait -= slice
@@ -191,4 +221,28 @@ test "the cap in force follows the schedule" {
     assert global_cap(p, false, 12) == 0
     p.down = 100
     assert global_cap(p, false, 12) == 100 && global_cap(p, false, 3) == 500
+}
+
+test "upload reservations follow live limits across completion and stop" {
+    let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {} })
+    defer std.sync.Shared.release_mutex(move shared)
+    provide { Traffic.Meter(shared.share()), TransferControl.Unrestricted, std.sys.Clock.Live } {
+        std.sync.Shared.with_mutex(shared) { mut b => sync_upload_caps(mut b,[Update { key: 3, up_limit: 1 }]) }
+        assert Traffic.upload_cap(3) == .Some(1)
+        assert Traffic.delay(3,true,16384,1,0,0) == 0
+        std.sync.Shared.with_mutex(shared) { mut b =>
+            sync_upload_caps(mut b,[Update { key: 3, up_limit: 1, finished: true, seeding: true }])
+            assert b.upload_next.contains(3)
+            sync_upload_caps(mut b,[Update { key: 3, up_limit: 2, finished: true, seeding: true }])
+            assert !b.upload_next.contains(3)
+        }
+        assert Traffic.upload_cap(3) == .Some(2)
+        std.sync.Shared.with_mutex(shared) { mut b =>
+            b.prefs.up = 1
+            b.up_at = std.sys.Clock.now()+16000000000
+            sync_upload_caps(mut b,[])
+        }
+        assert (try pace_upload(3,16384)).is_err()
+        assert (try wait_budget(3,true,16384,0)).is_err()
+    }
 }

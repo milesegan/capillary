@@ -43,7 +43,7 @@ priv fn tune(mut s: Scaling, now: u64, remaining: u64, size: u64) {
 // Each scope owns one helper. Only the innermost scope monitors demand.
 // The winning metadata lane already owns the first worker and its permit.
 priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
-    updates: std.sync.Channel<Update>, race: Mutex<Contest>, workers: u64)
+    updates: std.sync.Channel<Update>, race: Mutex<Contest>, workers: u64, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let initial = std.num.clamp(m.parallel,1,4)
     if initial < 4 && workers >= initial { return }
@@ -68,9 +68,9 @@ priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u
             scope {
                 let task = fork {
                     defer Traffic.release_peer()
-                    helper(m,id,book,t,info,hashes,updates)
+                    helper(m,id,book,t,info,hashes,updates,seeds)
                 }
-                grow_swarm(m,id,book,t,info,hashes,updates,race,workers+1)
+                grow_swarm(m,id,book,t,info,hashes,updates,race,workers+1,seeds)
                 std.tasks.Task.join_ok(move task)
             }
             return
@@ -161,6 +161,8 @@ test "cancelling a peer handshake returns the last global permit" {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let seeds = std.sync.Channel.new<SeedSocket>(32)
+        defer drain_seeds(move seeds)
         let updates = std.sync.Channel.new<Update>(0)
         defer std.sync.Channel.release(move updates)
         let m = Magnet { hash: Vec.filled<u8>(20,0), trackers: [] }
@@ -169,7 +171,7 @@ test "cancelling a peer handshake returns the last global permit" {
         scope {
             let client = fork {
                 let t = Transfer { key: 1, path: "" }
-                compete(m,[addr,addr,addr,addr,addr],0,Vec.filled<u8>(20,1),mut t,updates,"")
+                compete(m,[addr,addr,addr,addr,addr],0,Vec.filled<u8>(20,1),mut t,updates,"",seeds)
             }
             let connected: Option<()> = try ready(mut p,3)
             let full = !Traffic.try_peer()

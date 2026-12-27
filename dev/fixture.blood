@@ -28,11 +28,11 @@ priv fn fixture_info(data: [u8], multi: bool) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
-priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0) needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0, seed_port: u16 = 0) needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
     let poller = watch(udp)?
     defer release(mut poller)
     for action in 0..2 {
-        ready(mut poller, 240)?
+        ready(mut poller, if seed_port == 0 { 240 } else { 5 })?
         let packet = std.bytes.Bytes.new()
         let source = std.sys.Net.recv_from(udp, mut packet, 1024)?
         let b = packet.view_of()
@@ -45,6 +45,11 @@ priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0) needs { T
         } else {
             if b.len != 98 || word(b, 4) != 42 { fail std.Malformed { at: 0 } }
             for i in 0..20 { if b[16+i] != hash[i] { fail std.Malformed { at: 0 } } }
+            if seed_port != 0 {
+                if word(b,64) != 0 || word(b,68) != 0 || word(b,94)%65536 != seed_port.to_u64() {
+                    fail std.Malformed { at: 64 }
+                }
+            }
             response.push_u32_be(900)
             response.push_u32_be(0)
             response.push_u32_be(1)
@@ -258,7 +263,7 @@ priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Pol
     std.sys.Net.send(fd,body)?
 }
 
-test "desktop resolves a magnet while the download slot is occupied then downloads from cached metadata" {
+test "desktop resolves a queued magnet, downloads from cached metadata and seeds the published file" {
     provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("perfusion-resolve-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -274,6 +279,8 @@ test "desktop resolves a magnet while the download slot is occupied then downloa
         let link = "magnet:?xt=urn:btih:${std.enc.hex_str(hash)}&tr=udp%3A%2F%2F127.0.0.1%3A${std.sys.Net.local_port(udp)?}%2Fannounce"
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
+        let seeds = std.sync.Channel.new<SeedSocket>(32)
+        defer drain_seeds(move seeds)
         let pool_io = WorkerChannels {}
         defer release_channels(move pool_io)
         let updates = std.sync.Channel.new<Update>(0)
@@ -285,17 +292,26 @@ test "desktop resolves a magnet while the download slot is occupied then downloa
         let b = Budget { prefs: Preferences { concurrent: 1 } }
         assert take_slot(mut b, 99, 0)
         enqueue(mut s, 0, jobs, live)
+        let library = Mutex.new(Library {})
+        defer { let _ = Mutex.into_inner(move library) }
+        let targets = std.sync.Channel.new<SeedTarget>(128)
+        defer std.sync.Channel.release(move targets)
+        s.prefs.port = port.to_u64()
         scope {
             let server = fork {
-                for _ in 0..2 {
+                for attempt in 0..2 {
                     let announced: Option<()> = try tracker(udp, port, hash)
                     if announced.is_none() { break }
                     let .Ok(fd) = try std.sys.Net.accept(listener) else { break }
                     defer std.sys.Net.close_quiet(move fd)
                     seed(fd, info, data, false, false) ?? ()
+                    if attempt == 1 {
+                        let result: Option<()> = try retained_request(fd,data)
+                        assert result.is_some()
+                    }
                 }
             }
-            let tasks = fork { pool(pool_io, updates, dir, live) }
+            let tasks = fork { pool(pool_io, updates, dir, live, seeds) }
             dispatch(mut q, mut b, 0, jobs, pool_io, live)
             let resolved = pool_io.done.recv_timeout(10000000000)
             let _ = drain(mut s, updates, jobs, live)
@@ -306,6 +322,7 @@ test "desktop resolves a magnet while the download slot is occupied then downloa
                 assert q.waiting.len() == 1 && q.waiting[0].magnet.info == info
                 let occupied: Vec<Update> = [Update { key: 99, status: "Waiting for seed" }]
                 assert expire_downloads(mut b, mut occupied, STALL_NS)
+                let _ = seed_sync(mut s,library)
                 dispatch(mut q, mut b, STALL_NS, jobs, pool_io, live)
                 assert q.active == 2 && b.downloads.len() == 1
                 let _ = pool_io.done.recv_timeout(15000000000)
@@ -314,10 +331,95 @@ test "desktop resolves a magnet while the download slot is occupied then downloa
             pool_io.ready.close()
             pool_io.grow.close()
             std.tasks.Task.cancel(move tasks)
-            std.tasks.Task.cancel(move server)
+            assert s.rows[0].finished && !s.rows[0].failed && s.running == 0
+            assert s.rows[0].seeding
+            let _ = seed_sync(mut s,library)
+            let workers = fork { seed_workers(library,updates,seeds,targets,"-TFTEST-000000000004",SEED_INBOUND+SEED_OUTBOUND) }
+            std.tasks.Task.join_ok(move server)
+            let sharing = fork { serve_bound(listener,library,seeds,port,"") ?? () }
+            let announce = fork { discover_seeds(library,"-TFTEST-000000000004",targets) }
+            let result: Option<()> = try fetch_from_seed(udp,port,hash,data)
+            library.with { mut lib => lib.quitting = true }
+            targets.close()
+            seeds.close()
+            std.tasks.Task.join_ok(move sharing)
+            std.tasks.Task.join_ok(move announce)
+            std.tasks.Task.join_ok(move workers)
+            assert result.is_some()
         }
-        assert s.rows[0].finished && !s.rows[0].failed && s.running == 0
+        let _ = drain(mut s,updates,jobs,live)
         assert std.sys.Fs.read("$dir/fixture.bin")? == data
         assert !std.sys.Fs.exists("$dir/fixture.bin.part")?
+        assert s.rows[0].seeding && s.rows[0].sent == 16384 + data.len()-98304 + 3*32
+        assert ratio_text(s.rows[0].sent,s.rows[0].done) == "0.18×"
     }
+}
+
+// Check both a full block and the short final piece, then disconnect so
+// accounting must flush any bytes left in the seed's reporting interval.
+priv fn fetch_from_seed(udp: std.os.Fd, port: u16, hash: [u8], data: Vec<u8>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let waiting = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move waiting)
+    tracker(udp,std.sys.Net.local_port(waiting)?,hash,0,port)?
+    let poller = watch(waiting)?
+    defer release(mut poller)
+    ready(mut poller,5)?
+    let outbound = std.sys.Net.accept(waiting)?
+    defer std.sys.Net.close_quiet(move outbound)
+    let out_poll = watch(outbound)?
+    defer release(mut out_poll)
+    let out_state = Session {}
+    let hello = wire_read(outbound,mut out_poll,mut out_state,68)?
+    for i in 0..20 { if hello[28+i] != hash[i] { fail std.Malformed { at: i } } }
+    wire_write(outbound,mut out_poll,mut out_state,handshake(hash,"-TFTEST-000000000005"),false)?
+    request_prefix(outbound,mut out_poll,mut out_state,data)?
+    // Keep this first inbound connection open while a second peer transfers.
+    let first = dial(std.sys.SocketAddr.localhost(port))?
+    defer std.sys.Net.close_quiet(move first)
+    let first_poll = watch(first)?
+    defer release(mut first_poll)
+    let first_state = Session {}
+    let _ = metadata(first,mut first_poll,mut first_state,hash,"-TFTEST-000000000006",true)?
+    request_prefix(first,mut first_poll,mut first_state,data)?
+    let fd = dial(std.sys.SocketAddr.localhost(port))?
+    defer std.sys.Net.close_quiet(move fd)
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session {}
+    let _ = metadata(fd,mut p,mut state,hash,"-TFTEST-000000000003",true)?
+    wire_write(fd,mut p,mut state,[2])?
+    let _ = receive(fd,mut p,mut state,1)?
+    if state.bits != [240] { fail std.Malformed { at: 0 } }
+    for i in [0u64,3u64] {
+        let n = std.num.min(16384,data.len()-i*32768)
+        let q = std.bytes.Bytes.new()
+        q.push_byte(6)
+        q.push_u32_be(i.to_u32())
+        q.push_u32_be(0)
+        q.push_u32_be(n.to_u32())
+        wire_write(fd,mut p,mut state,q)?
+        let msg = receive(fd,mut p,mut state,7)?
+        if msg.len() != n+9 || word(msg,1) != i || word(msg,5) != 0 ||
+            msg.slice(9,msg.len()) != data.slice(i*32768,i*32768+n) { fail std.Malformed { at: i } }
+    }
+}
+
+priv fn retained_request(fd: std.os.Fd, data: Vec<u8>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session {}
+    // The download side sends not-interested. No second handshake follows.
+    let _ = receive(fd,mut p,mut state,3)?
+    request_prefix(fd,mut p,mut state,data)?
+}
+
+priv fn request_prefix(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, data: Vec<u8>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    wire_write(fd,mut p,mut state,[2])?
+    let _ = receive(fd,mut p,mut state,1)?
+    wire_write(fd,mut p,mut state,[6,0,0,0,0,0,0,0,0,0,0,0,32])?
+    let msg = receive(fd,mut p,mut state,7)?
+    if msg.len() != 41 || msg.slice(9,41) != data.slice(0,32) { fail std.Malformed { at: 0 } }
 }

@@ -1,6 +1,9 @@
 namespace perfusion
 
 priv struct Library {
+    pending: Vec<u64> = []
+    dialing: Set<str> = Set.new()
+    dht: bool = false
     encrypted: bool = false
     port: u16 = 0
     gateway: str = ""
@@ -19,7 +22,6 @@ priv fn seed_sync(mut s: Desktop, library: Mutex<Library>) -> bool needs { std.s
     for r in mut s.rows {
         if !r.seeding { continue }
         if r.last_upload == 0 { r.last_upload = now }
-        if now > r.last_upload + 2 && r.upload > 0 { r.upload = 0; changed = true }
         if editing { continue }
         let ratio = if r.ratio == 0 { s.prefs.ratio } else { r.ratio }
         if (ratio > 0 && r.sent*100/std.num.max(1,r.total) >= ratio) ||
@@ -31,12 +33,15 @@ priv fn seed_sync(mut s: Desktop, library: Mutex<Library>) -> bool needs { std.s
         }
     }
     library.with { mut lib =>
+        lib.dht = s.prefs.dht
         lib.encrypted = s.prefs.encrypted
         lib.port = s.prefs.port.to_u16()
         lib.gateway = s.prefs.gateway.clone()
         lib.file = s.file.clone()
         lib.rows.clear()
+        lib.pending.clear()
         for r in s.rows {
+            if !r.finished && !r.paused && s.prefs.seed && r.omitted.is_empty() { lib.pending.push(r.key) }
             if r.seeding && r.finished && !r.failed && r.omitted.is_empty() { lib.rows.push(r.clone()) }
         }
     }
@@ -146,20 +151,29 @@ priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Chan
     }
     let .Some(pair) = move pick else { fail std.Malformed { at: 0 } }
     let (r,path) = move pair
+    if hello.slice(48,68) == id { fail std.Malformed { at: 48 } }
+    wire_write(fd,mut p,mut state,handshake(hash,id),false)?
+    seed_session(fd,mut p,mut state,lib,updates,r,path,hello[25] & 16 != 0)?
+}
+
+priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, lib: Mutex<Library>,
+    updates: std.sync.Channel<Update>, r: Update, path: str, extensions: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
     let m = cached(Desktop { file: path.clone() },r)?
     let t = published(r,m)?
     let hashes = digests(m)?
     let count = if t.lengths.is_empty() { (t.total-1)/t.size+1 } else { t.lengths.len() }
-    wire_write(fd,mut p,mut state,handshake(hash,id),false)?
-    let bits = Vec.filled<u8>((count+7)/8+1,255)
-    bits[0] = 5
-    if count%8 != 0 {
-        let last = bits.len()-1
-        let mask: u8 = 255
-        bits[last] = mask << (8-count%8).to_u8()
+    if !state.handoff {
+        let bits = Vec.filled<u8>((count+7)/8+1,255)
+        bits[0] = 5
+        if count%8 != 0 {
+            let last = bits.len()-1
+            let mask: u8 = 255
+            bits[last] = mask << (8-count%8).to_u8()
+        }
+        wire_write(fd,mut p,mut state,bits)?
     }
-    wire_write(fd,mut p,mut state,bits)?
-    if hello[25] & 16 != 0 {
+    if extensions {
         let intro = std.bytes.Bytes.new()
         intro.push_bytes([20,0])
         intro.push_str("d1:md11:ut_metadatai1ee13:metadata_sizei${m.info.len()}ee")
@@ -168,16 +182,20 @@ priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Chan
     let ext: u8 = 0
     let current = std.u64.MAX
     let data: Vec<u8> = []
-    let start = std.sys.Clock.now()
-    let sent: u64 = 0
-    let pending: u64 = 0
+    defer flush_upload(mut state,r.key,updates)
     while available(lib,r.token) {
         let n = word(wire_read(fd,mut p,mut state,4)?,0)
         if n > 65536 { fail std.Malformed { at: 0 } }
         if n == 0 { continue }
         let msg = wire_read(fd,mut p,mut state,n)?
+        if msg[0] == 5 && n == (count+7)/8+1 {
+            let bits = msg.slice(1,n)
+            let complete = for i in 0..count { if !offered(bits,i) { break false } } else { true }
+            if complete { return }
+        }
         if msg[0] == 21 && n == 49 { wire_write(fd,mut p,mut state,hash_answer(msg,m.layers,t.size)?)?; continue }
-        if msg[0] == 2 { wire_write(fd,mut p,mut state,[1])? }
+        if msg[0] == 2 { wire_write(fd,mut p,mut state,[1])?; state.sharing = true }
+        if msg[0] == 3 { state.sharing = false }
         if msg[0] == 20 && n > 2 {
             let dict = msg.view_of()[2..n]
             if msg[1] == 0 {
@@ -195,26 +213,15 @@ priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Chan
                 wire_write(fd,mut p,mut state,response)?
             }
         }
-        if n != 13 || msg[0] != 6 { continue }
+        if !state.sharing || n != 13 || msg[0] != 6 { continue }
         let index = word(msg,1)
         let off = word(msg,5)
         let len = word(msg,9)
         if index >= count || len == 0 || len > 16384 || off+len > wire_length(t,index) { fail std.Malformed { at: index } }
         if index != current { data = verified_bytes(t,hashes,index)?; current = index }
-        let _ = pace(r.key,true,len,r.up_limit)?
+        pace_upload(r.key,len)?
         if !available(lib,r.token) { return }
-        let packet = std.bytes.Bytes.new()
-        packet.push_byte(7)
-        packet.push_bytes(msg[1..9])
-        packet.push_bytes(data[off..off+len])
-        wire_write(fd,mut p,mut state,packet)?
-        sent += len
-        pending += len
-        if pending >= 65536 || off+len == data.len() {
-            let rate = sent*1000/(1+(std.sys.Clock.now()-start)/1000000)/1024
-            let _ = updates.try_send(Update { key: r.key, seeding: true, sent: pending, upload: rate, last_upload: now_seconds() })
-            pending = 0
-        }
+        send_block(fd,mut p,mut state,msg,data[off..off+len],r.key,updates)?
     }
 }
 
@@ -237,50 +244,37 @@ priv fn nat_map(ip: str, port: u16, seconds: u32) needs { std.sys.Net, std.sys.P
     if std.sys.Net.recv_upto(fd,mut reply,64)? < 16 || word(reply,0) != 8519680 { fail std.Malformed { at: 0 } }
 }
 
-priv fn serve_library(lib: Mutex<Library>, updates: std.sync.Channel<Update>, port: u16, gateway: str)
-    needs { Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots }
-    fails { std.sys.IoError, std.os.Errno } {
+priv fn serve_library(lib: Mutex<Library>, seeds: std.sync.Channel<SeedSocket>, port: u16, gateway: str)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError } {
     let server = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port),std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move server)
+    serve_bound(server,lib,seeds,port,gateway)?
+}
+
+priv fn serve_bound(server: std.os.Fd, lib: Mutex<Library>, seeds: std.sync.Channel<SeedSocket>, port: u16, gateway: str)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock }
+    fails { std.sys.IoError } {
     let p = watch(server)?
     defer release(mut p)
-    let id = std.sys.Random.bytes(20)?
-    let next = Map.new<str,u64>()
     let mapping: u64 = 0
     let events: Vec<std.sys.PollEvent> = []
     loop {
-        let rows = lib.with { mut state =>
-            if state.quitting || state.port != port || state.gateway != gateway { return Vec.new<Update>() }
-            state.rows.clone()
-        }
-        if rows.is_empty() { break }
+        if (lib.with { mut l => l.quitting || l.port != port || l.gateway != gateway || l.rows.is_empty() }) { break }
         let now = now_seconds()
         if !gateway.is_empty() && now >= mapping {
             nat_map(gateway,port,3600) ?? ()
             mapping = now+1800
         }
-        for row in rows {
-            if (next.get(row.token) ?? 0) > now { continue }
-            let .Ok(m) = try parse(row.link) else { continue }
-            m.port = port
-            m.complete = true
-            m.sent = row.sent
-            let seconds: u64 = 0
-            for host in m.trackers {
-                if !discover(host,m,id,mut seconds).is_empty() || seconds > 0 { break }
-            }
-            next.insert(row.token.clone(),now+std.num.clamp(seconds,120,7200))
-        }
         if std.sys.Poll.wait(mut p,mut events,.Some(300000000))? == 0 { continue }
         let fd = std.sys.Net.accept(server)?
-        defer std.sys.Net.close_quiet(move fd)
-        upload_stream(fd,lib,updates,id) ?? ()
+        queue_seed(seeds,SeedSocket { fd: move fd, key: 0, state: Session {} })
     }
     if !gateway.is_empty() { nat_map(gateway,port,0) ?? () }
 }
 
-priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>)
-    needs { Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
+priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     provide { TransferControl.Unrestricted } {
         // Keep retrying a busy port, but report it once.
         let reported = 0u16
@@ -290,7 +284,7 @@ priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>)
             }
             if quit { break }
             if port != 0 {
-                let result: Option<()> = try serve_library(lib,updates,port,gateway)
+                let result: Option<()> = try serve_library(lib,seeds,port,gateway)
                 if result.is_some() { reported = 0 } else if reported != port {
                     reported = port
                     let _ = updates.try_send(Update { key: 0, status: "Cannot listen on TCP port $port", failed: true })
