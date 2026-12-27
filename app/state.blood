@@ -116,8 +116,12 @@ priv struct Desktop {
     locked: bool = false
     input: str = ""
     hint: str = ""
+    // The latest confirmation. A toast showing anything else reports a problem.
+    confirmation: str = ""
     toast_until: u64 = 0
     now_sec: u64 = 0
+    // Local hour of day, for the bandwidth schedule.
+    hour: u64 = 0
     updater: UpdaterState = UpdaterState {}
     down_history: Vec<u64> = []
     up_history: Vec<u64> = []
@@ -260,7 +264,7 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
         if job.verify is .Some(r) {
             let ok = verify_saved(Desktop { file: job.cache.clone() }, r)
             let status = if ok { "Verified · ${title(r)}" } else { "Verification failed · ${title(r)}" }
-            let _ = updates.try_send(Update { key: 0, status: move status })
+            let _ = updates.try_send(Update { key: 0, status: move status, failed: !ok })
             continue
         }
 
@@ -523,7 +527,7 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Update>, jobs: std.sync.
     loop {
         let .Ok(item) = updates.try_recv() else { break }
         changed = true
-        if item.key == 0 { s.hint = item.status.clone(); s.toast_until = s.now_sec + 4; continue }
+        if item.key == 0 { s.hint = item.status.clone(); if !item.failed { s.confirmation = item.status.clone() }; s.toast_until = s.now_sec + 4; continue }
         if item.halted {
             for i in 0..s.rows.len() {
                 if s.rows[i].key != item.key { continue }
@@ -586,6 +590,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     s.tab = s.prefs.tab % 5
     s.inspect = s.prefs.inspect
     s.now_sec = std.sys.Clock.wall().ns.to_u64() / 1000000000
+    s.hour = local_hour()
     if s.prefs.auto_update { let _ = update_reqs.try_send(.Check { manual: false }) }
     let loaded: Option<()> = try restore(mut s, jobs, live)
     if loaded.is_none() {
@@ -672,7 +677,9 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     let light = s.system_light
                     let reduced = s.reduce_motion
                     let free = s.free
+                    let hour = s.hour
                     s.now_sec = now
+                    s.hour = local_hour()
                     update_mac(mut s, item)
                     tick = now
                     let total_down: u64 = 0
@@ -692,7 +699,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                         s.toast_until = 0
                         cleared_toast = true
                     }
-                    if s.system_light != light || s.reduce_motion != reduced || free / 1048576 != s.free / 1048576 || total_down + total_up > 0 || had_history || cleared_toast { runner.invalidate_all() }
+                    if s.hour != hour || s.system_light != light || s.reduce_motion != reduced || free / 1048576 != s.free / 1048576 || total_down + total_up > 0 || had_history || cleared_toast { runner.invalidate_all() }
                 }
                 if !s.notice.is_empty() { notify_complete(s.notice); s.notice = "" }
                 if seed_sync(mut s, library) || changed {

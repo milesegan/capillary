@@ -293,7 +293,7 @@ priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>)
                 let result: Option<()> = try serve_library(lib,updates,port,gateway)
                 if result.is_some() { reported = 0 } else if reported != port {
                     reported = port
-                    let _ = updates.try_send(Update { key: 0, status: "Cannot listen on TCP port $port" })
+                    let _ = updates.try_send(Update { key: 0, status: "Cannot listen on TCP port $port", failed: true })
                 }
             }
             std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })

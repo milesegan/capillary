@@ -218,7 +218,7 @@ priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
             s.updater.release_notes = ""
             s.updater.release_url = ""
             s.updater.error = ""
-            if manual { toast(mut s, "Perfusion v$APP_VERSION is up to date.") }
+            if manual { notify(mut s, "Perfusion v$APP_VERSION is up to date.") }
         }
         .Available { version, notes, url } => {
             s.updater.phase = "available"
@@ -226,18 +226,18 @@ priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
             s.updater.release_notes = move notes
             s.updater.release_url = move url
             s.updater.error = ""
-            toast(mut s, "Perfusion v$version is available.")
+            notify(mut s, "Perfusion v$version is available.")
         }
         .Installing { version } => {
             s.updater.phase = "installing"
             s.updater.error = ""
-            toast(mut s, "Downloading and verifying Perfusion v$version…")
+            notify(mut s, "Downloading and verifying Perfusion v$version…")
         }
         .Installed { version, app_path } => {
             s.updater.phase = "installed"
             s.updater.relaunch_app = move app_path
             s.updater.error = ""
-            toast(mut s, "Updated to Perfusion v$version. Restarting…")
+            notify(mut s, "Updated to Perfusion v$version. Restarting…")
         }
         .Failed { manual, message } => {
             if manual {

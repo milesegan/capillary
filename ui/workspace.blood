@@ -6,27 +6,28 @@ priv fn toolbar_drag(mut v: ui.View<Action>) {
 
 // 1. TOP TELEMETRY STRIP (44px) — clears native macOS traffic lights cleanly, zero native chrome
 priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up: u64) needs { Palette } {
-    let capped = s.prefs.down > 0 || s.prefs.up > 0 || s.prefs.start != s.prefs.end
+    let capped = global_cap(s.prefs, false, s.hour) > 0 || global_cap(s.prefs, true, s.hour) > 0
     let bar_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.row("top-strip", ui.Box {
-        h: .Fixed(44.0), align: .Center, gap: ITEM_GAP, style: bar_st,
+        h: .Fixed(BAR_H), align: .Center, gap: CONTROL_GAP, style: bar_st,
         pad: ui.Insets { left: 78.0, right: PANEL_INSET, top: 0.0, bottom: 0.0 }
     }) { mut v =>
         // Brand droplet + wordmark (16pt Semibold)
-        v.row("brand", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        v.row("brand", ui.Box { w: .Hug, align: .Center, gap: ICON_GAP }) { mut v =>
             icon(mut v, "drop.fill", 16.0, ROSE)
             v.text("title", "Perfusion", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
         }
         toolbar_drag(mut v)
-        vrule(mut v, "bsep", 18.0)
+        vrule(mut v, "bsep", .Fixed(18.0))
 
         // Clickable Live Throughput Pill -> Bandwidth Popover
         let bw_open = s.popover == "bw"
-        let bw_st = v.style(ui.Style {
-            radius: 7.0, bg: .Some(rgb(if bw_open { SURFACE } else { BG })), hover_bg: .Some(rgb(SURFACE)),
-            border: .Some(rgb(if capped { AMBER } else if bw_open { BLUE } else { BORDER })), border_w: 1.0
-        })
-        v.row("bw-pill", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: ITEM_GAP, style: bw_st }.with_pad_xy(10.0, 0.0)) { mut v =>
+        let bw_st = ui.Style {
+            bg: .Some(rgb(if bw_open { SURFACE } else { BG })), hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(SURFACE_HOVER)),
+            border: .Some(rgb(if bw_open { BLUE } else { BORDER })), border_w: 1.0
+        }
+        let rates = "Down ${rate_full(total_down)}, up ${rate_full(total_up)}${if capped { ", capped" } else { "" }}"
+        dropdown_btn(mut v, "bw-pill", Dropdown { popover: "bw", label: "Bandwidth limits", value: rates, near_x: 190.0, near_y: 40.0 }, bw_st) { mut v =>
             v.text("tdown", "↓ ${rate_full(total_down)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)))
             v.text("tdot", "·", v.style(font(13.0, ui.FACE_REGULAR, INK4)))
             v.text("tup", "↑ ${rate_full(total_up)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, GREEN, .Left)))
@@ -34,17 +35,12 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
                 dual_sparkline(mut v, "top-spark", s.down_history, s.up_history, 68.0, 16.0)
             }
             if capped {
-                let cap_st = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(AMBER_SOFT)) })
-                v.row("cap-badge", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: cap_st }.with_pad_xy(6.0, 0.0)) { mut v =>
-                    v.text("cap-txt", "Cap", v.style(font(11.0, ui.FACE_MEDIUM, AMBER)))
+                let cap_st = v.style(ui.Style { radius: RADIUS_BADGE, bg: .Some(rgb(TRACK)) })
+                v.row("cap-badge", ui.Box { w: .Hug, h: .Fixed(BADGE_H), align: .Center, style: cap_st }.with_pad_xy(6.0, 0.0)) { mut v =>
+                    v.text("cap-txt", "Cap", v.style(font(11.0, ui.FACE_MEDIUM, INK2)))
                 }
             }
             icon(mut v, if bw_open { "chevron.up" } else { "chevron.down" }, 10.0, INK2)
-        }
-        v.on_input { move event =>
-            if event.kind is .Down { button: .Left, .. } {
-                ui.Reply.Send(Action.OpenPopover { name: "bw", x: event.rect.x, y: event.rect.y + event.rect.h + 4.0 })
-            } else { ui.Reply.Pass }
         }
 
         v.rect("drag-area", ui.Box { w: .Fill, h: .Fill })
@@ -52,18 +48,18 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
 
         // Update badge when a signed release is available or installing
         if s.updater.phase == "installing" {
-            pill_btn(mut v, "upd-pill", "Updating…", .Hug, 28.0, BLUE_SOFT, BLUE, 0, .Command("open-update"))
+            pill_btn(mut v, "upd-pill", "Updating…", .Hug, CONTROL_H, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
         } else if !s.updater.available_version.is_empty() {
-            pill_btn(mut v, "upd-pill", "↑ v${s.updater.available_version}", .Hug, 28.0, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
+            pill_btn(mut v, "upd-pill", "↑ v${s.updater.available_version}", .Hug, CONTROL_H, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
         }
 
         // Primary & secondary controls
-        icon_btn(mut v, "new", "plus", "Add Magnet", false, ROSE, ROSE_HOVER, ROSE_INK, .Command("new"))
-        pill_btn(mut v, "open", "Open…", .Hug, 28.0, SURFACE, INK2, 0, .Command("open"))
+        icon_btn(mut v, "new", "plus", "Add Magnet…", false, ROSE_FILL, ROSE_HOVER, ROSE_INK, .Command("new"))
+        pill_btn(mut v, "open", "Open…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("open"))
         let set_on = s.panel == "settings"
         icon_btn(mut v, "settings-btn", "gearshape", "Settings", true, if set_on { SEG_SEL } else { SURFACE }, SURFACE_HOVER, if set_on { INK1 } else { INK2 }, .Command("settings"))
         let inspecting = inspector_visible(s)
-        icon_btn(mut v, "inspect", "rectangle.bottomthird.inset.filled", "Inspector", true, if inspecting { ROW_SEL } else { SURFACE }, SURFACE_HOVER, if inspecting { BLUE } else { INK2 }, .Command("inspect"))
+        icon_btn(mut v, "inspect", "rectangle.bottomthird.inset.filled", "Toggle Inspector", true, if inspecting { ROW_SEL } else { SURFACE }, SURFACE_HOVER, if inspecting { BLUE } else { INK2 }, .Command("inspect"))
     }
     rule(mut v, "top-rule", BORDER)
 }
@@ -74,20 +70,19 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         let sel_bytes: u64 = 0
         for r in s.rows { if s.selected.contains(r.token) { sel_bytes += r.total } }
         let bar_st = v.style(ui.Style { bg: .Some(rgb(ROW_SEL)) })
-        v.row("bulk-bar", ui.Box { h: .Fixed(44.0), align: .Center, gap: CONTROL_GAP, style: bar_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
+        v.row("bulk-bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: CONTROL_GAP, style: bar_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
             v.text("sel-cnt", "${s.selected.len()} transfers selected", v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
             v.text("sel-sz", "· ${amount(sel_bytes)}", v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
-            vrule(mut v, "bsep", 14.0)
-            pill_btn(mut v, "b-start", "Start", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("start"))
-            pill_btn(mut v, "b-pause", "Pause", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("pause"))
+            vrule(mut v, "bsep", .Fixed(14.0))
+            let can = abilities(s)
+            pill_btn(mut v, "b-start", "Resume", .Hug, CONTROL_H, PANEL, INK1, BORDER_STRONG, .Command("start"), can.resume)
+            pill_btn(mut v, "b-pause", "Pause", .Hug, CONTROL_H, PANEL, INK1, BORDER_STRONG, .Command("pause"), can.pause)
             let seed_op = seed_command(s)
-            if !seed_op.is_empty() {
-                pill_btn(mut v, "b-seed", if seed_op == "seed-stop" { "Stop Seeding" } else { "Start Seeding" }, .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command(seed_op.clone()))
-            }
-            pill_btn(mut v, "b-verify", "Verify", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("verify"))
-            pill_btn(mut v, "b-drop", "Remove…", .Hug, 28.0, PANEL, INK1, BORDER_STRONG, .Command("remove"))
+            pill_btn(mut v, "b-seed", seed_label(seed_op), .Fixed(110.0), CONTROL_H, PANEL, INK1, BORDER_STRONG, .Command(seed_op.clone()), !seed_op.is_empty())
+            pill_btn(mut v, "b-verify", "Verify", .Hug, CONTROL_H, PANEL, INK1, BORDER_STRONG, .Command("verify"), can.verify)
+            pill_btn(mut v, "b-drop", "Remove…", .Hug, CONTROL_H, PANEL, INK1, BORDER_STRONG, .Command("remove"))
             space(mut v)
-            pill_btn(mut v, "b-clear", "Clear", .Hug, 28.0, PANEL, INK2, BORDER_STRONG, .Command("clear-sel"))
+            pill_btn(mut v, "b-clear", "Clear", .Hug, CONTROL_H, PANEL, INK2, BORDER_STRONG, .Command("clear-sel"))
         }
         rule(mut v, "bulk-rule", BLUE)
         return
@@ -98,8 +93,8 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
     let order: Vec<u64> = [0, 6, 1, 4, 2, 3, 5]
     let names: Vec<str> = if v.width() < 1100.0 { ["All", "Active", "Down", "Seed", "Paused", "Done", "Errors"] } else { ["All", "Active", "Downloading", "Seeding", "Paused", "Done", "Errors"] }
 
-    v.row("filter-bar", ui.Box { h: .Fixed(44.0), align: .Center, gap: CONTROL_GAP, style: strip_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
-        let filters = SegmentStyle { height: 28.0, pad: filter_pad, idle_ink: INK2 }
+    v.row("filter-bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: CONTROL_GAP, style: strip_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
+        let filters = SegmentStyle { pad: filter_pad, idle_ink: INK2 }
         segmented_control(mut v, "segments", order.len(), filters) { idx =>
             let fid = order[idx]
             Segment {
@@ -111,35 +106,31 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         // Tracker filter popover trigger (anchored to trigger's actual x)
         let tr_open = s.popover == "tracker"
         let tr_on = !s.tracker_filter.is_empty()
-        let tr_label = if tr_on { short_tracker(s.tracker_filter) } else { "All trackers" }
-        let tr_st = v.style(ui.Style {
-            radius: 6.0, bg: .Some(rgb(if tr_on { BLUE_SOFT } else { PANEL })),
-            hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
+        let tr_label = if tr_on { short_tracker(s.tracker_filter) } else { "All Trackers" }
+        let tr_st = ui.Style {
+            bg: .Some(rgb(if tr_on { BLUE_SOFT } else { PANEL })),
+            hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(pressed_under(if tr_on { BLUE } else { INK2 }))),
             border: .Some(rgb(if tr_on || tr_open { BLUE } else { BORDER_STRONG })), border_w: 1.0
-        })
-        v.row("tracker-pop", ui.Box { w: .Hug, h: .Fixed(28.0), align: .Center, gap: 6.0, style: tr_st }.with_pad_xy(10.0, 0.0)) { mut v =>
-            v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if v.width() < 1000.0 { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
-            icon(mut v, if tr_open { "chevron.up" } else { "chevron.down" }, 10.0, if tr_on { BLUE } else { INK2 })
         }
-        v.on_input { move event =>
-            if event.kind is .Down { button: .Left, .. } {
-                ui.Reply.Send(Action.OpenPopover { name: "tracker", x: event.rect.x, y: event.rect.y + event.rect.h + 4.0 })
-            } else { ui.Reply.Pass }
+        let near_x = v.width() * 0.48
+        dropdown_btn(mut v, "tracker-pop", Dropdown { popover: "tracker", label: "Tracker filter", value: tr_label.clone(), near_x, near_y: 85.0 }, tr_st) { mut v =>
+            v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if v.width() < 1000.0 { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
+            icon(mut v, if tr_open { "chevron.up" } else { "chevron.down" }, 10.0, if tr_on { BLUE } else { INK2 })
         }
 
         space(mut v)
 
         // Reserve room for the tracker selector at narrow widths.
-        let box_st = v.style(ui.Style { radius: 6.0, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0 })
+        let box_st = v.style(ui.Style { radius: RADIUS_CONTROL, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0 })
         v.row("search-wrap", ui.Box {
-            w: .Fixed(if v.width() < 1000.0 { 184.0 } else { 220.0 }), h: .Fixed(28.0), align: .Center,
+            w: .Fixed(if v.width() < 1000.0 { 184.0 } else { 220.0 }), h: .Fixed(CONTROL_H), align: .Center,
             style: box_st, pad: ui.Insets { left: 9.0, right: 2.0, top: 0.0, bottom: 0.0 }
         }) { mut v =>
             icon(mut v, "magnifyingglass", 12.0, INK3)
-            let bare = v.style(ui.Style { bg: .Some(rgb(BG)), radius: 5.0, caret_ink: .Some(rgb(ROSE)), ..font(13.0, ui.FACE_REGULAR, if s.query.is_empty() { INK3 } else { INK1 }) })
+            let bare = v.style(ui.Style { bg: .Some(rgb(BG)), radius: RADIUS_INNER, caret_ink: .Some(rgb(ROSE)), ..font(13.0, ui.FACE_REGULAR, if s.query.is_empty() { INK3 } else { INK1 }) })
             v.field("search", "Search transfers…", s.query, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move value => Action.Search(move value) }
             if !s.query.is_empty() {
-                icon_btn(mut v, "clear-q", "xmark.circle.fill", "Clear search", true, BG, SURFACE, INK3, .Command("clear-search"), 24.0)
+                icon_btn(mut v, "clear-q", "xmark.circle.fill", "Clear search", true, BG, SURFACE, INK3, .Command("clear-search"), 24.0, RADIUS_INNER)
             }
         }
     }
@@ -152,12 +143,19 @@ priv struct TableColumns {
     narrow: bool = false
     gap: f32 = CONTROL_GAP
     progress: f32 = 146.0
+    reading: f32 = 50.0
+    size: f32 = 80.0
+    down: f32 = 80.0
+    up: f32 = 76.0
+    peers: f32 = 62.0
+    eta: f32 = 66.0
     tracker: f32 = 112.0
     added: f32 = 62.0
+    menu: f32 = 20.0
 }
 
 priv fn table_columns(s: Desktop, width: f32) -> TableColumns {
-    if s.show_tracker && width < 1060.0 {
+    if s.show_tracker && width < WIDE_W {
         return TableColumns { narrow: true, gap: ITEM_GAP, progress: 104.0, tracker: 88.0, added: 54.0 }
     }
     TableColumns { narrow: width < 980.0 || (s.show_tracker && width < 1160.0) }
@@ -168,7 +166,7 @@ priv fn header_cell(mut v: ui.View<Action>, key: str, text: str, col: u64, s: De
     let asc = if col == 1 || col == 8 || col == 9 { !s.reverse } else { s.reverse }
     let arrow = if active { if asc { " ↑" } else { " ↓" } } else { "" }
     let st = v.style(ui.Style {
-        radius: 4.0, pad: ui.Insets.zero(),
+        radius: RADIUS_BADGE, pad: ui.Insets.zero(),
         color: .Some(rgb(if active { INK1 } else { INK3 })),
         text_align: .Some(align),
         font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, align),
@@ -179,14 +177,14 @@ priv fn header_cell(mut v: ui.View<Action>, key: str, text: str, col: u64, s: De
 
 priv fn table_header(s: Desktop, cols: TableColumns, mut v: ui.View<Action>) needs { Palette } {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
-    v.row("table-header", ui.Box { h: .Fixed(28.0), align: .Center, gap: cols.gap, style: st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
+    v.row("table-header", ui.Box { h: .Fixed(CONTROL_H), align: .Center, gap: cols.gap, style: st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
         header_cell(mut v, "h-name", "TRANSFER", 1, s, .Fill, .Left)
         header_cell(mut v, "h-prog", if cols.progress < 120.0 { "PROGRESS" } else { "PROGRESS / RATIO" }, 5, s, .Fixed(cols.progress), .Left)
-        header_cell(mut v, "h-size", "SIZE", 2, s, .Fixed(80.0), .Right)
-        header_cell(mut v, "h-down", "DOWN", 3, s, .Fixed(80.0), .Right)
-        header_cell(mut v, "h-up", "UP", 6, s, .Fixed(76.0), .Right)
-        header_cell(mut v, "h-peers", "PEERS", 7, s, .Fixed(62.0), .Right)
-        header_cell(mut v, "h-eta", "ETA", 8, s, .Fixed(66.0), .Right)
+        header_cell(mut v, "h-size", "SIZE", 2, s, .Fixed(cols.size), .Right)
+        header_cell(mut v, "h-down", "DOWN", 3, s, .Fixed(cols.down), .Right)
+        header_cell(mut v, "h-up", "UP", 6, s, .Fixed(cols.up), .Right)
+        header_cell(mut v, "h-peers", "PEERS", 7, s, .Fixed(cols.peers), .Right)
+        header_cell(mut v, "h-eta", "ETA", 8, s, .Fixed(cols.eta), .Right)
         if s.show_added {
             header_cell(mut v, "h-added", "ADDED", 0, s, .Fixed(cols.added), .Right)
         }
@@ -194,12 +192,7 @@ priv fn table_header(s: Desktop, cols: TableColumns, mut v: ui.View<Action>) nee
             header_cell(mut v, "h-tr", "TRACKER", 9, s, .Fixed(cols.tracker), .Right)
         }
         // Subtle column visibility menu trigger
-        let col_st = v.style(ui.Style {
-            text_align: .Some(.Center), radius: 4.0, pad: ui.Insets.zero(),
-            color: .Some(rgb(INK3)), font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
-            ..panel_button_style()
-        })
-        v.button_box("h-cols", "⋯", .Fixed(20.0), .Fixed(22.0), col_st, .HeaderMenu { x: v.width() - COLUMN_MENU_W - PANEL_INSET, y: 118.0 })
+        icon_btn(mut v, "h-cols", "ellipsis", "Optional Columns", true, PANEL, SURFACE, INK3, .HeaderMenu { x: v.width() - COLUMN_MENU_W - PANEL_INSET, y: 118.0 }, cols.menu, RADIUS_BADGE)
     }
     rule(mut v, "header-rule", BORDER_STRONG)
 }
@@ -251,30 +244,30 @@ priv fn make_row_styles(mut v: ui.View<Action>) -> RowStyles needs { Palette } {
         row_sel: v.style(ui.Style { bg: .Some(rgb(ROW_SEL)), hover_bg: .Some(rgb(ROW_SEL)) }),
         rail_clear: v.style(ui.Style {}),
         rail_sel: v.style(ui.Style { bg: .Some(rgb(BLUE)) }),
-        dot_rose: v.style(ui.Style { bg: .Some(rgb(ROSE)), radius: 3.0 }),
-        dot_green: v.style(ui.Style { bg: .Some(rgb(GREEN)), radius: 3.0 }),
-        dot_amber: v.style(ui.Style { bg: .Some(rgb(AMBER)), radius: 3.0 }),
-        dot_quiet: v.style(ui.Style { bg: .Some(rgb(BORDER_STRONG)), radius: 3.0 }),
-        dot_muted: v.style(ui.Style { bg: .Some(rgb(INK3)), radius: 3.0 }),
-        quick_btn: v.style(ui.Style { radius: 5.0, bg: .Some(rgb(SURFACE)) }),
+        dot_rose: v.style(ui.Style { bg: .Some(rgb(ROSE)), corners: .Capsule }),
+        dot_green: v.style(ui.Style { bg: .Some(rgb(GREEN)), corners: .Capsule }),
+        dot_amber: v.style(ui.Style { bg: .Some(rgb(AMBER)), corners: .Capsule }),
+        dot_quiet: v.style(ui.Style { bg: .Some(rgb(BORDER_STRONG)), corners: .Capsule }),
+        dot_muted: v.style(ui.Style { bg: .Some(rgb(INK3)), corners: .Capsule }),
+        quick_btn: v.style(ui.Style { radius: RADIUS_INNER, bg: .Some(rgb(SURFACE)) }),
         name_hidden: v.style(ui.Style { color: .Some(rgba(INK1, 0.0)), font: ui.Font.sized(1.0, ui.FACE_REGULAR) }),
         name_sel: v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)),
         name_active: v.style(font(13.0, ui.FACE_MEDIUM, INK1)),
         name_idle: v.style(font(13.0, ui.FACE_REGULAR, INK2)),
-        badge_amber_bg: v.style(ui.Style { radius: 4.0, bg: .Some(rgb(AMBER_SOFT)) }),
+        badge_amber_bg: v.style(ui.Style { radius: RADIUS_BADGE, bg: .Some(rgb(AMBER_SOFT)) }),
         badge_amber_txt: v.style(font(11.0, ui.FACE_MEDIUM, AMBER)),
-        badge_muted_bg: v.style(ui.Style { radius: 4.0, bg: .Some(rgb(SURFACE)) }),
+        badge_muted_bg: v.style(ui.Style { radius: RADIUS_BADGE, bg: .Some(rgb(SURFACE)) }),
         badge_muted_txt: v.style(font(11.0, ui.FACE_MEDIUM, INK3)),
         meta_left_ink3: v.style(font(11.0, ui.FACE_REGULAR, INK3)),
         meta_left_amber: v.style(font(11.0, ui.FACE_MEDIUM, AMBER)),
         meta_right_ink3: v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)),
-        track: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK)), radius: 2.0 }),
-        track_sel: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK_SEL)), radius: 2.0 }),
-        track_stalled: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK)), border: .Some(rgb(AMBER_SOFT)), border_w: 1.0, radius: 2.0 }),
-        fill_rose: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(ROSE)), radius: 2.0 }),
-        fill_green: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(GREEN)), radius: 2.0 }),
-        fill_amber: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(AMBER)), opacity: 0.65, radius: 2.0 }),
-        fill_muted: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(INK3)), opacity: 0.42, radius: 2.0 }),
+        track: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK)), corners: .Capsule }),
+        track_sel: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK_SEL)), corners: .Capsule }),
+        track_stalled: v.style(ui.Style { snap_children: true, bg: .Some(rgb(TRACK)), border: .Some(rgb(AMBER_SOFT)), border_w: 1.0, corners: .Capsule }),
+        fill_rose: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(ROSE)), corners: .Capsule }),
+        fill_green: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(GREEN)), corners: .Capsule }),
+        fill_amber: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(AMBER)), corners: .Capsule }),
+        fill_muted: v.style(ui.Style { transition: motion_transition(STANDARD_MOTION), bg: .Some(rgb(INK3)), opacity: 0.42, corners: .Capsule }),
         tnum_ink1_med: v.style(font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right)),
         tnum_ink2: v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Right)),
         tnum_ink3: v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)),
@@ -331,18 +324,18 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                 if can_toggle { v.on_click(.QuickToggle(row.key)) }
 
                 if s.prefs.compact {
-                    v.row("dense-name", ui.Box { w: .Fill, align: .Center, gap: 7.0 }) { mut v =>
-                        v.text_box("title", title(row), .Fill, .Fixed(18.0), name_st)
+                    v.row("dense-name", ui.Box { w: .Fill, align: .Center, gap: ITEM_GAP }) { mut v =>
+                        v.text_box("title", title(row), .Fill, .Fixed(LINE_H), name_st)
                         if row.failed {
-                            v.row("err-b", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
+                            v.row("err-b", ui.Box { w: .Hug, h: .Fixed(BADGE_H), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("err-t", if cols.narrow || row.status.len() > 24 { "Error" } else { row.status }, rs.badge_amber_txt)
                             }
                         } else if stalled {
-                            v.row("stl-b", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
+                            v.row("stl-b", ui.Box { w: .Hug, h: .Fixed(BADGE_H), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("stl-t", "Stalled", rs.badge_amber_txt)
                             }
                         } else if row.paused {
-                            v.row("pau-b", ui.Box { w: .Hug, h: .Fixed(18.0), align: .Center, style: rs.badge_muted_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
+                            v.row("pau-b", ui.Box { w: .Hug, h: .Fixed(BADGE_H), align: .Center, style: rs.badge_muted_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("pau-t", "Paused", rs.badge_muted_txt)
                             }
                         } else if !cols.narrow && row.file_done.len() > 1 {
@@ -351,70 +344,75 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                     }
                 } else {
                     v.col("std-name", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
-                        v.text_box("title", title(row), .Fill, .Fixed(18.0), name_st)
-                        v.text_box("sub", row.status, .Fill, .Fixed(15.0), if row.failed || stalled { rs.meta_left_amber } else { rs.meta_left_ink3 })
+                        v.text_box("title", title(row), .Fill, .Fixed(LINE_H), name_st)
+                        v.text_box("sub", row.status, .Fill, .Fixed(LINE_H_SMALL), if row.failed || stalled { rs.meta_left_amber } else { rs.meta_left_ink3 })
                     }
                 }
             }
 
             // Progress / Ratio column
             v.row("prog-cell", ui.Box { w: .Fixed(cols.progress), align: .Center, gap: ITEM_GAP }) { mut v =>
-                let bar_w = cols.progress - ITEM_GAP - 50.0
+                let fill_st = match state_color(row) {
+                    AMBER => rs.fill_amber
+                    GREEN => rs.fill_green
+                    ROSE => rs.fill_rose
+                    _ => rs.fill_muted
+                }
+                let bar_w = cols.progress - ITEM_GAP - cols.reading
                 if done_mode {
                     let target = if row.ratio > 0 { row.ratio } else if s.prefs.ratio > 0 { s.prefs.ratio } else { 100 }
                     let ratio_pct = std.num.min(100, row.sent * 100 / std.num.max(1, row.done) * 100 / std.num.max(1, target))
                     let fill_w = bar_w * ratio_pct.to_f64().to_f32() / 100.0
                     v.row("rtrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else { rs.track } }) { mut v =>
-                        v.rect("rfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: if row.seeding { rs.fill_green } else { rs.fill_muted } })
+                        v.rect("rfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: fill_st })
                         if Palette.motion() { v.spring_size() }
                     }
-                    v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(50.0), .Fixed(18.0), if row.seeding { rs.tnum_ink1_med } else { rs.tnum_ink3 })
+                    v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(cols.reading), .Fixed(LINE_H), if row.seeding { rs.tnum_ink1_med } else { rs.tnum_ink3 })
                 } else {
                     let pct = if row.total == 0 { 0u64 } else { std.num.min(100, row.done * 100 / row.total) }
                     let fill_w = bar_w * pct.to_f64().to_f32() / 100.0
-                    let f_st = if row.failed || stalled { rs.fill_amber } else if row.paused { rs.fill_muted } else { rs.fill_rose }
                     let p_st = if live_down { rs.tnum_ink1_med } else if row.paused { rs.tnum_ink3 } else { rs.tnum_ink2 }
                     v.row("ptrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else if stalled { rs.track_stalled } else { rs.track } }) { mut v =>
-                        v.rect("pfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: f_st })
+                        v.rect("pfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: fill_st })
                         if Palette.motion() { v.spring_size() }
                     }
-                    v.text_box("ptxt", "$pct%", .Fixed(50.0), .Fixed(18.0), p_st)
+                    v.text_box("ptxt", "$pct%", .Fixed(cols.reading), .Fixed(LINE_H), p_st)
                 }
             }
 
-            // Size (80px)
+            // Size
             let sz_text = if row.total > 0 { amount(row.total) } else { "—" }
-            v.text_box("size", sz_text, .Fixed(80.0), .Fixed(18.0), if row.total == 0 { rs.tnum_ink4 } else if quiet { rs.tnum_ink3 } else { rs.tnum_ink2 })
+            v.text_box("size", sz_text, .Fixed(cols.size), .Fixed(LINE_H), if row.total == 0 { rs.tnum_ink4 } else if quiet { rs.tnum_ink3 } else { rs.tnum_ink2 })
 
-            // Down (80px)
-            v.text_box("down", rate_short(row.rate), .Fixed(80.0), .Fixed(18.0), if live_down { rs.tnum_rose_semi } else { rs.tnum_ink4 })
+            // Down
+            v.text_box("down", rate_short(row.rate), .Fixed(cols.down), .Fixed(LINE_H), if live_down { rs.tnum_rose_semi } else { rs.tnum_ink4 })
 
-            // Up (76px)
-            v.text_box("up", rate_short(row.upload), .Fixed(76.0), .Fixed(18.0), if live_up { rs.tnum_green_med } else { rs.tnum_ink4 })
+            // Up
+            v.text_box("up", rate_short(row.upload), .Fixed(cols.up), .Fixed(LINE_H), if live_up { rs.tnum_green_med } else { rs.tnum_ink4 })
 
-            // Peers: connected/discovered (62px)
+            // Peers: connected/discovered
             let disc = row.endpoints.len()
             let peers_txt = if row.peers == 0 && disc == 0 { "—" } else { "${row.peers}/$disc" }
             let peers_st = if row.peers > 0 { rs.tnum_ink2 } else if disc > 0 { rs.tnum_ink3 } else { rs.tnum_ink4 }
-            v.text_box("peers", peers_txt, .Fixed(62.0), .Fixed(18.0), peers_st)
+            v.text_box("peers", peers_txt, .Fixed(cols.peers), .Fixed(LINE_H), peers_st)
 
-            // ETA (66px)
+            // ETA
             let eta_txt = if stalled { "—" } else { eta(row) }
             let eta_st = if live_down { rs.tnum_ink1_med } else { rs.tnum_ink4 }
-            v.text_box("eta", eta_txt, .Fixed(66.0), .Fixed(18.0), eta_st)
+            v.text_box("eta", eta_txt, .Fixed(cols.eta), .Fixed(LINE_H), eta_st)
 
             // Optional Added
             if s.show_added {
-                v.text_box("added", age_label(row.added, s.now_sec), .Fixed(cols.added), .Fixed(15.0), rs.meta_right_ink3)
+                v.text_box("added", age_label(row.added, s.now_sec), .Fixed(cols.added), .Fixed(LINE_H_SMALL), rs.meta_right_ink3)
             }
 
             // Optional Tracker
             if s.show_tracker {
-                v.text_box("tr", short_tracker(row_tracker(row)), .Fixed(cols.tracker), .Fixed(15.0), rs.meta_right_ink3)
+                v.text_box("tr", short_tracker(row_tracker(row)), .Fixed(cols.tracker), .Fixed(LINE_H_SMALL), rs.meta_right_ink3)
             }
 
             // Spacer matching header ⋯ button
-            v.spacer("tail", .Fixed(20.0), .Fixed(1.0))
+            v.spacer("tail", .Fixed(cols.menu), .Fixed(1.0))
         }
         v.on_input { move event =>
             if event.kind is .Down { button, clicks } && (button == .Left || button == .Right) {
@@ -435,9 +433,9 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
 
 priv fn empty_view(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let card_st = v.style(ui.Style {
-        radius: 12.0, bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0
+        radius: RADIUS_DIALOG, bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0
     })
-    let badge_st = v.style(ui.Style { radius: 10.0, bg: .Some(rgb(ROSE_SOFT)) })
+    let badge_st = v.style(ui.Style { radius: RADIUS_POPOVER, bg: .Some(rgb(ROSE_SOFT)) })
     v.col("empty-wrap", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
         if s.rows.is_empty() {
             v.col("empty-card", ui.Box { w: .Fixed(460.0), align: .Center, gap: 12.0, style: card_st }.with_pad_all(28.0)) { mut v =>
@@ -446,16 +444,16 @@ priv fn empty_view(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
                 v.text("empty-title", "No transfers yet", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                 v.text("empty-sub", "Drop a .torrent file anywhere, or paste a magnet link.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
-                v.row("empty-acts", ui.Box { w: .Hug, gap: ITEM_GAP }.with_pad_xy(0.0, 4.0)) { mut v =>
-                    icon_btn(mut v, "e-new", "plus", "Add Magnet", false, ROSE, ROSE_HOVER, ROSE_INK, .Command("new"))
-                    pill_btn(mut v, "e-open", "Open Torrent…", .Hug, 28.0, SURFACE, INK1, 0, .Command("open"))
+                v.row("empty-acts", ui.Box { w: .Hug, gap: CONTROL_GAP }.with_pad_xy(0.0, TEXT_GAP)) { mut v =>
+                    icon_btn(mut v, "e-new", "plus", "Add Magnet…", false, ROSE_FILL, ROSE_HOVER, ROSE_INK, .Command("new"))
+                    pill_btn(mut v, "e-open", "Open Torrent…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("open"))
                 }
             }
         } else {
             v.col("no-match", ui.Box { w: .Hug, align: .Center, gap: ITEM_GAP }) { mut v =>
                 v.text("nm-t", "No matching transfers", v.style(font(16.0, ui.FACE_SEMIBOLD, INK2)))
                 v.text("nm-s", "Clear the search query or switch category filters.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
-                pill_btn(mut v, "nm-clr", "Clear filters", .Hug, 28.0, SURFACE, INK1, 0, .Command("clear-filters"))
+                pill_btn(mut v, "nm-clr", "Clear Filters", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("clear-filters"))
             }
         }
     }
@@ -478,11 +476,11 @@ priv fn footer(s: Desktop, mut v: ui.View<Action>, vis_count: u64, vis_bytes: u6
         }
         space(mut v)
         let dht_st = v.style(ui.Style {
-            radius: 4.0, pad: ui.Insets.xy(6.0, 0.0),
+            radius: RADIUS_BADGE, pad: ui.Insets.xy(6.0, 0.0),
             color: .Some(rgb(if s.prefs.dht { INK2 } else { INK3 })), font: ui.Font.sized(11.0, ui.FACE_MEDIUM),
             ..panel_button_style()
         })
-        v.button_box("f-dht", if s.prefs.dht { "DHT on" } else { "DHT off" }, .Hug, .Fixed(20.0), dht_st, .Command("dht"))
+        v.button_box("f-dht", if s.prefs.dht { "DHT On" } else { "DHT Off" }, .Hug, .Fixed(20.0), dht_st, .Command("dht"))
         v.text("f-sep", "·", v.style(font(11.0, ui.FACE_REGULAR, INK4)))
         let proto = if s.prefs.encrypted { "MSE" } else { "TCP/uTP" }
         v.text("f-port", "Port ${s.prefs.port} · $proto", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
@@ -749,7 +747,7 @@ test "icon-only controls keep names for screen readers" {
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     let base = ui.Id.root().child("root").child("deck-app")
     let strip = base.child("top-strip")
-    assert scene.a11y.speak(strip.child("inspect").child("action")).starts_with("Inspector")
+    assert scene.a11y.speak(strip.child("inspect").child("action")).starts_with("Toggle Inspector")
     assert scene.a11y.speak(strip.child("settings-btn").child("action")).starts_with("Settings")
     assert scene.a11y.speak(base.child("filter-bar").child("search-wrap").child("clear-q").child("action")).starts_with("Clear search")
     let row = base.child("transfers").index(s.rows[visible(s)[0]].key).child("row")
@@ -808,4 +806,197 @@ test "clearing search keeps the field in place and ready for typing" {
             assert s.query == "debian"
         }
     }
+}
+
+test "switches and dropdowns tell screen readers their name and state" {
+    let sh = ui.Window.headless(.Dark)
+    let s = showcase_state("settings")
+    let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let body = ui.Id.root().child("root").child("settings-modal").child("m-center").child("m-mid").child("m-card").child("set-body")
+    let on = scene.a11y.speak(body.child("tg-seed").child("sw").child("action"))
+    let off = scene.a11y.speak(body.child("tg-note").child("sw").child("action"))
+    assert on.starts_with("Auto-seed completed transfers") && on.contains("checked")
+    assert off.starts_with("Completion notifications") && !off.contains("checked")
+
+    let t = showcase_state("default")
+    let deck = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let _ = deck.step_with(t, mut sh, ui.OutlineText {}, draw)
+    let app = ui.Id.root().child("root").child("deck-app")
+    let caps = deck.a11y.speak(app.child("top-strip").child("bw-pill").child("action"))
+    let filter = deck.a11y.speak(app.child("filter-bar").child("tracker-pop").child("action"))
+    assert caps == "Bandwidth limits, button, Down 28.4 MiB/s, up 7.6 MiB/s"
+    assert filter == "Tracker filter, button, All Trackers"
+}
+
+test "dropdowns open below the button from the pointer and the keyboard" {
+    provide { std.sys.Host, Cocoa } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let app = ui.Id.root().child("root").child("deck-app")
+        for bandwidth in [true, false] {
+            let s = showcase_state("default")
+            let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+            let sh = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let target = if bandwidth { app.child("top-strip").child("bw-pill") } else { app.child("filter-bar").child("tracker-pop") }
+            let name = if bandwidth { "bw" } else { "tracker" }
+            let .Some(rect) = scene.rect_of(target) else { assert false; return }
+            assert rect.h == CONTROL_H
+            let x = rect.x + rect.w / 2.0
+            let y = rect.y + rect.h / 2.0
+            let press: Vec<ui.Input> = [.Down { x, y }, .Up { x, y }]
+            // Tab reaches the button within a few stops, then Enter opens it.
+            let tab: ui.Input = .Key { key: .Tab }
+            let enter: Vec<ui.Input> = [.Key { key: .Enter }]
+            for keyboard in [false, true] {
+                act(mut s, .Command("close"), jobs, live)
+                s.menu_x = 0.0
+                scene.invalidate()
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                let tabs = 0u64
+                while keyboard && tabs < 40 && scene.focused() != target.child("action") {
+                    tabs += 1
+                    scene.input_with(mut s, tab, draw, { mut _state, move _msg, move cmds => cmds })
+                    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                }
+                for ev in if keyboard { enter } else { press } {
+                    scene.input_with(mut s, ev, draw, { mut state, move msg, move cmds =>
+                        act(mut state, move msg, jobs, live)
+                        cmds
+                    })
+                    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                    assert s.popover == name
+                    assert s.menu_x == rect.x && s.menu_y == rect.y + rect.h + 4.0
+                }
+            }
+        }
+    }
+}
+
+test "actions that cannot apply are disabled in the bulk bar and inspector" {
+    provide { std.sys.Host, Cocoa } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let app = ui.Id.root().child("root").child("deck-app")
+        let s = showcase_state("bulk")
+        let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let bulk = app.child("bulk-bar")
+        assert scene.a11y.speak(bulk.child("b-start")).contains("dimmed")
+        assert scene.a11y.speak(bulk.child("b-verify")).contains("dimmed")
+        assert !scene.a11y.speak(bulk.child("b-pause")).contains("dimmed")
+
+        let one = showcase_state("default")
+        let deck = ui.Scene.open<Action>(256, 1180.0, 740.0)
+        let _ = deck.step_with(one, mut sh, ui.OutlineText {}, draw)
+        let right = app.child("deck-reveal").child("deck").child("deck-single").child("dk-right")
+        let find = right.child("dr-1").child("a-find")
+        assert deck.a11y.speak(find).contains("dimmed")
+        assert deck.a11y.speak(right.child("dr-2").child("a-mv")).contains("dimmed")
+        let .Some(rect) = deck.rect_of(find) else { assert false; return }
+        let x = rect.x + rect.w / 2.0
+        let y = rect.y + rect.h / 2.0
+        let events: Vec<ui.Input> = [.Down { x, y }, .Up { x, y }]
+        for ev in events {
+            deck.input_with(mut one, ev, draw, { mut state, move msg, move cmds =>
+                act(mut state, move msg, jobs, live)
+                cmds
+            })
+        }
+        assert one.hint.is_empty()
+    }
+}
+
+test "menus and fields tell screen readers their name and state" {
+    let sh = ui.Window.headless(.Dark)
+    let root = ui.Id.root().child("root")
+    let s = showcase_state("default")
+    let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(root.child("deck-app").child("table-header").child("h-cols").child("action")) == "Optional Columns, button"
+
+    let host = tracker_counts(s)[0].0.clone()
+    s.tracker_filter = host.clone()
+    s.popover = "tracker"
+    let trackers = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let _ = trackers.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let card = root.child("tracker-pop").child("pop-pos").child("pop-row").child("pop-card")
+    let first = trackers.a11y.speak(card.child("tr-list").child("tr-0"))
+    assert first.starts_with(host) && first.contains("selected")
+    assert !trackers.a11y.speak(card.child("tr-all")).contains("selected")
+
+    let t = showcase_state("columns")
+    let columns = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let _ = columns.step_with(t, mut sh, ui.OutlineText {}, draw)
+    let menu = root.child("col-pop").child("pop-pos").child("pop-row").child("pop-card")
+    assert columns.a11y.speak(menu.child("cm-add")) == "button, Added Date, checked"
+    assert columns.a11y.speak(menu.child("cm-tr")) == "button, Tracker Host, off"
+
+    let u = showcase_state("new")
+    let adding = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let _ = adding.step_with(u, mut sh, ui.OutlineText {}, draw)
+    let body = root.child("add-modal").child("m-center").child("m-mid").child("m-card").child("add-body")
+    assert adding.a11y.speak(body.child("input")).starts_with("Magnet link, text field")
+    assert adding.a11y.speak(body.child("add-dest").child("dir")).starts_with("Download folder, text field")
+}
+
+test "bulk and inspector buttons keep their places when seeding does not apply" {
+    let sh = ui.Window.headless(.Dark)
+    let app = ui.Id.root().child("root").child("deck-app")
+    let bar = app.child("bulk-bar")
+    let right = app.child("deck-reveal").child("deck").child("deck-multi").child("m-right").child("mr-2")
+    let s = showcase_state("bulk")
+    let moved: Vec<f32> = []
+    for seeding in [false, true] {
+        // Pair the first download with a second one, then with a seeding transfer.
+        s.selected = [s.rows[0].token.clone()]
+        for r in s.rows {
+            if s.selected.len() == 1 && r.token != s.rows[0].token && r.seeding == seeding { s.selected.push(r.token.clone()) }
+        }
+        let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert scene.a11y.speak(bar.child("b-seed")).contains("dimmed") != seeding
+        assert scene.a11y.speak(right.child("ma-seed")).contains("dimmed") != seeding
+        let .Some(seed) = scene.rect_of(bar.child("b-seed")) else { assert false; return }
+        let .Some(verify) = scene.rect_of(bar.child("b-verify")) else { assert false; return }
+        let .Some(remove) = scene.rect_of(right.child("ma-rem")) else { assert false; return }
+        moved.push(verify.x - seed.x)
+        moved.push(remove.x)
+        moved.push(remove.w)
+    }
+    for i in 0..3 { assert moved[i] == moved[i + 3] }
+}
+
+test "update buttons are disabled while they are busy" {
+    let sh = ui.Window.headless(.Dark)
+    let root = ui.Id.root().child("root")
+    for busy in [false, true] {
+        let s = showcase_state("update")
+        if busy { s.updater.phase = "installing" }
+        let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let go = root.child("update-modal").child("m-center").child("m-mid").child("m-card").child("up-foot").child("up-go")
+        assert scene.a11y.speak(go).contains("dimmed") == busy
+
+        let t = showcase_state("settings")
+        if busy { t.updater.phase = "checking" }
+        let prefs = ui.Scene.open<Action>(256, 1180.0, 740.0)
+        let _ = prefs.step_with(t, mut sh, ui.OutlineText {}, draw)
+        let check = root.child("settings-modal").child("m-center").child("m-mid").child("m-card").child("set-body").child("upd-row").child("upd-chk")
+        assert prefs.a11y.speak(check).contains("dimmed") == busy
+    }
+}
+
+test "toasts tell confirmations apart from problems" {
+    let s = Desktop {}
+    notify(mut s, "Download limit removed.")
+    assert s.hint == s.confirmation
+    s.hint = "Select a transfer first."
+    assert s.hint != s.confirmation
 }

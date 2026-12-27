@@ -5,6 +5,39 @@ priv const DIALOG_INSET: f32 = 22.0
 priv const SECTION_GAP: f32 = 16.0
 priv const CONTROL_GAP: f32 = 10.0
 priv const ITEM_GAP: f32 = 8.0
+priv const ICON_GAP: f32 = 6.0
+priv const TEXT_GAP: f32 = 4.0
+
+// Buttons, fields and segmented controls share one height so neighbors line up.
+priv const CONTROL_H: f32 = 28.0
+priv const BAR_H: f32 = 44.0
+priv const BADGE_H: f32 = 18.0
+// Line heights for 13 and 11 pt text.
+priv const LINE_H: f32 = 18.0
+priv const LINE_H_SMALL: f32 = 15.0
+// From this window width the inspector and table have room for optional details.
+priv const WIDE_W: f32 = 1060.0
+priv const SETTING_LABEL_W: f32 = 174.0
+priv const INSPECTOR_CHART_W: f32 = 280.0
+priv const INSPECTOR_ACTIONS_W: f32 = 240.0
+
+// Bars, dots and switches use the Capsule corner shape instead of a radius.
+priv const RADIUS_BADGE: f32 = 4.0
+priv const RADIUS_INNER: f32 = 5.0
+priv const RADIUS_CONTROL: f32 = 7.0
+priv const RADIUS_POPOVER: f32 = 10.0
+priv const RADIUS_DIALOG: f32 = 12.0
+
+@derive(Copy)
+priv struct Shadow {
+    blur: f32
+    dy: f32
+    alpha: f32
+}
+
+priv const SHADOW_TOAST: Shadow = Shadow { blur: 16.0, dy: 6.0, alpha: 0.40 }
+priv const SHADOW_POPOVER: Shadow = Shadow { blur: 20.0, dy: 8.0, alpha: 0.42 }
+priv const SHADOW_DIALOG: Shadow = Shadow { blur: 28.0, dy: 10.0, alpha: 0.48 }
 
 // Telemetry Deck palette tokens (Dark values; Light mapped 1-to-1 in Palette.Display)
 priv const BG: u32 = 0x0c0e12
@@ -30,9 +63,11 @@ priv const INK3: u32 = 0x8792a8
 priv const INK4: u32 = 0x59657a
 
 // Semantic Accents
-priv const ROSE: u32 = 0xff4d5a
-priv const ROSE_HOVER: u32 = 0xff6b76
-priv const ROSE_PRESS: u32 = 0xe03445
+priv const ROSE: u32 = 0xff5663
+// Primary button fills. Deeper than ROSE so ROSE_INK text stays readable in every state.
+priv const ROSE_FILL: u32 = 0xdf2a3c
+priv const ROSE_HOVER: u32 = 0xce1f31
+priv const ROSE_PRESS: u32 = 0xb81c2c
 priv const ROSE_SOFT: u32 = 0x2b171d
 priv const ROSE_INK: u32 = 0xffffff
 priv const GREEN: u32 = 0x2ee59d
@@ -73,17 +108,18 @@ pub layer Palette.Display(move light: bool, move reduced: bool): Palette {
             0x2c3446 => 0xcad3e2,
             0xf0f3f9 => 0x101521,
             0xa4aec2 => 0x465066,
-            0x8792a8 => 0x606d82,
+            0x8792a8 => 0x596578,
             0x59657a => 0x7b8699,
-            0xff4d5a => 0xdc2645,
-            0xff6b76 => 0xe83b58,
-            0xe03445 => 0xbf1c38,
+            0xff5663 => 0xc21c39,
+            0xdf2a3c => 0xdc2645,
+            0xce1f31 => 0xc9203d,
+            0xb81c2c => 0xaf1933,
             0x2b171d => 0xfde8ec,
-            0x2ee59d => 0x0b8759,
+            0x2ee59d => 0x09734c,
             0x122923 => 0xe4f7ef,
-            0x56b4ff => 0x1a6cd6,
+            0x56b4ff => 0x1760be,
             0x142233 => 0xe7f1fc,
-            0xf5a524 => 0xc46c0a,
+            0xf5a524 => 0x965307,
             0x292114 => 0xfdf3e2,
             _ => value
         }
@@ -104,6 +140,14 @@ priv fn overlay_opacity(mut v: ui.View<Action>, key: str, visible: bool) -> f32 
 priv fn rgb(hex: u32) -> ui.Color needs { Palette } { ui.Color.from_rgb(Palette.color(hex), 1.0) }
 
 priv fn rgba(hex: u32, alpha: f32) -> ui.Color needs { Palette } { ui.Color.from_rgb(Palette.color(hex), alpha) }
+
+// The shared look of everything that floats above the workspace.
+priv fn floating_style(radius: f32, shadow: Shadow) -> ui.Style needs { Palette } {
+    ui.Style {
+        radius, bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
+        shadow_blur: shadow.blur, shadow_dy: shadow.dy, shadow_alpha: shadow.alpha
+    }
+}
 
 priv fn font(size: f32, weight: u8, color: u32) -> ui.Style needs { Palette } {
     ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, weight) }
@@ -174,5 +218,41 @@ test "font_tnum keeps macOS face slots valid so layout never under-measures semi
         assert !reg.font.tabular_digits && reg.font.face == ui.FACE_TABULAR_MONO
         assert !med.font.tabular_digits && med.font.face == ui.FACE_MEDIUM
         assert !semi.font.tabular_digits && semi.font.face == ui.FACE_SEMIBOLD
+    }
+}
+
+priv fn luminance(hex: u32) -> f64 {
+    let total: f64 = 0.0
+    let parts: Vec<(u32, f64)> = [(16, 0.2126), (8, 0.7152), (0, 0.0722)]
+    for part in parts {
+        let c = ((hex >> part.0) & 255).to_u64().to_f64() / 255.0
+        let linear = if c <= 0.03928 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+        total += linear * part.1
+    }
+    total
+}
+
+test "text stays readable on every background it is drawn on, in both themes" {
+    let pairs: Vec<(u32, Vec<u32>)> = [
+        (INK1, [BG, PANEL, STRIP, SURFACE, SURFACE_HOVER, BORDER_STRONG, ROW_ALT, ROW_HOVER, ROW_SEL, SEG_SEL]),
+        (INK2, [BG, PANEL, STRIP, SURFACE, SURFACE_HOVER, BORDER_STRONG, TRACK, ROW_ALT, ROW_HOVER, ROW_SEL, SEG_BG, SEG_SEL]),
+        (INK3, [BG, PANEL, STRIP, SURFACE, SURFACE_HOVER, ROW_ALT, ROW_HOVER, ROW_SEL, SEG_BG, BLUE_SOFT]),
+        (ROSE, [BG, PANEL, SURFACE, SURFACE_HOVER, ROW_ALT, ROW_HOVER, ROW_SEL, ROSE_SOFT]),
+        (GREEN, [BG, PANEL, SURFACE, ROW_ALT, ROW_HOVER, ROW_SEL, GREEN_SOFT, SURFACE_HOVER]),
+        (BLUE, [PANEL, SURFACE, SURFACE_HOVER, BLUE_SOFT]),
+        (AMBER, [BG, PANEL, SURFACE, SURFACE_HOVER, ROW_ALT, ROW_HOVER, ROW_SEL, SEG_BG, AMBER_SOFT]),
+        (ROSE_INK, [ROSE_FILL, ROSE_HOVER, ROSE_PRESS])
+    ]
+    for light in [false, true] {
+        provide { Palette.Display(light, false) } {
+            for pair in pairs {
+                let ink = luminance(Palette.color(pair.0))
+                for back in pair.1 {
+                    let behind = luminance(Palette.color(back))
+                    let ratio = (std.num.max(ink, behind) + 0.05) / (std.num.min(ink, behind) + 0.05)
+                    assert ratio >= 4.5
+                }
+            }
+        }
     }
 }

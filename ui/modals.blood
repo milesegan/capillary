@@ -8,9 +8,8 @@ priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, bo
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgba(BG, 0.72)), opacity: alpha })
     let back_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let card_st = v.style(ui.Style {
-        overlay: true, blocks_input: true, radius: 12.0,
-        bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
-        shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: 0.48, clip_children: true
+        overlay: true, blocks_input: true, clip_children: true,
+        ..floating_style(RADIUS_DIALOG, SHADOW_DIALOG)
     })
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
         v.rect("m-backdrop", ui.Box { w: .Fill, h: .Fill, style: back_st })
@@ -32,21 +31,21 @@ priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, bo
 
 priv fn setting(mut v: ui.View<Action>, name: str, key: str, value: str) needs { Palette } {
     v.row(key, ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
-        v.text_box("title", name, .Fixed(174.0), .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
-        let spec = input_style(mut v, 28.0)
+        form_label(mut v, "title", name, .Fixed(SETTING_LABEL_W))
+        let spec = input_style(mut v, CONTROL_H, value.is_empty())
         v.field("setting", name, value, spec) { move text => Action.Change { field: key.clone(), value: move text } }
     }
 }
 
 priv fn toggle_row(mut v: ui.View<Action>, key: str, label_txt: str, sub_txt: str, on: bool, active_col: u32, op: str) needs { Palette } {
     v.row(key, ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
-        v.col("lbls", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-            v.text("l", label_txt, v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+        v.col("lbls", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
+            form_label(mut v, "l", label_txt, .Fill)
             if !sub_txt.is_empty() {
                 v.text("s", sub_txt, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
             }
         }
-        toggle_pill(mut v, "sw", on, active_col, .Command(op.clone()))
+        toggle_pill(mut v, "sw", label_txt, on, active_col, .Command(op.clone()))
     }
 }
 
@@ -61,16 +60,16 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         segmented_control(mut v, "set-tabs", tabs.len(), SegmentStyle { pad: 12.0 }) { i =>
             Segment { label: tabs[i].clone(), selected: s.settings_tab == i, action: .SettingsTab(i) }
         }
-        pill_btn(mut v, "save", "Done", .Hug, 28.0, SURFACE, INK1, 0, .Command("save"))
+        pill_btn(mut v, "save", "Done", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("save"))
     }
     rule(mut v, "set-rule", BORDER)
 
     v.scroll("set-body", ui.Box { h: .Fixed(394.0), gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
         if s.settings_tab == 0 {
             v.row("def-dir", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
-                v.text_box("dl", "Default download folder", .Fixed(174.0), .Fixed(18.0), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
-                v.field("folder", "Download folder", p.folder, input_style(mut v, 28.0)) { move text => Action.Change { field: "folder", value: move text } }
-                pill_btn(mut v, "b-def", "Choose…", .Hug, 28.0, SURFACE, INK1, 0, .Command("browse-default"))
+                form_label(mut v, "dl", "Default download folder", .Fixed(SETTING_LABEL_W))
+                v.field("folder", "Download folder", p.folder, input_style(mut v, CONTROL_H, p.folder.is_empty())) { move text => Action.Change { field: "folder", value: move text } }
+                pill_btn(mut v, "b-def", "Choose…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("browse-default"))
             }
             toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files while Perfusion runs. A limit of 0 below means no limit.", p.seed, BLUE, "seed")
             toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, BLUE, "notify")
@@ -93,14 +92,15 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 } else {
                     "Signed updates via GitHub Releases"
                 }
-                v.col("upd-info", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                v.col("upd-info", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("upd-ver", "Perfusion v$APP_VERSION", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
-                    v.text_box("upd-st", upd_sub, .Fill, .Fixed(15.0), v.style(font(11.0, ui.FACE_REGULAR, if s.updater.phase == "available" { BLUE } else if s.updater.phase == "error" { AMBER } else { INK3 })))
+                    v.text_box("upd-st", upd_sub, .Fill, .Fixed(LINE_H_SMALL), v.style(font(11.0, ui.FACE_REGULAR, if s.updater.phase == "available" { BLUE } else if s.updater.phase == "error" { AMBER } else { INK3 })))
                 }
                 if !s.updater.available_version.is_empty() && s.updater.phase != "checking" && s.updater.phase != "installing" {
-                    pill_btn(mut v, "upd-view", "View Update…", .Hug, 28.0, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
+                    pill_btn(mut v, "upd-view", "View Update…", .Hug, CONTROL_H, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
                 } else {
-                    pill_btn(mut v, "upd-chk", if s.updater.phase == "checking" { "Checking…" } else if s.updater.phase == "installing" { "Installing…" } else { "Check Now" }, .Hug, 28.0, SURFACE, INK1, 0, .Command("check-update"))
+                    let busy = s.updater.phase == "checking" || s.updater.phase == "installing"
+                    pill_btn(mut v, "upd-chk", if s.updater.phase == "checking" { "Checking…" } else if s.updater.phase == "installing" { "Installing…" } else { "Check Now" }, .Fixed(92.0), CONTROL_H, SURFACE, INK1, 0, .Command("check-update"), !busy)
                 }
             }
         } else if s.settings_tab == 1 {
@@ -122,7 +122,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             v.text("net-note", "Leave NAT-PMP empty to disable port mapping. Network changes apply to new jobs.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else {
             v.row("ap-theme", ui.Box { align: .Center }) { mut v =>
-                v.text("th-l", "Theme", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                form_label(mut v, "th-l", "Theme", .Hug)
                 space(mut v)
                 let themes: Vec<str> = ["Dark", "Light", "System"]
                 let ops: Vec<str> = ["theme-dark", "theme-light", "theme-system"]
@@ -131,7 +131,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
             }
             v.row("ap-dens", ui.Box { align: .Center }) { mut v =>
-                v.text("dn-l", "Row density", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                form_label(mut v, "dn-l", "Row density", .Hug)
                 space(mut v)
                 segmented_control(mut v, "dn-seg", 2, SegmentStyle {}) { i =>
                     if i == 0 { Segment { label: "Compact", selected: p.compact, action: .Command("density-dense") } }
@@ -139,7 +139,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
             }
             rule(mut v, "ap-sep", BORDER)
-            v.text("ap-tip", "Click column headers to sort. Use ⋯ in the table header to toggle Added and Tracker columns.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text("ap-tip", "Click column headers to sort. Use ⋯ in the table header to show Added Date and Tracker Host.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         }
     }
 }
@@ -159,7 +159,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         }
         modal_shell(mut v, alpha, "update-modal", 540.0) { mut v =>
             v.row("up-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
-                v.col("up-titles", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                v.col("up-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("up-t", "Perfusion v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                     v.text("up-sub", "Installed: v$APP_VERSION  ·  Verified via SHA-256 + Apple Developer ID", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                 }
@@ -176,8 +176,8 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
             rule(mut v, "up-r2", BORDER)
             v.row("up-foot", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 space(mut v)
-                pill_btn(mut v, "up-later", "Later", .Hug, 28.0, SURFACE, INK2, 0, .Command("close"))
-                button(mut v, "up-go", if installing { "Installing…" } else { "Install & Restart" }, .Hug, true, .Command("install-update"))
+                pill_btn(mut v, "up-later", "Later", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
+                primary_btn(mut v, "up-go", if installing { "Installing…" } else { "Install & Restart" }, .Fixed(130.0), .Command("install-update"), !installing)
             }
         }
         return
@@ -189,8 +189,8 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
                 v.text_box("rm-desc", "Partial download data for unfinished transfers will be deleted. Completed files always remain on disk.", .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
                 v.row("rm-acts", ui.Box { gap: CONTROL_GAP, align: .Center }) { mut v =>
                     space(mut v)
-                    pill_btn(mut v, "rm-cancel", "Cancel", .Hug, 28.0, SURFACE, INK2, 0, .Command("close"))
-                    button(mut v, "confirm", "Remove", .Hug, true, .Command("confirm"))
+                    pill_btn(mut v, "rm-cancel", "Cancel", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
+                    primary_btn(mut v, "confirm", "Remove", .Hug, .Command("confirm"))
                 }
             }
         }
@@ -204,32 +204,32 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
         modal_shell(mut v, alpha, "review-modal", 640.0) { mut v =>
             v.row("rv-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
-                v.col("rv-titles", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                v.col("rv-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("rv-t", "Review Files", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                     if (try parse(s.draft.link)) is .Ok(m) {
-                        v.text_box("rv-hash", std.enc.hex_str(m.hash), .Fill, .Fixed(15.0), v.style(font_mono(11.0, INK3)))
+                        v.text_box("rv-hash", std.enc.hex_str(m.hash), .Fill, .Fixed(LINE_H_SMALL), v.style(font_mono(11.0, INK3)))
                     }
                 }
-                pill_btn(mut v, "rv-all", "Select all", .Hug, 28.0, SURFACE, INK2, 0, .Command("review-all"))
-                pill_btn(mut v, "rv-skip", "Skip optional", .Hug, 28.0, SURFACE, INK2, 0, .Command("review-skip"))
+                pill_btn(mut v, "rv-all", "Select All", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("review-all"))
+                pill_btn(mut v, "rv-skip", "Skip Optional", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("review-skip"))
             }
             rule(mut v, "rv-r1", BORDER)
-            v.scroll("rv-files", ui.Box { h: .Fixed(300.0), gap: ITEM_GAP }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
+            v.scroll("rv-files", ui.Box { h: .Fixed(300.0), gap: ITEM_GAP }.with_pad_xy(DIALOG_INSET - ITEM_GAP, SECTION_GAP)) { mut v =>
                 file_tree(s, s.draft, mut v)
             }
             rule(mut v, "rv-r2", BORDER)
             v.col("rv-foot", ui.Box { gap: SECTION_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
-                let spec = input_style(mut v, 28.0)
+                let spec = input_style(mut v, CONTROL_H, s.target.is_empty())
                 v.row("rv-dest", ui.Box { gap: CONTROL_GAP, align: .Center }) { mut v =>
-                    v.text("rv-to", "Save to", v.style(font(13.0, ui.FACE_MEDIUM, INK3)))
-                    v.field("dir", s.directory, s.target, spec) { move value => Action.Change { field: "dir", value: move value } }
-                    pill_btn(mut v, "browse", "Choose…", .Hug, 28.0, SURFACE, INK1, 0, .Command("browse"))
+                    form_label(mut v, "rv-to", "Save to", .Hug)
+                    v.field("dir", "Download folder", s.target, spec) { move value => Action.Change { field: "dir", value: move value } }
+                    pill_btn(mut v, "browse", "Choose…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("browse"))
                 }
                 v.row("rv-bottom", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                     let free_note = if s.free > 0 { "  ·  ${amount(s.free)} free" } else { "" }
-                    v.text_box("rv-sum", "Selected ${amount(sel_bytes)} / ${amount(s.draft.total)}$free_note", .Fill, .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
-                    pill_btn(mut v, "rv-cancel", "Cancel", .Hug, 28.0, SURFACE, INK2, 0, .Command("close"))
-                    button(mut v, "submit", "Start Download", .Hug, true, .Add)
+                    v.text_box("rv-sum", "Selected ${amount(sel_bytes)} / ${amount(s.draft.total)}$free_note", .Fill, .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
+                    pill_btn(mut v, "rv-cancel", "Cancel", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
+                    primary_btn(mut v, "submit", "Start Download", .Hug, .Add)
                 }
             }
         }
@@ -243,27 +243,27 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
             v.key(.Escape, ui.Mods {}, .Command("close"))
             v.key(.Enter, ui.Mods {}, .Add)
             v.row("add-head", ui.Box { align: .Center }) { mut v =>
-                v.text("add-t", if is_magnet { "Add Magnet Transfer" } else { "Open Torrent File" }, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                v.text("add-t", if is_magnet { "Add Magnet" } else { "Open Torrent File" }, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
             }
-            let spec = input_style(mut v, 34.0, s.input.is_empty())
-            v.field("input", if is_magnet { "magnet:?xt=urn:btih:…" } else { "Path to .torrent file" }, s.input, spec) { move x => Action.Edit(move x) }
-            let dspec = input_style(mut v, 30.0)
+            let spec = input_style(mut v, CONTROL_H, s.input.is_empty())
+            v.field("input", if is_magnet { "Magnet link" } else { "Path to .torrent file" }, s.input, spec) { move x => Action.Edit(move x) }
+            let dspec = input_style(mut v, CONTROL_H, s.target.is_empty())
             v.row("add-dest", ui.Box { gap: CONTROL_GAP, align: .Center }) { mut v =>
-                v.text("to", "Save to", v.style(font(13.0, ui.FACE_MEDIUM, INK3)))
-                v.field("dir", s.directory, s.target, dspec) { move value => Action.Change { field: "dir", value: move value } }
-                pill_btn(mut v, "browse", "Choose…", .Hug, 28.0, SURFACE, INK1, 0, .Command("browse"))
+                form_label(mut v, "to", "Save to", .Hug)
+                v.field("dir", "Download folder", s.target, dspec) { move value => Action.Change { field: "dir", value: move value } }
+                pill_btn(mut v, "browse", "Choose…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("browse"))
             }
             rule(mut v, "add-sep", BORDER)
             v.row("add-foot", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                 if is_magnet {
                     v.row("cf-wrap", ui.Box { w: .Hug, align: .Center, gap: CONTROL_GAP }) { mut v =>
-                        toggle_pill(mut v, "choose-files", s.choose_files, BLUE, .Command("choose-files"))
-                        v.text("cf-lbl", "Choose files first", v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+                        toggle_pill(mut v, "choose-files", "Choose files first", s.choose_files, BLUE, .Command("choose-files"))
+                        form_label(mut v, "cf-lbl", "Choose files first", .Hug)
                     }
                 }
                 space(mut v)
-                pill_btn(mut v, "add-cancel", "Cancel", .Hug, 28.0, SURFACE, INK2, 0, .Command("close"))
-                button(mut v, "add", if is_magnet { "Add Transfer" } else { "Review Files" }, .Hug, true, .Add)
+                pill_btn(mut v, "add-cancel", "Cancel", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
+                primary_btn(mut v, "add", if is_magnet { "Add Transfer" } else { "Review Files" }, .Hug, .Add)
             }
         }
     }

@@ -23,6 +23,12 @@ priv fn toast(mut s: Desktop, msg: str) {
     s.toast_until = std.num.max(1, s.now_sec) + 4
 }
 
+// Confirm something that worked, rather than report a problem.
+priv fn notify(mut s: Desktop, msg: str) {
+    s.confirmation = msg.clone()
+    toast(mut s, msg)
+}
+
 priv fn handle_ui(mut s: Desktop, move action: Action, mut cmds: ui.Cmds<Action>, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     let opening = s.panel != "new"
@@ -67,7 +73,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         .SetCap { upload, rate } => {
             if upload { s.prefs.up = rate } else { s.prefs.down = rate }
             let kind = if upload { "Upload" } else { "Download" }
-            toast(mut s, if rate == 0 { "$kind limit removed." } else { "$kind capped at ${rate_full(rate)}." })
+            notify(mut s, if rate == 0 { "$kind limit removed." } else { "$kind capped at ${rate_full(rate)}." })
             save_prefs(mut s)
             return
         },
@@ -338,8 +344,8 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         return
     }
     if op == "sched-toggle" {
-        if s.prefs.start == s.prefs.end { s.prefs.start = 21; s.prefs.end = 6; s.hint = "Scheduled cap enabled (21:00–06:00)." }
-        else { s.prefs.start = 0; s.prefs.end = 0; s.hint = "Scheduled cap disabled." }
+        if s.prefs.start == s.prefs.end { s.prefs.start = 21; s.prefs.end = 6; notify(mut s, "Scheduled cap enabled (21:00–06:00).") }
+        else { s.prefs.start = 0; s.prefs.end = 0; notify(mut s, "Scheduled cap disabled.") }
         return
     }
     if op == "browse" {
@@ -388,7 +394,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
             s.updater.error = ""
             s.updater.request_check = true
             s.updater.request_manual = true
-            toast(mut s, "Checking for updates…")
+            notify(mut s, "Checking for updates…")
         }
         return
     }
@@ -487,7 +493,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         let key = s.rows[i].key
         if op == "verify" && s.rows[i].finished && !s.rows[i].failed {
             let _ = jobs.try_send(Job { key: 0, cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
-            s.hint = "Verification queued."
+            notify(mut s, "Verification queued.")
         }
         let flip = op == "toggle-seed" || (op == "seed-start" && !s.rows[i].seeding) || (op == "seed-stop" && s.rows[i].seeding)
         if flip && s.rows[i].finished && !s.rows[i].failed {

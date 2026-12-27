@@ -358,7 +358,7 @@ test "reject unsafe filenames" {
 priv fn finish_publication(t: Transfer, updates: std.sync.Channel<Update>) -> bool needs { std.sys.Fs } {
     report(updates, t, "Complete", 0, true, false)
     if (try clear_resume(t)).is_err() {
-        if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.resume}" }) }
+        if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.resume}", failed: true }) }
         return false
     }
     true

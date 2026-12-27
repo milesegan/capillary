@@ -11,7 +11,7 @@ test "motion keeps targets fixed, settles and respects Reduce Motion" {
         let deck = app.child("deck-reveal").child("deck")
         let content = root.child("bw-pop").child("pop-pos").child("pop-row").child("pop-card").child("bw-content")
         let caps = content.child("dl-group").child("dl-caps")
-        let thumb = content.child("sched-row").child("sc-tog").child("thumb")
+        let thumb = content.child("sched-row").child("sc-tog").child("track").child("thumb")
         let fill = app.child("transfers").index(s.rows[0].key).child("row").child("prog-cell").child("ptrack").child("pfill")
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
         let tabs = deck.child("deck-head").child("dk-tabs")

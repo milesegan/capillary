@@ -114,7 +114,7 @@ rm docs/screenshot.png
 ./perfusion --screenshot-all [dir]
 ```
 
-Available `view` presets: `default`, `light`, `list`, `expanded`, `files`, `peers`, `bw`, `tracker`, `bulk`, `settings`, `update`, `review`, `empty`.
+Available `view` presets: `default`, `light`, `system-light`, `list`, `expanded`, `files`, `peers`, `bw`, `bw-light`, `tracker`, `context`, `columns`, `bulk`, `new`, `remove`, `settings`, `appearance`, `update`, `review`, `empty`.
 
 ## Persistence & Storage
 

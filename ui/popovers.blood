@@ -2,21 +2,22 @@ namespace perfusion
 
 priv const COLUMN_MENU_W: f32 = 200.0
 priv const MENU_GAP: f32 = 2.0
-priv const MENU_ROW_H: f32 = 28.0
+priv const MENU_ROW_H: f32 = CONTROL_H
 priv const MENU_PAD: f32 = 6.0
+// The least space between a popover and the window edge.
+priv const EDGE_GAP: f32 = 12.0
 
 // PURE PKG/UI FLOATING POPOVERS (Zero native NSMenu!)
 priv fn pop_shell(mut v: ui.View<Action>, alpha: f32, key: str, x: f32, y: f32, w: f32, est_h: f32, pad: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
     let vw = std.num.max(320.0, v.width())
     let vh = std.num.max(360.0, v.vp().h)
-    let left = std.num.clamp(x, 12.0, std.num.max(12.0, vw - w - 12.0))
-    let top = std.num.clamp(y, 12.0, std.num.max(12.0, vh - est_h - 12.0))
+    let left = std.num.clamp(x, EDGE_GAP, std.num.max(EDGE_GAP, vw - w - EDGE_GAP))
+    let top = std.num.clamp(y, EDGE_GAP, std.num.max(EDGE_GAP, vh - est_h - EDGE_GAP))
     let wrap_st = v.style(ui.Style { overlay: true, blocks_input: true, opacity: alpha })
     let back_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let card_st = v.style(ui.Style {
-        overlay: true, blocks_input: true, radius: 10.0,
-        bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
-        shadow_blur: 20.0, shadow_dy: 8.0, shadow_alpha: 0.42
+        overlay: true, blocks_input: true,
+        ..floating_style(RADIUS_POPOVER, SHADOW_POPOVER)
     })
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: wrap_st }) { mut v =>
         v.rect("pop-backdrop", ui.Box { w: .Fill, h: .Fill, style: back_st })
@@ -49,21 +50,51 @@ priv fn cap_segments(mut v: ui.View<Action>, key: str, upload: bool, current: u6
     }
 }
 
+// A selected row stays highlighted on hover.
+priv fn menu_row_style(on: bool) -> ui.Style needs { Palette } {
+    ui.Style {
+        radius: RADIUS_INNER, bg: if on { .Some(rgb(BLUE_SOFT)) } else { .None },
+        hover_bg: .Some(rgb(if on { BLUE_SOFT } else { SURFACE })), pressed_bg: .Some(rgb(SURFACE_HOVER))
+    }
+}
+
 priv fn menu_row(mut v: ui.View<Action>, key: str, label_txt: str, hint_txt: str, color: u32, move action: Action) needs { Palette } {
-    let st = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(BORDER_STRONG)) })
+    let st = v.style(menu_row_style(false))
     v.row(key, ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
         v.text("l", label_txt, v.style(font(13.0, if color == ROSE { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, color)))
         space(mut v)
-        if !hint_txt.is_empty() {
-            v.text("k", hint_txt, v.style(font(11.0, ui.FACE_REGULAR, if hint_txt == "✓" { BLUE } else { INK3 })))
-        }
+        if !hint_txt.is_empty() { v.text("k", hint_txt, v.style(font(11.0, ui.FACE_REGULAR, INK3))) }
     }
     v.on_click(move action)
 }
 
+// A menu row that turns something on or off.
+priv fn check_row(mut v: ui.View<Action>, key: str, label_txt: str, on: bool, move action: Action) needs { Palette } {
+    let st = v.style(menu_row_style(false))
+    v.row(key, ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
+        v.text("l", label_txt, v.style(font(13.0, ui.FACE_REGULAR, INK1)))
+        space(mut v)
+        if on { icon(mut v, "checkmark", 11.0, BLUE) }
+    }
+    v.on_click(move action)
+    // A row's value replaces the text that names it, so it repeats the name.
+    v.describe(if on { ui.CHECKED } else { 0 }, if on { label_txt } else { "$label_txt, off" })
+}
+
+// `host` is the filter to apply. Empty shows every tracker.
+priv fn tracker_row(mut v: ui.View<Action>, key: str, label_txt: str, host: str, count: u64, on: bool) needs { Palette } {
+    let st = v.style(menu_row_style(on))
+    v.row(key, ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, gap: ITEM_GAP, style: st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
+        v.text_box("h", label_txt, .Fill, .Fixed(LINE_H), v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { BLUE } else { INK1 })))
+        v.text("c", "$count", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
+    }
+    v.on_click(.Tracker(host.clone()))
+    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
 priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
     if s.popover == "bw" {
-        pop_shell(mut v, alpha, "bw-pop", s.menu_x, s.menu_y, 396.0, 256.0, PANEL_INSET) { mut v =>
+        pop_shell(mut v, alpha, "bw-pop", s.menu_x, s.menu_y, 396.0, 252.0, PANEL_INSET) { mut v =>
             v.col("bw-content", ui.Box { gap: SECTION_GAP }) { mut v =>
                 v.row("bw-head", ui.Box { align: .Center }) { mut v =>
                     v.text("bw-t", "Bandwidth Limits", v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
@@ -80,38 +111,24 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Pa
                 }
                 rule(mut v, "bw-sep", BORDER)
                 let sched_on = s.prefs.start != s.prefs.end
-                v.row("sched-row", ui.Box { align: .Center, gap: ITEM_GAP }) { mut v =>
-                    v.col("sched-info", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-                        v.text("sc-t", "Scheduled cap", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                v.row("sched-row", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
+                    v.col("sched-info", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
+                        form_label(mut v, "sc-t", "Scheduled cap", .Fill)
                         v.text("sc-s", if sched_on { "${s.prefs.start}:00 → ${s.prefs.end}:00 local" } else { "Off" }, v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
                     }
-                    toggle_pill(mut v, "sc-tog", sched_on, BLUE, .Command("sched-toggle"))
+                    toggle_pill(mut v, "sc-tog", "Scheduled cap", sched_on, BLUE, .Command("sched-toggle"))
                 }
             }
         }
     } else if s.popover == "tracker" {
         let trackers = tracker_counts(s)
         pop_shell(mut v, alpha, "tracker-pop", s.menu_x, s.menu_y, 268.0, 320.0, MENU_PAD) { mut v =>
-            let all_on = s.tracker_filter.is_empty()
-            let all_st = v.style(ui.Style { radius: 6.0, bg: if all_on { .Some(rgb(BLUE_SOFT)) } else { .None }, hover_bg: .Some(rgb(SURFACE)) })
-            v.row("tr-all", ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: all_st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
-                v.text("tr-al", "All trackers", v.style(font(13.0, if all_on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if all_on { BLUE } else { INK1 })))
-                space(mut v)
-                v.text("tr-ac", "${s.rows.len()}", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
-            }
-            v.on_click(.Tracker(""))
+            tracker_row(mut v, "tr-all", "All Trackers", "", s.rows.len(), s.tracker_filter.is_empty())
             rule(mut v, "tr-sep", BORDER)
-            v.scroll("tr-list", ui.Box { h: .Hug, max_h: 240.0, gap: 4.0 }) { mut v =>
+            v.scroll("tr-list", ui.Box { h: .Hug, max_h: 240.0, gap: MENU_GAP }) { mut v =>
                 for i in 0..trackers.len() {
                     let host = trackers[i].0
-                    let cnt = trackers[i].1
-                    let on = s.tracker_filter == host
-                    let st = v.style(ui.Style { radius: 6.0, bg: if on { .Some(rgb(BLUE_SOFT)) } else { .None }, hover_bg: .Some(rgb(SURFACE)) })
-                    v.row_ix(i, ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
-                        v.text_box("h", host, .Fill, .Fixed(18.0), v.style(font(13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { BLUE } else { INK2 })))
-                        v.text("c", "$cnt", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
-                    }
-                    v.on_click(.Tracker(host.clone()))
+                    tracker_row(mut v, "tr-$i", host, host, trackers[i].1, s.tracker_filter == host)
                 }
             }
         }
@@ -120,51 +137,33 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Pa
             v.row("cm-head", ui.Box {}.with_pad_xy(ITEM_GAP, 5.0)) { mut v =>
                 v.text("cm-h", "Optional columns", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
             }
-            menu_row(mut v, "cm-add", "Added date", if s.show_added { "✓" } else { "" }, INK1, .Command("col-added"))
-            menu_row(mut v, "cm-tr", "Tracker host", if s.show_tracker { "✓" } else { "" }, INK1, .Command("col-tracker"))
+            check_row(mut v, "cm-add", "Added Date", s.show_added, .Command("col-added"))
+            check_row(mut v, "cm-tr", "Tracker Host", s.show_tracker, .Command("col-tracker"))
         }
     } else if s.popover == "context" {
         // Keep a corner at the pointer when the menu would cross a window edge.
         let w: f32 = 224.0
         // Offer only what the selected transfers can do.
-        let can_start = false
-        let can_pause = false
-        let queued = false
-        let finished = false
-        let seeding = false
-        for r in s.rows {
-            if !s.selected.contains(r.token) { continue }
-            if r.finished && !r.failed {
-                finished = true
-                if r.seeding { seeding = true }
-            } else if r.paused || r.failed {
-                can_start = true
-            } else {
-                can_pause = true
-                if r.status == "Queued" { queued = true }
-            }
-        }
+        let can = abilities(s)
         let seed_op = seed_command(s)
-        let files = finished && s.selected.len() == 1
-        let movable = files && !seeding
         let shown = 1u64
-        for on in [can_start, can_pause, !seed_op.is_empty(), files, movable, finished] { if on { shown += 1 } }
-        if queued { shown += 2 }
+        for on in [can.resume, can.pause, !seed_op.is_empty(), can.reveal, can.relocate, can.verify] { if on { shown += 1 } }
+        if can.queue { shown += 2 }
         let n = shown.to_f64().to_f32()
         let h: f32 = n * MENU_ROW_H + 1.0 + n * MENU_GAP + 2.0 * MENU_PAD
-        let x = if s.menu_x + w + 12.0 > v.width() { s.menu_x - w } else { s.menu_x }
-        let y = if s.menu_y + h + 12.0 > v.vp().h && s.menu_y >= h + 12.0 { s.menu_y - h } else { s.menu_y }
+        let x = if s.menu_x + w + EDGE_GAP > v.width() { s.menu_x - w } else { s.menu_x }
+        let y = if s.menu_y + h + EDGE_GAP > v.vp().h && s.menu_y >= h + EDGE_GAP { s.menu_y - h } else { s.menu_y }
         pop_shell(mut v, alpha, "ctx-pop", x, y, w, h, MENU_PAD) { mut v =>
-            if can_start { menu_row(mut v, "cx-start", "Resume", if can_pause || seeding { "" } else { "⌘P" }, INK1, .Command("start")) }
-            if can_pause { menu_row(mut v, "cx-pause", "Pause", if can_start { "" } else { "⌘P" }, INK1, .Command("pause")) }
-            if !seed_op.is_empty() { menu_row(mut v, "cx-seed", if seed_op == "seed-stop" { "Stop Seeding" } else { "Start Seeding" }, "", INK1, .Command(seed_op.clone())) }
-            if queued {
+            if can.resume { menu_row(mut v, "cx-start", "Resume", if can.pause || can.seeding { "" } else { "⌘P" }, INK1, .Command("start")) }
+            if can.pause { menu_row(mut v, "cx-pause", "Pause", if can.resume { "" } else { "⌘P" }, INK1, .Command("pause")) }
+            if !seed_op.is_empty() { menu_row(mut v, "cx-seed", seed_label(seed_op), "", INK1, .Command(seed_op.clone())) }
+            if can.queue {
                 menu_row(mut v, "cx-first", "Move to Front of Queue", "", INK1, .Command("first"))
                 menu_row(mut v, "cx-last", "Move to Back of Queue", "", INK1, .Command("last"))
             }
-            if files { menu_row(mut v, "cx-finder", "Reveal in Finder", "⌘R", INK1, .Command("reveal")) }
-            if movable { menu_row(mut v, "cx-move", "Move Files…", "", INK1, .Command("move")) }
-            if finished { menu_row(mut v, "cx-verify", "Verify Files", "", INK1, .Command("verify")) }
+            if can.reveal { menu_row(mut v, "cx-finder", "Reveal in Finder", "⌘R", INK1, .Command("reveal")) }
+            if can.relocate { menu_row(mut v, "cx-move", "Move Files…", "", INK1, .Command("move")) }
+            if can.verify { menu_row(mut v, "cx-verify", "Verify Files", "", INK1, .Command("verify")) }
             rule(mut v, "cx-s2", BORDER)
             menu_row(mut v, "cx-rem", "Remove…", "", ROSE, .Command("remove"))
         }
@@ -178,18 +177,15 @@ priv fn toast_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         overlay: true, blocks_input: false, fade_enter: Palette.motion(), fade_exit: Palette.motion(),
         transition: motion_transition(QUICK_MOTION)
     })
-    let pill_st = v.style(ui.Style {
-        radius: 9.0, bg: .Some(rgb(PANEL)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0,
-        shadow_blur: 16.0, shadow_dy: 6.0, shadow_alpha: 0.40
-    })
-    let dot_st = v.style(ui.Style { radius: 4.0, bg: .Some(rgb(ROSE)) })
-    v.col("toast-wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st, pad: ui.Insets { left: 16.0, right: 16.0, top: 16.0, bottom: 36.0 } }) { mut v =>
+    let pill_st = v.style(floating_style(RADIUS_POPOVER, SHADOW_TOAST))
+    let dot_st = v.style(ui.Style { corners: .Circle, bg: .Some(rgb(if s.hint == s.confirmation { INK3 } else { AMBER })) })
+    v.col("toast-wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st, pad: ui.Insets { left: PANEL_INSET, right: PANEL_INSET, top: PANEL_INSET, bottom: 36.0 } }) { mut v =>
         v.spacer("t-top", .Fixed(1.0), .Fill)
         v.row("t-row", ui.Box { h: .Hug }) { mut v =>
             space(mut v)
             v.row("toast", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: ITEM_GAP, style: pill_st }.with_pad_xy(12.0, 0.0)) { mut v =>
                 v.rect("tdot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
-                v.text("tmsg", s.hint, v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                v.text("tmsg", s.hint, v.style(font(13.0, ui.FACE_REGULAR, INK1)))
             }
             v.on_click(.Command("clear-toast"))
         }
@@ -217,7 +213,7 @@ test "bandwidth segments apply every preset independently and keep the popover o
                 let .Some(first) = scene.rect_of(group.index(0)) else { assert false; return }
                 for i in 0..rates.len() {
                     let .Some(rect) = scene.rect_of(group.index(i)) else { assert false; return }
-                    assert rect.w == first.w && rect.h == 26.0
+                    assert rect.w == first.w && rect.h == CONTROL_H - 4.0
                     let x = rect.x + 3.0
                     let y = rect.y + 4.0
                     let events: Vec<ui.Input> = [.Down { x, y }, .Up { x, y }]

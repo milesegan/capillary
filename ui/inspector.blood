@@ -1,16 +1,20 @@
 namespace perfusion
 
+// Each folder level moves names past the folder's chevron and its gap.
+priv const TREE_CHEVRON_W: f32 = 10.0
+priv const TREE_INDENT: f32 = TREE_CHEVRON_W + ICON_GAP
+
+// Rows pad themselves by ITEM_GAP so their hover shape surrounds the text.
+// Callers inset the list by that much less to line names up with their headings.
 priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette } {
     if s.metadata.is_empty() {
-        v.text("pending", "Waiting for verified metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+        v.row("pending", ui.Box {}.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
+            v.text("wait", "Waiting for verified metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+        }
         return
     }
-    let row_st = v.style(ui.Style { radius: 5.0, hover_bg: .Some(rgb(SURFACE)) })
-    let dir_st = v.style(ui.Style {
-        text_align: .Some(.Left), pad: ui.Insets.xy(6.0, 0.0),
-        radius: 5.0, color: .Some(rgb(INK2)), font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
-        ..panel_button_style()
-    })
+    let row_st = v.style(ui.Style { radius: RADIUS_INNER, hover_bg: .Some(rgb(SURFACE)) })
+    let dir_st = v.style(ui.Style { radius: RADIUS_INNER, ..panel_button_style() })
     let shown = Set.new<str>()
     for i in 0..s.metadata.len() {
         let item = s.metadata[i]
@@ -20,7 +24,13 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
             folder.push("/${chunks[j]}")
             if shown.insert(folder.clone()) {
                 let closed = s.collapsed.contains(folder)
-                v.button_box("dir$folder", if closed { "▸  ${chunks[j]}" } else { "▾  ${chunks[j]}" }, .Fill, .Fixed(26.0), dir_st, .Command("folder:$folder"))
+                let inset = ui.Insets { left: ITEM_GAP + j.to_f64().to_f32() * TREE_INDENT, right: ITEM_GAP, top: 0.0, bottom: 0.0 }
+                v.row("dir$folder", ui.Box { h: .Fixed(26.0), align: .Center, gap: ICON_GAP, style: dir_st, pad: inset }) { mut v =>
+                    icon(mut v, if closed { "chevron.right" } else { "chevron.down" }, TREE_CHEVRON_W, INK2)
+                    v.text_box("name", chunks[j], .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
+                }
+                v.on_click(.Command("folder:$folder"))
+                v.describe(if closed { 0 } else { ui.EXPANDED }, if closed { "${chunks[j]}, collapsed" } else { chunks[j] })
             }
             if s.collapsed.contains(folder) { break true }
         } else { false }
@@ -28,14 +38,15 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
         if hidden || item.padding { continue }
         let skipped = r.omitted.contains(i)
         let high = !skipped && r.priority.contains(i)
-        v.row_ix(i, ui.Box { h: .Fixed(32.0), align: .Center, gap: CONTROL_GAP, style: row_st }.with_pad_xy(10.0, 0.0)) { mut v =>
-            let indent = (chunks.len() - 1).to_f64().to_f32() * 10.0
-            if indent > 0.0 { v.spacer("ind", .Fixed(indent), .Fixed(1.0)) }
-            v.text_box("file", chunks[chunks.len() - 1], .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_REGULAR, if skipped { INK3 } else { INK1 })))
+        v.row_ix(i, ui.Box { h: .Fixed(32.0), align: .Center, gap: CONTROL_GAP, style: row_st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
+            // The row's gap follows the spacer, so take it out of the indent.
+            let indent = (chunks.len() - 1).to_f64().to_f32() * TREE_INDENT
+            if indent > 0.0 { v.spacer("ind", .Fixed(indent - CONTROL_GAP), .Fixed(1.0)) }
+            v.text_box("file", chunks[chunks.len() - 1], .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_REGULAR, if skipped { INK3 } else { INK1 })))
             if (s.panel == "review" && r.key == 0 || r.paused || r.failed) && s.metadata.len() > 1 {
                 let p_bg = SEG_SEL
-                let p_ink = if skipped { INK3 } else { INK1 }
-                if r.key == 0 || v.width() >= 1060.0 {
+                let p_ink = if skipped { INK2 } else { INK1 }
+                if r.key == 0 || v.width() >= WIDE_W {
                     let style = SegmentStyle { height: 26.0, size: 11.0, pad: 7.0, selected_bg: p_bg, selected_ink: p_ink }
                     segmented_control(mut v, "priority", 3, style) { j =>
                         let choice = if j == 0 { FileChoice.Normal } else if j == 1 { FileChoice.High } else { FileChoice.Skip }
@@ -48,19 +59,27 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
                 } else {
                     let p_lbl = if skipped { "Skip" } else if high { "High" } else { "Normal" }
                     let p_st = v.style(ui.Style {
-                        text_align: .Some(.Center), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0),
+                        text_align: .Some(.Center), radius: RADIUS_INNER, pad: ui.Insets.xy(6.0, 0.0),
                         bg: .Some(rgb(p_bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
                         ..font(11.0, ui.FACE_MEDIUM, p_ink)
                     })
                     v.button_box("file:$i", p_lbl, .Fixed(62.0), .Fixed(22.0), p_st, .FilePriority { index: i, choice: .Cycle })
                 }
             }
-            v.text_box("size", amount(item.length), .Fixed(80.0), .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
+            v.text_box("size", amount(item.length), .Fixed(80.0), .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
             let pct = if item.length == 0 || (r.finished && !r.failed) { 100 } else { completed * 100 / item.length }
-            if r.key != 0 { v.text_box("pct", if skipped { "—" } else { "$pct%" }, .Fixed(46.0), .Fixed(18.0), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if skipped { INK4 } else if pct == 100 { INK3 } else { INK1 }, .Right))) }
+            if r.key != 0 { v.text_box("pct", if skipped { "—" } else { "$pct%" }, .Fixed(46.0), .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if skipped { INK4 } else if pct == 100 { INK3 } else { INK1 }, .Right))) }
         }
     }
 }
+
+// Transfers with skipped files can't be seeded, so the button may be disabled.
+priv fn seed_btn(mut v: ui.View<Action>, key: str, seeding: bool, w: ui.Sizing, enabled: bool) needs { Palette } {
+    let start = enabled && !seeding
+    pill_btn(mut v, key, seed_label(if seeding { "seed-stop" } else { "seed-start" }), w, CONTROL_H, if start { GREEN_SOFT } else { SURFACE }, if start { GREEN } else { INK1 }, 0, .Command("toggle-seed"), enabled)
+}
+
+priv const DECK_HEAD_H: f32 = 42.0
 
 // DOCKED TELEMETRY INSPECTOR DECK
 priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
@@ -81,6 +100,7 @@ priv fn inspector(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 
 priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Option<u64>) needs { Palette } {
     let multi = s.selected.len() > 1
+    let can = abilities(s)
     let panel_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
     let tabs: Vec<str> = ["Overview", "Files", "Peers", "Trackers", "Limits"]
@@ -88,26 +108,26 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
     rule(mut v, "deck-top", BORDER_STRONG)
     v.col("deck", ui.Box { h: .Fixed(deck_h), min_h: deck_h, style: panel_st, gap: 0.0 }) { mut v =>
         // Deck header bar
-        v.row("deck-head", ui.Box { h: .Fixed(42.0), align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
+        v.row("deck-head", ui.Box { h: .Fixed(DECK_HEAD_H), align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
             let heading = if multi { "${s.selected.len()} transfers selected" } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
-            v.text_box("dk-title", heading, .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
+            v.text_box("dk-title", heading, .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
 
             if !multi {
-                segmented_control(mut v, "dk-tabs", tabs.len(), SegmentStyle { height: 28.0, size: 11.0 }) { i =>
+                segmented_control(mut v, "dk-tabs", tabs.len(), SegmentStyle { size: 11.0 }) { i =>
                     Segment { label: tabs[i].clone(), selected: s.tab == i, action: .Tab(i) }
                 }
             }
 
             if multi {
                 v.text("dk-tag", "Selection summary", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
-            } else if v.width() >= 1060.0 && sel is .Some(i) {
+            } else if v.width() >= WIDE_W && sel is .Some(i) {
                 if (try parse(s.rows[i].link)) is .Ok(m) {
                     let h = std.enc.hex_str(m.hash)
                     let short_h = if h.len() > 16 { "${h[0..16]}…" } else { h }
                     v.text("dk-hash", short_h, v.style(font_mono(11.0, INK3)))
                 }
             }
-            pill_btn(mut v, "dk-exp", if s.deck_expanded { "Collapse" } else { "Expand" }, .Fixed(76.0), 28.0, SURFACE, INK2, 0, .Command("expand-deck"))
+            pill_btn(mut v, "dk-exp", if s.deck_expanded { "Collapse" } else { "Expand" }, .Fixed(76.0), CONTROL_H, SURFACE, INK2, 0, .Command("expand-deck"))
         }
         rule(mut v, "deck-hrule", BORDER)
 
@@ -127,56 +147,55 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                 total_sent += r.sent
             }
             v.row("deck-multi", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
-                v.col("m-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
+                v.col("m-left", ui.Box { w: .Fixed(INSPECTOR_CHART_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("ml-h", "Totals", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     kv_row(mut v, "ms-b", "Combined", "${amount(total_done)} / ${amount(total_size)}", INK1, false)
-                    kv_row(mut v, "ms-d", "Download", rate_short(total_down), if total_down > 0 { ROSE } else { INK3 }, false)
-                    kv_row(mut v, "ms-r", "Upload", rate_short(total_up), if total_up > 0 { GREEN } else { INK3 }, false)
+                    kv_row(mut v, "ms-d", "Download", rate_full(total_down), if total_down > 0 { ROSE } else { INK2 }, false)
+                    kv_row(mut v, "ms-r", "Upload", rate_full(total_up), if total_up > 0 { GREEN } else { INK2 }, false)
                     kv_row(mut v, "ms-u", "Uploaded", amount(total_sent), INK1, false)
                 }
-                v.rect("ms-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+                vrule(mut v, "ms-v1", .Fill)
                 v.scroll("m-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("mm-h", "Selected", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     for i in 0..s.rows.len() {
                         if s.selected.contains(s.rows[i].token) {
-                            v.text_box("mi$i", title(s.rows[i]), .Fill, .Fixed(18.0), v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+                            v.text_box("mi$i", title(s.rows[i]), .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_REGULAR, INK2)))
                         }
                     }
                 }
-                v.rect("ms-v2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
-                v.col("m-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
+                vrule(mut v, "ms-v2", .Fill)
+                v.col("m-right", ui.Box { w: .Fixed(INSPECTOR_ACTIONS_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("mr-h", "Actions", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     v.row("mr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "ma-start", "Start all", .Fill, 28.0, SURFACE, INK1, 0, .Command("start"))
-                        pill_btn(mut v, "ma-pause", "Pause all", .Fill, 28.0, SURFACE, INK1, 0, .Command("pause"))
+                        pill_btn(mut v, "ma-start", "Resume", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("start"), can.resume)
+                        pill_btn(mut v, "ma-pause", "Pause", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("pause"), can.pause)
                     }
                     let seed_op = seed_command(s)
                     v.row("mr-2", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        if !seed_op.is_empty() {
-                            pill_btn(mut v, "ma-seed", if seed_op == "seed-stop" { "Stop Seeding" } else { "Seed" }, .Fill, 28.0, SURFACE, INK1, 0, .Command(seed_op.clone()))
-                        }
-                        pill_btn(mut v, "ma-rem", "Remove…", .Fill, 28.0, SURFACE, INK1, 0, .Command("remove"))
+                        pill_btn(mut v, "ma-seed", seed_label(seed_op), .Fill, CONTROL_H, SURFACE, INK1, 0, .Command(seed_op.clone()), !seed_op.is_empty())
+                        pill_btn(mut v, "ma-rem", "Remove…", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("remove"))
                     }
                 }
             }
         } else if sel is .Some(i) {
             let r = s.rows[i]
             let stalled = is_stalled(r)
-            let accent = if r.failed || stalled { AMBER } else if r.seeding { GREEN } else if r.rate > 0 { ROSE } else if r.finished { GREEN } else { INK2 }
+            let accent = state_color(r)
+            let live = if r.seeding { r.upload } else { r.rate }
             let peak: u64 = 0
             let samples = if r.seeding { r.upload_history.clone() } else { r.history.clone() }
             for sample in samples { peak = std.num.max(peak, sample) }
-            let chart_h = deck_h - 43.0 - 2.0 * PANEL_INSET - 18.0 - 15.0 - 2.0 * ITEM_GAP
+            let chart_h = deck_h - DECK_HEAD_H - 1.0 - 2.0 * PANEL_INSET - LINE_H - LINE_H_SMALL - 2.0 * ITEM_GAP
 
             v.row("deck-single", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 // Left Pane: Live Canvas Trace + Piece Map
-                v.col("dk-left", ui.Box { w: .Fixed(280.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
+                v.col("dk-left", ui.Box { w: .Fixed(INSPECTOR_CHART_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.row("dl-head", ui.Box { align: .Center }) { mut v =>
                         v.text("dl-lbl", if r.seeding { "Upload rate" } else { "Download rate" }, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         space(mut v)
-                        v.text("dl-val", if r.seeding { rate_full(r.upload) } else { rate_full(r.rate) }, v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, accent, .Right)))
+                        v.text("dl-val", rate_full(live), v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, if live > 0 { accent } else { INK2 }, .Right)))
                     }
-                    single_sparkline(mut v, "deck-spark", samples, 280.0 - 2.0 * PANEL_INSET, chart_h, accent)
+                    single_sparkline(mut v, "deck-spark", samples, INSPECTOR_CHART_W - 2.0 * PANEL_INSET, chart_h, accent)
                     v.row("ax", ui.Box { align: .Center }) { mut v =>
                         v.text("ax-l", "Recent", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
                         space(mut v)
@@ -184,10 +203,10 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                     }
                 }
 
-                v.rect("dk-v1", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+                vrule(mut v, "dk-v1", .Fill)
 
                 // Center Pane: Tabbed Details
-                v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
+                v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_xy(if s.tab == 1 { PANEL_INSET - ITEM_GAP } else { PANEL_INSET }, PANEL_INSET)) { mut v =>
                     if s.tab == 0 {
                         progress_line(mut v, r, accent)
                         kv_row(mut v, "ov-st", "Status", r.status, if r.failed || stalled { AMBER } else { INK1 }, false)
@@ -229,38 +248,38 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                             }
                         }
                     } else {
-                        v.text("lm-h", "Limits for this transfer. 0 uses the global setting.", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                        setting(mut v, "Download KiB/s", "row_down", "${r.down_limit}")
-                        setting(mut v, "Upload KiB/s", "row_up", "${r.up_limit}")
-                        setting(mut v, "Seed ratio (%)", "row_ratio", "${r.ratio}")
+                        v.text("lm-h", "Limits for this transfer. 0 uses the global setting.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                        setting(mut v, "Download limit (KiB/s)", "row_down", "${r.down_limit}")
+                        setting(mut v, "Upload limit (KiB/s)", "row_up", "${r.up_limit}")
+                        setting(mut v, "Seed ratio limit (%)", "row_ratio", "${r.ratio}")
                         if r.finished && !r.failed {
-                            pill_btn(mut v, "toggle-seed", if r.seeding { "Stop seeding" } else { "Start seeding" }, .Hug, 28.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK1 } else { GREEN }, 0, .Command("toggle-seed"))
+                            seed_btn(mut v, "toggle-seed", r.seeding, .Hug, !seed_command(s).is_empty())
                         }
                     }
                 }
 
-                v.rect("dk-v2", ui.Box { w: .Fixed(1.0), h: .Fill, style: v.style(ui.Style { bg: .Some(rgb(BORDER)) }) })
+                vrule(mut v, "dk-v2", .Fill)
 
                 // Right Pane: Quick Actions
-                v.col("dk-right", ui.Box { w: .Fixed(224.0), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
+                v.col("dk-right", ui.Box { w: .Fixed(INSPECTOR_ACTIONS_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
                     v.text("dr-h", "Actions", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     v.row("dr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "a-find", "Finder", .Fill, 28.0, SURFACE, INK1, 0, .Command("reveal"))
-                        pill_btn(mut v, "a-ver", "Verify", .Fill, 28.0, SURFACE, INK1, 0, .Command("verify"))
+                        pill_btn(mut v, "a-find", "Reveal", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("reveal"), can.reveal)
+                        pill_btn(mut v, "a-ver", "Verify", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("verify"), can.verify)
                     }
                     v.row("dr-2", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "a-qf", "Queue ↑", .Fill, 28.0, SURFACE, INK1, 0, .Command("first"))
-                        pill_btn(mut v, "a-mv", "Move…", .Fill, 28.0, SURFACE, INK1, 0, .Command("move"))
+                        pill_btn(mut v, "a-qf", "Queue ↑", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("first"), can.queue)
+                        pill_btn(mut v, "a-mv", "Move…", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("move"), can.relocate)
                     }
                     v.spacer("dr-sp", .Fixed(1.0), .Fill)
                     v.row("dr-3", ui.Box { gap: ITEM_GAP }) { mut v =>
                         if r.finished && !r.failed {
-                            pill_btn(mut v, "a-sd", if r.seeding { "Stop seed" } else { "Seed" }, .Fill, 28.0, if r.seeding { SURFACE } else { GREEN_SOFT }, if r.seeding { INK2 } else { GREEN }, 0, .Command("toggle-seed"))
+                            seed_btn(mut v, "a-sd", r.seeding, .Fill, !seed_command(s).is_empty())
                         } else {
                             let res = r.paused || r.failed
-                            pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, .Fill, 28.0, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
+                            pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, .Fill, CONTROL_H, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
                         }
-                        pill_btn(mut v, "a-rm", "Remove…", .Fill, 28.0, SURFACE, INK1, 0, .Command("remove"))
+                        pill_btn(mut v, "a-rm", "Remove…", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("remove"))
                     }
                 }
             }
@@ -299,5 +318,54 @@ test "Review Files selects priorities directly and keeps skipped files out of hi
             act(mut s, .Command("review-skip"), jobs, live)
             assert s.draft.priority == [0] && s.draft.omitted.contains(1)
         }
+    }
+}
+
+test "seeding is disabled for a finished transfer with skipped files" {
+    let s = showcase_state("default")
+    let sh = ui.Window.headless(.Dark)
+    let button = ui.Id.root().child("root").child("deck-app").child("deck-reveal").child("deck").child("deck-single").child("dk-right").child("dr-3").child("a-sd")
+    for i in 0..s.rows.len() {
+        if !s.rows[i].finished || s.rows[i].seeding || s.rows[i].failed { continue }
+        s.selected = [s.rows[i].token.clone()]
+        for skipped in [false, true] {
+            if skipped { s.rows[i].omitted = [0] }
+            let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let said = scene.a11y.speak(button)
+            assert said.starts_with("Start Seeding, button") && said.contains("dimmed") == skipped
+        }
+        return
+    }
+    assert false
+}
+
+test "folder rows open and close from the keyboard and speak their state" {
+    provide { std.sys.Host, Cocoa } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let s = showcase_state("review")
+        let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+        let sh = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let folder = ui.key("root").child("review-modal").child("m-center").child("m-mid").child("m-card").child("rv-files").child("dir/Subtitles")
+        assert scene.a11y.speak(folder) == "button, Subtitles, expanded"
+        let tab: ui.Input = .Key { key: .Tab }
+        let tabs = 0u64
+        while tabs < 40 && scene.focused() != folder {
+            tabs += 1
+            scene.input_with(mut s, tab, draw, { mut _state, move _msg, move cmds => cmds })
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+        assert scene.focused() == folder
+        scene.input_with(mut s, .Key { key: .Enter }, draw, { mut state, move msg, move cmds =>
+            act(mut state, move msg, jobs, live)
+            cmds
+        })
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert s.collapsed.contains("/Subtitles")
+        assert scene.a11y.speak(folder) == "button, Subtitles, collapsed"
     }
 }

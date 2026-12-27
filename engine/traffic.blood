@@ -39,6 +39,12 @@ priv fn scheduled(p: Preferences, hour: u64) -> bool {
     hour >= p.start && hour < p.end
 }
 
+// The global limit in force at `hour`, in KiB/s. Zero means unlimited.
+priv fn global_cap(p: Preferences, up: bool, hour: u64) -> u64 {
+    if scheduled(p, hour) { return if up { p.alt_up } else { p.alt_down } }
+    if up { p.up } else { p.down }
+}
+
 // A worker can keep discovering peers after its download slot expires.
 // All peer connections for one transfer share its slot and activity clock.
 pub struct Budget {
@@ -90,10 +96,7 @@ priv fn duration(n: u64, cap: u64) -> u64 {
 }
 
 priv fn reserve(mut b: Budget, key: u64, up: bool, n: u64, local: u64, now: u64, hour: u64) -> u64 {
-    let alt = scheduled(b.prefs, hour)
-    let limit = if up {
-        if alt { b.prefs.alt_up } else { b.prefs.up }
-    } else if alt { b.prefs.alt_down } else { b.prefs.down }
+    let limit = global_cap(b.prefs, up, hour)
     let at = if up { b.up_at } else { b.down_at }
     let slot = if limit == 0 { now } else { std.num.max(at, now) }
     // Reserve the per-transfer slot first. Waiting for a slow transfer
@@ -149,9 +152,13 @@ priv fn pace(key: u64, up: bool, bytes: u64, cap: u64) -> bool
     personal || global
 }
 
+priv fn local_hour() -> u64 needs { std.sys.Clock } {
+    if (try std.time.local(std.sys.Clock.wall())) is .Ok(dt) { dt.time.hour.to_u64() } else { 0 }
+}
+
 priv fn wait_budget(key: u64, up: bool, bytes: u64, cap: u64) -> bool
     needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
-    let hour = if (try std.time.local(std.sys.Clock.wall())) is .Ok(dt) { dt.time.hour.to_u64() } else { 0 }
+    let hour = local_hour()
     let wait = Traffic.delay(key, up, bytes, cap, std.sys.Clock.now(), hour)
     let paced = wait > 0
     while wait > 0 {
@@ -176,4 +183,12 @@ test "per-transfer reservations do not block uploads or other downloads" {
     assert reserve(mut b, 1, false, 1024, 1, 0, 0) == 1000000000
     assert reserve(mut b, 1, true, 1024, 1, 0, 0) == 0
     assert reserve(mut b, 2, false, 1024, 0, 0, 0) == 0
+}
+
+test "the cap in force follows the schedule" {
+    let p = Preferences { down: 0, up: 0, alt_down: 500, alt_up: 0, start: 21, end: 6 }
+    assert global_cap(p, false, 22) == 500 && global_cap(p, true, 22) == 0
+    assert global_cap(p, false, 12) == 0
+    p.down = 100
+    assert global_cap(p, false, 12) == 100 && global_cap(p, false, 3) == 500
 }

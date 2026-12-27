@@ -12,6 +12,46 @@ priv fn is_stalled(row: Update) -> bool {
     !row.finished && !row.paused && !row.failed && row.status == "Stalled"
 }
 
+// What a transfer is doing, as one color for its progress bar, chart and readings.
+// Follows the state, not the momentary rate, so a brief pause in data doesn't change it.
+priv fn state_color(row: Update) -> u32 {
+    if row.failed || is_stalled(row) { return AMBER }
+    if row.seeding { return GREEN }
+    if row.finished || row.paused || row.status == "Queued" { return INK3 }
+    ROSE
+}
+
+// Which actions would do something for the selected transfers.
+@derive(Copy)
+priv struct Abilities {
+    resume: bool = false
+    pause: bool = false
+    queue: bool = false
+    verify: bool = false
+    reveal: bool = false
+    relocate: bool = false
+    seeding: bool = false
+}
+
+priv fn abilities(s: Desktop) -> Abilities {
+    let can = Abilities {}
+    for r in s.rows {
+        if !s.selected.contains(r.token) { continue }
+        if r.finished && !r.failed {
+            can.verify = true
+            if r.seeding { can.seeding = true }
+        } else if r.paused || r.failed {
+            can.resume = true
+        } else {
+            can.pause = true
+            if r.status == "Queued" { can.queue = true }
+        }
+    }
+    can.reveal = can.verify && s.selected.len() == 1
+    can.relocate = can.reveal && !can.seeding
+    can
+}
+
 priv fn is_active_row(row: Update) -> bool {
     row.seeding || row.rate > 0 || row.upload > 0 || (!row.finished && !row.paused && !row.failed)
 }
@@ -202,4 +242,15 @@ test "active filter, tracker extraction, stalled detection, and age formatting" 
     s.filter = 0
     s.tracker_filter = "announce.fedoraproject.org"
     assert visible(s).len() == 1 && visible(s)[0] == 1
+}
+
+test "state color follows the transfer state, not the momentary rate" {
+    assert state_color(Update { key: 1, status: "Downloading", rate: 0 }) == ROSE
+    assert state_color(Update { key: 1, status: "Downloading", rate: 10 }) == ROSE
+    assert state_color(Update { key: 1, status: "Queued" }) == INK3
+    assert state_color(Update { key: 1, status: "Paused", paused: true }) == INK3
+    assert state_color(Update { key: 1, status: "Complete", finished: true }) == INK3
+    assert state_color(Update { key: 1, status: "Seeding", finished: true, seeding: true }) == GREEN
+    assert state_color(Update { key: 1, status: "Stalled" }) == AMBER
+    assert state_color(Update { key: 1, status: "Tracker timeout", failed: true }) == AMBER
 }
