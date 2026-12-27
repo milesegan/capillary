@@ -35,11 +35,11 @@ priv fn piece_root(data: [u8], width: u64) -> Vec<u8> {
     merkle(move hashes, (width+16383)/16384, Vec.filled<u8>(32,0))
 }
 
-priv fn layers_map(layers: Vec<u8>) -> Map<str,Vec<u8>> fails { std.Malformed } {
+priv fn layers_map(layers: [u8]) -> Map<str,Vec<u8>> fails { std.Malformed } {
     let table = Map.new<str,Vec<u8>>()
-    if layers.is_empty() { return table }
+    if layers.len == 0 { return table }
     let p: u64 = 1
-    while p < layers.len() && layers[p] != 101 {
+    while p < layers.len && layers[p] != 101 {
         let key = std.enc.hex_str(blob(layers, mut p)?)
         let value: Vec<u8> = []
         value.push_bytes(blob(layers, mut p)?)
@@ -98,7 +98,7 @@ priv fn tree_entry(b: [u8], mut p: u64, path: str, depth: u64, size: u64, layers
     p += 1
 }
 
-priv fn tree_layout(info: Vec<u8>, size: u64, layers: Vec<u8>) -> Layout fails { std.Malformed } {
+priv fn tree_layout(info: [u8], size: u64, layers: [u8]) -> Layout fails { std.Malformed } {
     if size < 16384 || size & (size-1) != 0 { fail std.Malformed { at: 0 } }
     let plan = Layout {}
     let p = field(info,0,"file tree")?

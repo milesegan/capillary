@@ -128,12 +128,20 @@ priv struct Desktop {
 
 priv fn report(updates: std.sync.Channel<Update>, t: Transfer, status: str, rate: u64, finished: bool, failed: bool) {
     if t.key == 0 { return }
+    let update = transfer_update(t,status,rate,finished,failed)
+    update.peer = t.peer.clone()
+    update.done = t.done
+    update.file_done = t.file_done.clone()
+    let _ = updates.try_send(move update)
+}
+
+priv fn transfer_update(t: Transfer, status: str, rate: u64, finished: bool, failed: bool) -> Update {
     let detail = if t.members.is_empty() { status.clone() } else { "$status · ${t.members.len()} files" }
-    let _ = updates.try_send(Update {
-        key: t.key, connected: if finished { [] } else { t.connected.clone() }, tracker: t.tracker.clone(), peer: t.peer.clone(), endpoints: t.endpoints.clone(),
-        peers: if finished { 0 } else { t.peers }, availability: t.availability, interval: t.interval, file_done: t.file_done.clone(), name: t.path.clone(), status: move detail, done: t.done,
+    Update {
+        key: t.key, tracker: t.tracker.clone(), endpoints: t.endpoints.clone(),
+        peers: if finished { 0 } else { t.peers }, availability: t.availability, interval: t.interval, name: t.path.clone(), status: move detail,
         total: if t.goal > 0 { t.goal } else { t.total }, rate, finished, failed
-    })
+    }
 }
 
 priv struct WorkerChannels {

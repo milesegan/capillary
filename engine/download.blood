@@ -18,7 +18,6 @@ priv struct Transfer {
     tracker: str = ""
     peer: str = ""
     peers: u64 = 0
-    connected: Vec<str> = []
     endpoints: Vec<str> = []
     availability: u64 = 0
     interval: u64 = 0
@@ -31,17 +30,26 @@ priv struct Transfer {
     disk_error: bool = false
 }
 
-priv fn progress(t: Transfer, rate: u64, updates: std.sync.Channel<Update>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+priv fn progress(t: Transfer, b: Book, endpoint: str, rate: u64, updates: std.sync.Channel<Update>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if t.key != 0 {
+        let update = transfer_update(t, "Downloading", rate, false, false)
+        update.peer = endpoint.clone()
+        update.peers = b.online
+        update.done = b.done
+        update.file_done = b.file_done.clone()
+        for address in b.connections.keys() {
+            let summary = b.connections.get(address) ?? ""
+            update.connected.push("$address  $summary")
+        }
+        let _ = updates.try_send(move update)
+        return
+    }
     let bar = ""
-    let pct = t.done * 100 / std.num.max(1, t.goal)
+    let pct = b.done * 100 / std.num.max(1, t.goal)
     for i in 0..25 {
         bar.push(if i < pct / 4 { "█" } else { "·" })
     }
-    if t.key != 0 {
-        report(updates, t, "Downloading", rate, false, false)
-        return
-    }
-    std.sys.Stdio.write_out("\r  [$bar]  $pct%   ${t.done} / ${t.goal} bytes   $rate KiB/s      ")?
+    std.sys.Stdio.write_out("\r  [$bar]  $pct%   ${b.done} / ${t.goal} bytes   $rate KiB/s      ")?
 }
 
 priv fn safe_name(s: str) -> bool {
@@ -128,15 +136,17 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
         } else { transmit(fd, mut p, mut state.udp, 4, [])? }
     }
     defer { if udp { packet_out(fd, state.udp, 1, []) ?? () } }
-    let info = metadata(fd, mut p, mut state, m.hash, id, m.info)?
+    let received = metadata(fd, mut p, mut state, m.hash, id, !m.info.is_empty())?
+    let info = if m.info.is_empty() { received.view_of() } else { m.info.view_of() }
     let end: u64 = 0
     skip(info, mut end, 0)?
-    if end != info.len() { fail std.Malformed { at: 0 } }
+    if end != info.len { fail std.Malformed { at: 0 } }
     state.private_swarm = (number(info, "private") ?? 0) == 1
     let size = number(info, "piece length")?
-    let layers = if !m.v2.is_empty() && m.layers.is_empty() {
+    let received_layers = if !m.v2.is_empty() && m.layers.is_empty() {
         request_layers(fd, mut p, mut state, info, size)?
-    } else { m.layers.clone() }
+    } else { Vec.new<u8>() }
+    let layers = if m.layers.is_empty() { received_layers.view_of() } else { m.layers.view_of() }
     let plan = describe(info, layers)?
     let first = race.with { mut r =>
         if r.winner != std.u64.MAX { return false }
@@ -146,9 +156,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     if !first { fail std.Malformed { at: 0 } }
     let total = plan.total
     if size == 0 || size > 16777216 || total == 0 { fail std.Malformed { at: 0 } }
-    let hashes: Vec<u8> = []
-    if plan.lengths.is_empty() { hashes.push_bytes(binary(info, "pieces")?) }
-    else { hashes = move plan.digests }
+    let hashes: [u8] = if plan.lengths.is_empty() { binary(info, "pieces")? } else { plan.digests.view_of() }
     let count = if plan.lengths.is_empty() { (total - 1) / size + 1 } else { plan.lengths.len() }
     if count > 209715 { fail std.Malformed { at: 0 } }
     t.lengths = move plan.lengths
@@ -156,7 +164,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     t.omitted = m.omitted.clone()
     if t.path.is_empty() { t.path = output_path(m,info,directory)? }
     t.disk_error = true
-    if !t.cache.is_empty() && !layers.is_empty() { write_private("${t.cache}.layers", layers)? }
+    if !t.cache.is_empty() && layers.len > 0 { write_private("${t.cache}.layers", layers)? }
     if !t.cache.is_empty() { write_private(t.cache, info)? }
     t.disk_error = false
     t.members = move plan.members
@@ -187,7 +195,6 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     report(updates, t, "Waiting for seed", 0, false, false)
     if t.key == 0 { std.sys.Stdio.write_out("  Metadata verified   $count pieces   $total bytes\n  Saving to ${t.path}\n")? }
     b.rate = MeterSample { at: std.sys.Clock.now(), bytes: b.done }
-    let snapshot = t.clone()
     // The other metadata probes may be the only peers with missing pieces.
     // Keep their addresses eligible once the winning probe starts downloading.
     b.candidates = peers.clone()
@@ -205,11 +212,11 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
     }
     let book = Mutex.new(move b)
     scope {
-        let a = fork { if m.parallel > 1 { helper(m, id, book, snapshot, info, hashes, updates) } }
-        let c = fork { if m.parallel > 2 { helper(m, id, book, snapshot, info, hashes, updates) } }
-        let d = fork { if m.parallel > 3 { helper(m, id, book, snapshot, info, hashes, updates) } }
-        pump_peer(fd, mut p, mut state, book, snapshot, hashes, updates, addr.text()) ?? ()
-        helper(m, id, book, snapshot, info, hashes, updates)
+        let a = fork { if m.parallel > 1 { helper(m, id, book, t, info, hashes, updates) } }
+        let c = fork { if m.parallel > 2 { helper(m, id, book, t, info, hashes, updates) } }
+        let d = fork { if m.parallel > 3 { helper(m, id, book, t, info, hashes, updates) } }
+        pump_peer(fd, mut p, mut state, book, t, hashes, updates, addr.text()) ?? ()
+        helper(m, id, book, t, info, hashes, updates)
         std.tasks.Task.join_ok(move a)
         std.tasks.Task.join_ok(move c)
         std.tasks.Task.join_ok(move d)
@@ -359,5 +366,21 @@ test "cleanup failure after publication cannot lose the completion event" {
         assert !finish_publication(Transfer { key: 1, path: "saved", resume: "missing" }, updates)
         let .Ok(done) = updates.try_recv() else { assert false; return }
         assert done.finished && !done.failed && done.key == 1
+    }
+}
+
+test "peer progress uses live counters while sharing the transfer layout" {
+    provide { std.sys.Host } {
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let t = Transfer { key: 1, path: "dir", peer: "old", goal: 9, file_done: [0],
+            members: [Member { relative: "a", length: 9 }] }
+        let b = Book { state: [2,0], demand: [1,1], rarity: [1,1], online: 1, done: 5, file_done: [5] }
+        b.connections.insert("host","TCP")
+        progress(t,b,"host",12,updates)?
+        let .Ok(u) = updates.try_recv() else { assert false; return }
+        assert u.peer == "host" && u.peers == 1 && u.connected[0] == "host  TCP"
+        assert u.done == 5 && u.total == 9 && u.file_done[0] == 5 && u.rate == 12
+        assert t.file_done[0] == 0 && t.peer == "old"
     }
 }

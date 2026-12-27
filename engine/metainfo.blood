@@ -56,7 +56,7 @@ priv fn piece_layers(data: Vec<u8>) -> Vec<u8> fails { std.Malformed } {
     data.slice(start,end)
 }
 
-priv fn describe(info: Vec<u8>, layers: Vec<u8>) -> Layout fails { std.Malformed } {
+priv fn describe(info: [u8], layers: [u8]) -> Layout fails { std.Malformed } {
     let size = number(info, "piece length")?
     if size == 0 || size > 16777216 { fail std.Malformed { at: 0 } }
     if (number(info, "meta version") ?? 0) == 2 && (try field(info, 0, "pieces")).is_err() {

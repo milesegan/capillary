@@ -9,7 +9,7 @@ priv fn depth_for(size: u64) -> u64 {
     depth
 }
 
-priv fn request_layers(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, info: Vec<u8>, size: u64)
+priv fn request_layers(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, info: [u8], size: u64)
     -> Vec<u8> needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
     if size < 16384 || size > 16777216 || size & (size-1) != 0 { fail std.Malformed { at: 0 } }
     let plan = Layout { collect: true }
