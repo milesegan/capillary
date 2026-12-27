@@ -24,7 +24,7 @@ Perfusion implements its BitTorrent engine, high-density desktop UI, procedural 
 ## Requirements
 
 - Apple Silicon macOS (`arm64`)
-- Blood toolchain (`v0.0.23` or compatible)
+- Blood toolchain (`v0.0.25` or compatible)
 
 ## Build & Run
 

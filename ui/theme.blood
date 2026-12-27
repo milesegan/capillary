@@ -78,8 +78,8 @@ priv const AMBER: u32 = 0xf5a524
 priv const AMBER_SOFT: u32 = 0x292114
 
 // Reuse Blood's non-bouncing SWIFT timing scale for every transition.
-priv const STANDARD_MOTION: ui.motion.Token = ui.motion.Token { enter: ui.motion.SWIFT.enter, exit: ui.motion.SWIFT.enter }
-priv const QUICK_MOTION: ui.motion.Token = ui.motion.Token { enter: ui.motion.SWIFT.exit, exit: ui.motion.SWIFT.exit }
+priv const STANDARD_MOTION: motion.Token = motion.Token { enter: motion.SWIFT.enter, exit: motion.SWIFT.enter }
+priv const QUICK_MOTION: motion.Token = motion.Token { enter: motion.SWIFT.exit, exit: motion.SWIFT.exit }
 
 pub service Palette {
     fn motion() -> bool;
@@ -126,7 +126,7 @@ pub layer Palette.Display(move light: bool, move reduced: bool): Palette {
     }
 }
 
-priv fn motion_transition(token: ui.motion.Token) -> ui.Transition needs { Palette } {
+priv fn motion_transition(token: motion.Token) -> ui.Transition needs { Palette } {
     if Palette.motion() { .Curve(token.enter) } else { .Snap }
 }
 
