@@ -359,8 +359,8 @@ priv fn showcase_state(view: str) -> Desktop {
         s.panel = "about"
     } else if view == "update" {
         s.updater.phase = "available"
-        s.updater.available_version = "0.4.0"
-        s.updater.release_notes = "What's new in Capillary 0.4.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
+        s.updater.available_version = "0.5.0"
+        s.updater.release_notes = "What's new in Capillary 0.5.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
         s.panel = "update"
     } else if view == "review" {
         s.panel = "review"
