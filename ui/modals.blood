@@ -138,6 +138,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     else { Segment { label: "Standard", selected: !p.compact, action: .Command("density-std") } }
                 }
             }
+            toggle_row(mut v, "tg-menu", "Show in menu bar", "See transfer speeds and quick actions from any app.", p.menu_bar, BLUE, "menu-bar")
             rule(mut v, "ap-sep", BORDER)
             v.text("ap-tip", "Click column headers to sort. Use ⋯ in the table header to show Added Date and Tracker Host.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         }

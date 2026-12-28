@@ -287,6 +287,10 @@ priv fn setup_mac() -> u64 needs { Cocoa } {
     status
 }
 
+priv fn show_status_item(item: u64, visible: bool) needs { Cocoa } {
+    let _ = call(item,c"setVisible:",if visible { 1 } else { 0 })
+}
+
 priv fn mac_reduce_motion() -> bool needs { Cocoa } {
     let workspace = call(Cocoa.cls(c"NSWorkspace"), c"sharedWorkspace")
     call(workspace, c"accessibilityDisplayShouldReduceMotion") & 1 != 0

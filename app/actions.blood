@@ -387,6 +387,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "mse" { s.prefs.encrypted = !s.prefs.encrypted; return }
     if op == "dht" { s.prefs.dht = !s.prefs.dht; return }
     if op == "notify" { s.prefs.notifications = !s.prefs.notifications; return }
+    if op == "menu-bar" { s.prefs.menu_bar = !s.prefs.menu_bar; return }
     if op == "auto-update" { s.prefs.auto_update = !s.prefs.auto_update; return }
     if op == "check-update" {
         if s.updater.phase != "checking" && s.updater.phase != "installing" {

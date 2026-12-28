@@ -742,6 +742,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                 }
                 let changed = drain(mut s, updates, jobs, live)
                 if item == 0 { item = setup_mac() }
+                show_status_item(item, s.prefs.menu_bar)
                 if runner.window(1) is .Some(win) {
                     s.prefs.width = std.num.max(900, win.w.to_u64())
                     s.prefs.height = std.num.max(600, win.h.to_u64())

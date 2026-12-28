@@ -199,3 +199,11 @@ test "reopen history and only enqueue unfinished active rows" {
     assert !claim(live, job.key)
     assert claim(live, s.rows[0].key)
 }
+
+test "the menu bar item stays on for settings saved before it could be hidden" {
+    let old = std.json.encode(Preferences {}).replace(",\"menu_bar\":true", "")
+    assert !old.contains("menu_bar")
+    assert std.json.decode<Preferences>(old)?.menu_bar
+    let hidden = std.json.encode(Preferences { menu_bar: false })
+    assert !std.json.decode<Preferences>(hidden)?.menu_bar
+}

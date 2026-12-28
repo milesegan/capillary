@@ -32,6 +32,7 @@ pub struct Preferences {
     size_width: u64 = 155
     speed_width: u64 = 104
     compact: bool = true
+    menu_bar: bool = true
 }
 
 priv fn scheduled(p: Preferences, hour: u64) -> bool {
