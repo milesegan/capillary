@@ -77,8 +77,8 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
     // requests drain naturally before the smaller window takes effect.
     // A larger target can be blocked by the global budget or slow handshakes.
     let online = book.with { mut b => b.online }
-    let window = if state.udp.enabled || t.size < 65536 { 8u64 } else if online > 4 { std.num.min(state.window,256/online) } else { state.window }
-    let cap: u64 = if state.udp.enabled || t.size < 65536 || (t.size >= 1048576 && online > 4) { 1 } else { 8 }
+    let window = if t.size < 65536 { 8u64 } else if online > 4 { std.num.min(state.window,256/online) } else { state.window }
+    let cap: u64 = if t.size < 65536 || (t.size >= 1048576 && online > 4) { 1 } else { 8 }
     while !TransferControl.stopped() {
         while outstanding < window {
             if pending.is_empty() || pending[pending.len()-1].sent == pending[pending.len()-1].seen.len() {
@@ -149,8 +149,7 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
             }
             if !wait { return .None }
             announce_verified(fd,mut p,mut state,book)?
-            let events: Vec<std.sys.PollEvent> = []
-            if state.udp.pos < state.udp.buffer.len() || std.sys.Poll.wait(mut p,mut events,.Some(100000000))? > 0 {
+            if wire_ready(fd,mut p,mut state,100000000)? {
                 let _ = receive_duplex(fd,mut p,mut state,0,book,t,hashes,updates)?
                 if !state.unchoked { return .None }
             }

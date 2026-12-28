@@ -208,7 +208,8 @@ priv fn drag_window(mut s: Desktop, kind: ui.DragKind) needs { Cocoa } {
     }
 }
 
-// Apps opened from Finder may hold 256 files. A peer uses two: its socket and a poller.
+// Apps opened from Finder may hold 256 files. A peer uses two, its socket and a poller,
+// and a third while it is dialed over both TCP and uTP.
 priv fn raise_file_limit() needs { Cocoa } {
     let files: i32 = 8
     let limits: Vec<u64> = [0,0]

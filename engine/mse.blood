@@ -112,11 +112,11 @@ priv fn mse_hash(tag: str, data: [u8], extra: [u8]) -> Vec<u8> {
 }
 
 priv fn negotiate(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash: [u8], secret: [u8])
-    needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.sys.IoError, std.Malformed } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let generator = Vec.filled<u8>(96,0)
     generator[95] = 2
-    std.sys.Net.send(fd,exchange(generator,secret)?)?
-    let remote = exact(fd,mut p,96)?
+    raw_write(fd,mut p,mut state,exchange(generator,secret)?)?
+    let remote = raw_read(fd,mut p,mut state,96)?
     let s = exchange(remote,secret)?
     let identity = Vec.filled<u8>(96,0)
     if s == identity { fail std.Malformed { at: 0 } }
@@ -132,21 +132,21 @@ priv fn negotiate(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash
     options[11] = 2
     transform(mut state.tx,mut options)
     request.push_bytes(options)
-    std.sys.Net.send(fd,request)?
+    raw_write(fd,mut p,mut state,request)?
     let marker = Vec.filled<u8>(8,0)
     transform(mut state.rx,mut marker)
-    let window = exact(fd,mut p,8)?
+    let window = raw_read(fd,mut p,mut state,8)?
     for _ in 0..512 {
         if window == marker { break }
         let _ = window.try_remove(0)
-        window.push_bytes(exact(fd,mut p,1)?)
+        window.push_bytes(raw_read(fd,mut p,mut state,1)?)
     }
     if window != marker { fail std.Malformed { at: 0 } }
-    let answer = exact(fd,mut p,6)?
+    let answer = raw_read(fd,mut p,mut state,6)?
     transform(mut state.rx,mut answer)
     let pad = word(answer,2)%65536
     if word(answer,0) != 2 || pad > 512 { fail std.Malformed { at: 0 } }
-    let padding = exact(fd,mut p,pad)?
+    let padding = raw_read(fd,mut p,mut state,pad)?
     transform(mut state.rx,mut padding)
 }
 
@@ -167,27 +167,27 @@ test "MSE field encoding and stream continuity" {
 
 // `opening` holds the bytes already read to tell this apart from a plain handshake.
 priv fn accept_mse(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, lib: Mutex<Library>, opening: Vec<u8>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
     let generator = Vec.filled<u8>(96,0)
     generator[95] = 2
     let remote = opening.clone()
-    remote.push_bytes(exact(fd,mut p,96-opening.len())?)
+    remote.push_bytes(raw_read(fd,mut p,mut state,96-opening.len())?)
     let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
-    std.sys.Net.send(fd,exchange(generator,secret)?)?
+    raw_write(fd,mut p,mut state,exchange(generator,secret)?)?
     let s = exchange(remote,secret)?
     let identity = Vec.filled<u8>(96,0)
     if s == identity { fail std.Malformed { at: 0 } }
     identity[95] = 1
     if s == identity { fail std.Malformed { at: 0 } }
     let marker = mse_hash("req1",s,[])
-    let window = exact(fd,mut p,20)?
+    let window = raw_read(fd,mut p,mut state,20)?
     for _ in 0..512 {
         if window == marker { break }
         let _ = window.try_remove(0)
-        window.push_bytes(exact(fd,mut p,1)?)
+        window.push_bytes(raw_read(fd,mut p,mut state,1)?)
     }
     if window != marker { fail std.Malformed { at: 0 } }
-    let request = exact(fd,mut p,20)?
+    let request = raw_read(fd,mut p,mut state,20)?
     let mask = mse_hash("req3",s,[])
     for i in 0..20 { request[i] = request[i]^mask[i] }
     let hash: Vec<u8> = lib.with { mut l =>
@@ -199,14 +199,14 @@ priv fn accept_mse(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, lib
     if hash.is_empty() { fail std.Malformed { at: 0 } }
     state.tx = key_stream(mse_hash("keyB",s,hash))
     state.rx = key_stream(mse_hash("keyA",s,hash))
-    let offer = exact(fd,mut p,14)?
+    let offer = raw_read(fd,mut p,mut state,14)?
     transform(mut state.rx,mut offer)
     let n = word(offer,10)%65536
     if word(offer,0) != 0 || word(offer,4) != 0 || word(offer,8)&2 == 0 || n > 512 { fail std.Malformed { at: 0 } }
-    let pad = exact(fd,mut p,n+2)?
+    let pad = raw_read(fd,mut p,mut state,n+2)?
     transform(mut state.rx,mut pad)
     let answer = Vec.filled<u8>(14,0)
     answer[11] = 2
     transform(mut state.tx,mut answer)
-    std.sys.Net.send(fd,answer)?
+    raw_write(fd,mut p,mut state,answer)?
 }

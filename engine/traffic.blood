@@ -49,6 +49,8 @@ priv fn global_cap(p: Preferences, up: bool, hour: u64) -> u64 {
 // All peer connections for one transfer share its slot and activity clock.
 pub struct Budget {
     peer_workers: u64 = 0
+    lanes: u64 = 0
+    borrowed: u64 = 0
     downloads: Map<u64, u64> = Map.new()
     recovering: Vec<u64> = []
     verifying: u64 = 0
@@ -72,19 +74,32 @@ priv fn advance_activity(mut b: Budget, key: u64, now: u64) {
     if (try b.downloads.get(key)) is .Ok(last) && now > last { b.downloads.insert(key, now) }
 }
 
-priv const GLOBAL_PEERS: u64 = 128
+priv const GLOBAL_PEERS: u64 = 160
 // Download growth leaves these for seeding and for starting other downloads.
 priv const SPARE_PEERS: u64 = 16
 
-// Each connection keeps a thread, even while idle. Divide them so that many
-// simultaneous downloads stay within the task pool.
-priv fn download_room(concurrent: u64) -> u64 { std.num.clamp(160/std.num.max(1,concurrent),MAX_PEERS,MAX_CONNECTIONS) }
+// Download workers keep a thread each, even while idle, and the task pool has
+// about 250. Every download may have MAX_PEERS of these lanes. Beyond that it
+// borrows from what the simultaneous downloads setting leaves over.
+priv const LANES: u64 = 190
+
+priv fn take_lane(mut b: Budget, extra: bool) -> bool {
+    if b.lanes >= LANES { return false }
+    if extra {
+        if b.borrowed+MAX_PEERS*b.prefs.concurrent >= LANES { return false }
+        b.borrowed += 1
+    }
+    b.lanes += 1
+    true
+}
 
 pub shareable service Traffic {
     fn upload_cap(key: u64) -> Option<u64>;
     fn try_peer() -> bool;
     fn crowded() -> bool;
     fn release_peer();
+    fn try_lane(extra: bool) -> bool;
+    fn release_lane(extra: bool);
     fn request_slot(key: u64, now: u64) -> bool;
     fn received(key: u64, now: u64);
     fn delay(key: u64, up: bool, bytes: u64, local: u64, now: u64, hour: u64) -> u64;
@@ -96,6 +111,8 @@ pub layer Traffic.Unlimited: Traffic {
     fn try_peer() -> bool { true }
     fn crowded() -> bool { false }
     fn release_peer() {}
+    fn try_lane(_extra: bool) -> bool { true }
+    fn release_lane(_extra: bool) {}
     fn request_slot(_key: u64, _now: u64) -> bool { true }
     fn received(_key: u64, _now: u64) {}
     fn delay(_key: u64, _up: bool, _bytes: u64, _local: u64, _now: u64, _hour: u64) -> u64 { 0 }
@@ -139,6 +156,15 @@ pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
     }
     fn release_peer() {
         std.sync.Shared.with_mutex(shared) { mut b => b.peer_workers -= 1 }
+    }
+    fn try_lane(extra: bool) -> bool {
+        std.sync.Shared.with_mutex(shared) { mut b => take_lane(mut b,extra) }
+    }
+    fn release_lane(extra: bool) {
+        std.sync.Shared.with_mutex(shared) { mut b =>
+            b.lanes -= 1
+            if extra { b.borrowed -= 1 }
+        }
     }
     fn request_slot(key: u64, now: u64) -> bool {
         std.sync.Shared.with_mutex(shared) { mut b =>

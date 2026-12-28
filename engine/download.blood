@@ -115,9 +115,12 @@ priv const PROBES: u64 = 16
 
 priv fn lanes(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Update>, directory: str, seeds: std.sync.Channel<SeedSocket>, count: u64)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    if count <= 1 { lane(race,m,peers,id,base,updates,directory,seeds); return }
+    if count <= 1 || !Traffic.try_lane(false) { lane(race,m,peers,id,base,updates,directory,seeds); return }
     scope {
-        let task = fork { lane(race,m,peers,id,base,updates,directory,seeds) }
+        let task = fork {
+            lane(race,m,peers,id,base,updates,directory,seeds)
+            Traffic.release_lane(false)
+        }
         lanes(race,m,peers,id,base,updates,directory,seeds,count-1)
         std.tasks.Task.join_ok(move task)
     }
@@ -127,7 +130,7 @@ priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8]
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let race = Mutex.new(Contest { next: cursor })
     let base = t.clone()
-    let count = if peers.len() <= 4 { 1u64 } else if m.parallel < 4 { std.num.max(1,m.parallel) } else { std.num.min(PROBES,m.room) }
+    let count = if peers.len() <= 4 { 1u64 } else if m.parallel < 4 { std.num.max(1,m.parallel) } else { PROBES }
     lanes(race,m,peers,id,base,updates,directory,seeds,count)
     let end = Mutex.into_inner(move race)
     if end.result is .Some(last) { t = last.clone() }
@@ -136,17 +139,15 @@ priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8]
 
 priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let udp = false
-    let fd = dial(addr) catch {
-        _ => { if m.encrypted { fail std.Malformed { at: 0 } }; udp = true; std.sys.dial_udp(addr)? }
-    }
-    errdefer std.sys.Net.close_quiet(move fd)
     let state = Session { v2: m.v2.clone(), private_swarm: m.private_swarm }
-    fetch_session(fd,udp,mut state,addr,m,peers,cursor,id,mut t,updates,directory,race,seeds)?
+    let fd = reach(addr,id,mut state.udp)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    errdefer hang_up(fd,mut state.udp)
+    fetch_session(fd,mut state,addr,m,peers,cursor,id,mut t,updates,directory,race,seeds)?
     finish_socket(move fd,move state,t.key,seeds)
 }
 
-priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>, seeds: std.sync.Channel<SeedSocket>)
+priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, race: Mutex<Contest>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let p = watch(fd)?
     defer release(mut p)
@@ -154,8 +155,6 @@ priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sy
         let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
         negotiate(fd, mut p, mut state, m.hash, secret)?
     }
-    if udp { open_utp(fd,mut p,mut state,id,peers.len()>4)? }
-    errdefer { if udp { packet_out(fd, state.udp, 1, []) ?? () } }
     let received = metadata(fd, mut p, mut state, m.hash, id, !m.info.is_empty())?
     let info = if m.info.is_empty() { received.view_of() } else { m.info.view_of() }
     let end: u64 = 0
@@ -227,7 +226,6 @@ priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sy
     if m.dht && !state.private_swarm && public_peer(addr) && !b.contacted.contains("DHT") {
         b.backups.push("DHT")
     }
-    b.limit = m.room
     b.scaling = Scaling { at: std.sys.Clock.now(), target: std.num.clamp(m.parallel,1,4) }
     if m.parallel < 4 { b.limit = std.num.max(m.parallel,1) }
     let book = Mutex.new(move b)

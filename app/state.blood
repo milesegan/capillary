@@ -474,7 +474,6 @@ priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: s
     m.preview = m.info.is_empty() || s.rows[index].preview
     m.port = s.prefs.port.to_u16()
     m.parallel = s.prefs.connections
-    m.room = download_room(s.prefs.concurrent)
     m.dht = s.prefs.dht
     m.encrypted = s.prefs.encrypted
     let _ = jobs.try_send(Job { key: s.serial, cache: cache_path(s, s.rows[index].token), destination: s.rows[index].destination.clone(), magnet: move m })

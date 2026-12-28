@@ -3,7 +3,7 @@ namespace perfusion
 // At most this many peers send to us at once in one torrent.
 priv const MAX_PEERS: u64 = 16
 // Further connections are for peers that want our pieces.
-priv const MAX_CONNECTIONS: u64 = 40
+priv const MAX_CONNECTIONS: u64 = 60
 
 // Sample blocks, not completed pieces: a single piece can be 16 MiB.
 @derive(Copy)
@@ -59,7 +59,7 @@ priv fn worker_room(b: Book) -> u64 {
 
 priv fn has_work(b: Book, now: u64, size: u64) -> bool {
     if b.running >= worker_room(b) { return false }
-    if !b.candidates.is_empty() || (b.online+b.waiting > 0 && !b.udp_pending.is_empty()) { return true }
+    if !b.candidates.is_empty() { return true }
     for retry in b.retries { if now >= retry.after { return true } }
     if !b.spares.is_empty() && b.online < b.scaling.target { return true }
     !b.refreshing && !b.backups.is_empty() && b.goal-b.done > 8*size
@@ -117,7 +117,13 @@ priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u
         if target == 0 { return }
         // Losing probes may still be draining their handshakes.
         let probes = race.with { mut r => r.pending.len()-1 }
-        if workers+probes < target && !Traffic.crowded() && Traffic.try_peer() {
+        let extra = workers >= MAX_PEERS
+        if workers+probes < target && !Traffic.crowded() && Traffic.try_lane(extra) {
+            if !Traffic.try_peer() {
+                Traffic.release_lane(extra)
+                std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+                continue
+            }
             book.with { mut b => b.running += 1 }
             scope {
                 let task = fork {
@@ -125,6 +131,7 @@ priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u
                     book.with { mut b => b.running -= 1 }
                     Traffic.release_peer()
                     follow_swarm(m,id,book,t,info,hashes,updates,seeds)
+                    Traffic.release_lane(extra)
                 }
                 grow_swarm(m,id,book,t,info,hashes,updates,race,workers+1,seeds)
                 std.tasks.Task.join_ok(move task)
@@ -209,6 +216,17 @@ test "desktop peer permits are shared and reusable" {
     assert (std.sync.Shared.with_mutex(shared) { mut b => b.peer_workers }) == 0
 }
 
+test "a busy download borrows spare lanes but leaves enough for the others" {
+    let b = Budget { prefs: Preferences { concurrent: 10 } }
+    let borrowed: u64 = 0
+    while take_lane(mut b,true) { borrowed += 1 }
+    assert borrowed == LANES-10*MAX_PEERS
+    for _ in 0..10*MAX_PEERS { assert take_lane(mut b,false) }
+    assert !take_lane(mut b,false)
+    let many = Budget { prefs: Preferences { concurrent: 40 } }
+    assert !take_lane(mut many,true) && take_lane(mut many,false)
+}
+
 test "cancelling a peer handshake returns the last global permit" {
     let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {}, peer_workers: GLOBAL_PEERS-1 })
     defer std.sync.Shared.release_mutex(move shared)
@@ -276,7 +294,7 @@ test "late addresses wake a settled swarm and spent candidates do not fill the q
     let addr = std.sys.SocketAddr.parse("203.0.113.8:6881")?
     offer_peers(mut b,[addr,addr,std.sys.SocketAddr.localhost(5000)])
     assert has_work(b,0,1000)
-    assert next_address(mut b,0) == .Some((addr,false))
+    assert next_address(mut b,0) == .Some(addr)
     offer_peers(mut b,[addr])
     assert !has_work(b,0,1000)
     b.backups.push("tracker:9000")
@@ -288,14 +306,14 @@ test "late addresses wake a settled swarm and spent candidates do not fill the q
 test "verified peer retries back off, deduplicate and stop after two attempts" {
     let b = Book { state: [], demand: [], rarity: [], goal: 1000000, online: 1 }
     let addr = std.sys.SocketAddr.localhost(6881)
-    retry_peer(mut b,addr.text(),0,true)
-    retry_peer(mut b,addr.text(),0,true)
+    retry_peer(mut b,addr.text(),0)
+    retry_peer(mut b,addr.text(),0)
     assert !has_work(b,999999999,1000) && b.retries.len() == 1
-    assert next_address(mut b,1000000000) == .Some((addr,true))
-    retry_peer(mut b,addr.text(),2000000000,true)
+    assert next_address(mut b,1000000000) == .Some(addr)
+    retry_peer(mut b,addr.text(),2000000000)
     assert next_address(mut b,11999999999).is_none()
-    assert next_address(mut b,12000000000) == .Some((addr,true))
-    retry_peer(mut b,addr.text(),13000000000,true)
+    assert next_address(mut b,12000000000) == .Some(addr)
+    retry_peer(mut b,addr.text(),13000000000)
     assert b.retries.is_empty()
 }
 
@@ -303,9 +321,9 @@ test "the last download lane waits for a pending retry but exits on exhaustion" 
     let b = Book { state: [], demand: [], rarity: [], goal: 1000000 }
     let addr = std.sys.SocketAddr.localhost(6881)
     assert swarm_finished(b)
-    retry_peer(mut b,addr.text(),0,false)
+    retry_peer(mut b,addr.text(),0)
     assert !swarm_finished(b) && !has_work(b,500000000,1000)
-    assert next_address(mut b,1000000000) == .Some((addr,false))
+    assert next_address(mut b,1000000000) == .Some(addr)
     b.running = 2
     assert !swarm_finished(b)
     b.running = 1
@@ -315,18 +333,18 @@ test "the last download lane waits for a pending retry but exits on exhaustion" 
 test "waiting peers leave room for others up to the connection limit" {
     let b = Book { state: [], demand: [], rarity: [], goal: 1000000, running: 4, waiting: 3,
         candidates: [std.sys.SocketAddr.localhost(6881)] }
-    assert worker_room(b) == 40
+    assert worker_room(b) == MAX_CONNECTIONS
     let addr = b.candidates[0]
     b.candidates.clear()
-    b.udp_pending.push(addr)
+    b.backups.push("tracker:9000")
     assert worker_room(b) == 7 && has_work(b,0,1000)
     b.running = 7
     assert !has_work(b,0,1000)
     b.candidates.push(addr)
-    b.waiting = 39
-    b.running = 39
-    assert worker_room(b) == 40 && has_work(b,0,1000)
-    b.running = 40
+    b.waiting = MAX_CONNECTIONS-1
+    b.running = MAX_CONNECTIONS-1
+    assert worker_room(b) == MAX_CONNECTIONS && has_work(b,0,1000)
+    b.running = MAX_CONNECTIONS
     assert !has_work(b,0,1000)
 }
 
@@ -336,9 +354,9 @@ test "a download keeps meeting peers after it has enough senders" {
     assert has_work(b,0,1000)
     // A seed set aside is only dialed again when a sender is missing.
     b.candidates.clear()
-    b.spares.push(RetryPeer { addr: std.sys.SocketAddr.localhost(7000), after: 0, udp: false })
+    b.spares.push(RetryPeer { addr: std.sys.SocketAddr.localhost(7000), after: 0 })
     b.running = 3
     assert !has_work(b,0,1000) && next_address(mut b,0).is_none()
     b.online = 3
-    assert has_work(b,0,1000) && next_address(mut b,0) == .Some((std.sys.SocketAddr.localhost(7000),false))
+    assert has_work(b,0,1000) && next_address(mut b,0) == .Some(std.sys.SocketAddr.localhost(7000))
 }

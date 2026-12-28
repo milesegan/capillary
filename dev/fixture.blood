@@ -61,19 +61,31 @@ priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0, seed_port
     }
 }
 
+// Accept the first uTP connection to arrive on a bound socket.
+priv fn greet_utp(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    ready(mut p,12)?
+    let packet = std.bytes.Bytes.new()
+    let r = std.sys.Net.recv_from(fd,mut packet,2048)?
+    // An earlier connection may still be saying goodbye.
+    while packet.len() < 20 || packet.view_of()[0] != 65 {
+        packet.clear()
+        ready(mut p,12)?
+        r = std.sys.Net.recv_from(fd,mut packet,2048)?
+    }
+    std.sys.Net.set_nonblocking(fd,true)?
+    let now = std.sys.Clock.now()
+    state.udp = Utp { enabled: true, open: true, remote: .Some(r.addr), id: (word(packet,0)+1)%65536, seq: 65530,
+        ack: word(packet,16)/65536, heard: now, progress: now }
+    emit(fd,mut state.udp,2,state.udp.seq,[])
+}
+
 priv fn seed(fd: std.os.Fd, info: [u8], data: [u8], corrupt: bool, reconnect: bool, utp: bool = false)
     needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
     let p = watch(fd)?
     defer release(mut p)
     let state = Session {}
-    if utp {
-        ready(mut p,12)?
-        let packet = std.bytes.Bytes.new()
-        let r = std.sys.Net.recv_from(fd,mut packet,2048)?
-        if packet.len() < 20 || packet.view_of()[0] != 65 { fail std.Malformed { at: 0 } }
-        state.udp = Utp { enabled: true, remote: .Some(r.addr), id: (word(packet,0)+1)%65536, seq: 2000, ack: word(packet,16)/65536 }
-        packet_out(fd,state.udp,2,[])?
-    }
+    if utp { greet_utp(fd,mut p,mut state)? }
     let hello = wire_read(fd, mut p,mut state,68)?
     if !matches_hash(info, hello[28..48]) { fail std.Malformed { at: 0 } }
     wire_write(fd,mut p,mut state,hello[0..48],false)?
@@ -354,7 +366,7 @@ test "desktop resolves a queued magnet, downloads from cached metadata and seeds
     }
 }
 
-test "the seeder accepts plain and encrypted peers and encrypts when a peer insists" {
+test "the seeder serves plain, encrypted and uTP peers" {
     provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("perfusion-mse-seed-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -403,7 +415,49 @@ test "the seeder accepts plain and encrypted peers and encrypts when a peer insi
         }
         // The address rests instead of being dialed again at once.
         lib.with { mut l => assert l.peers.len() == 1 && l.peers[0].after > now_seconds() && l.peers[0].after != DIALING }
+        // This peer has no TCP listener, so only uTP can reach it.
+        let datagrams = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        defer std.sys.Net.close_quiet(move datagrams)
+        let only = std.sys.SocketAddr.localhost(std.sys.Net.local_port(datagrams)?)
+        for encrypted in [false,true] {
+            lib.with { mut l =>
+                l.quitting = false
+                l.encrypted = encrypted
+                l.peers.clear()
+                offer_seeds(mut l,1,[only],0)
+            }
+            scope {
+                let worker = fork {
+                    let seeds = std.sync.Channel.new<SeedSocket>(0)
+                    defer drain_seeds(move seeds)
+                    seed_worker(lib,updates,seeds,"-TFTEST-000000000001",true)
+                }
+                let result: Option<()> = try leech_over_utp(datagrams,lib.with { mut l => l.rows.clone() },hash,data,encrypted)
+                lib.with { mut l => l.quitting = true }
+                std.tasks.Task.join_ok(move worker)
+                assert result.is_some()
+            }
+        }
     }
+}
+
+priv fn leech_over_utp(fd: std.os.Fd, rows: Vec<Update>, hash: [u8], data: Vec<u8>, encrypted: bool)
+    needs { std.sys.Random, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session {}
+    greet_utp(fd,mut p,mut state)?
+    defer hang_up(fd,mut state.udp)
+    if encrypted {
+        let lib = Mutex.new(Library { rows: rows.clone() })
+        defer { let _ = Mutex.into_inner(move lib) }
+        let opening = raw_read(fd,mut p,mut state,20)?
+        accept_mse(fd,mut p,mut state,lib,opening)?
+    }
+    let hello = wire_read(fd,mut p,mut state,68)?
+    if !plain_hello(hello) { fail std.Malformed { at: 0 } }
+    wire_write(fd,mut p,mut state,handshake(hash,"-TFTEST-000000000002"),false)?
+    request_prefix(fd,mut p,mut state,data)?
 }
 
 priv fn leech_prefix(addr: std.sys.SocketAddr, hash: [u8], data: Vec<u8>, encrypted: bool)

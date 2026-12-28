@@ -11,7 +11,7 @@ priv linear struct SeedSocket {
 
 priv fn close_seed(move job: SeedSocket) needs { std.sys.Net, std.sys.Clock } {
     let SeedSocket { fd, key: _, expires: _, state } = move job
-    if state.udp.enabled { packet_out(fd,state.udp,1,[]) ?? () }
+    hang_up(fd,mut state.udp)
     std.sys.Net.close_quiet(move fd)
 }
 
@@ -51,9 +51,9 @@ priv const SEED_PEERS: u64 = 4096
 priv const DIALING: u64 = std.u64.MAX
 // How long to leave a peer alone, in seconds, after each kind of attempt.
 priv const REST_SEED: u64 = 14400
-priv const REST_UNREACHABLE: u64 = 3600
-priv const REST_QUIET: u64 = 1800
-priv const REST_LEECHER: u64 = 300
+priv const REST_UNREACHABLE: u64 = 900
+priv const REST_QUIET: u64 = 600
+priv const REST_LEECHER: u64 = 60
 
 // Peers recommended by a leecher go first. Unlike a tracker's list, those were
 // online moments ago and exclude known seeds.
@@ -185,19 +185,17 @@ test "handoff waits for publication and rejects failed or stopped transfers" {
 
 // A just-finished swarm can hand over more idle sockets than there are
 // workers. Rotate them until they have data, without repeating the handshake.
-priv fn retained_ready(job: SeedSocket) -> bool needs { std.sys.Poll } fails { std.sys.IoError } {
-    if job.state.udp.pos < job.state.udp.buffer.len() { return true }
+priv fn retained_ready(mut job: SeedSocket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
     let p = watch(job.fd)?
     defer release(mut p)
-    let events: Vec<std.sys.PollEvent> = []
-    std.sys.Poll.wait(mut p,mut events,.Some(100000000))? > 0
+    wire_ready(job.fd,mut p,mut job.state,100000000)?
 }
 
 priv fn serve_socket(move job: SeedSocket, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
     needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
     let SeedSocket { fd, key, expires: _, state } = move job
     defer std.sys.Net.close_quiet(move fd)
-    defer { if state.udp.enabled { packet_out(fd,state.udp,1,[]) ?? () } }
+    defer hang_up(fd,mut state.udp)
     if key == 0 { return upload_stream(fd,lib,updates,id)? }
     let .Some(pair) = seed_row(lib,key) else { return }
     let (r,path) = move pair
@@ -215,12 +213,13 @@ priv fn dial_seed(target: SeedTarget, lib: Mutex<Library>, updates: std.sync.Cha
     let .Some(pair) = seed_row(lib,target.key) else { return .Unreachable }
     let (r,path) = move pair
     let .Ok(m) = try parse(r.link) else { return .Unreachable }
-    let socket: Option<std.os.Fd> = try dial(target.addr)
+    let state = Session {}
+    let socket: Option<std.os.Fd> = try reach(target.addr,id,mut state.udp)
     let .Some(fd) = move socket else { return .Unreachable }
     defer std.sys.Net.close_quiet(move fd)
     let .Ok(p) = try watch(fd) else { return .Unreachable }
     defer release(mut p)
-    let state = Session {}
+    defer hang_up(fd,mut state.udp)
     let greeted: Option<Vec<u8>> = try greet_leecher(fd,mut p,mut state,m.hash,id,encrypted)
     let .Some(reply) = move greeted else { return .Refused }
     if reply.slice(48,68) == id { return .Seed }
@@ -264,8 +263,9 @@ priv fn discover_seeds(lib: Mutex<Library>, id: [u8])
                 if (next.get(tag) ?? 0) > now { continue }
                 let seconds: u64 = 0
                 let peers = discover(host,m,id,mut seconds)
-                let answered = !peers.is_empty() || seconds > 0
-                next.insert(tag,now+if answered { std.num.clamp(seconds,900,7200) } else { 1800 })
+                // DHT nodes set no interval. A tracker's own is always respected.
+                let wait: u64 = if host == "DHT" { 300 } else if seconds == 0 { 900 } else { std.num.clamp(seconds,900,7200) }
+                next.insert(tag,now+wait)
                 // Remote discovery must not turn the seeder into a LAN client.
                 let own = "127.0.0.1:$port"
                 let trusted = host.starts_with("127.0.0.1:")
@@ -302,7 +302,7 @@ priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seed
                     queue_seed(seeds,move job)
                     continue
                 }
-                let .Ok(ready) = try retained_ready(job) else { close_seed(move job); continue }
+                let .Ok(ready) = try retained_ready(mut job) else { close_seed(move job); continue }
                 if !ready { queue_seed(seeds,move job); continue }
             }
             // The download worker may still own the last permit during handoff.

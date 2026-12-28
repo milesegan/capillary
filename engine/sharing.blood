@@ -199,7 +199,7 @@ priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, l
     defer flush_upload(mut state,r.key,updates)
     while available(lib,r.token) {
         // Downloaders often pause between requests. Do not hang up on them.
-        if state.udp.pos >= state.udp.buffer.len() { ready(mut p,SEED_IDLE)? }
+        wire_wait(fd,mut p,mut state,SEED_IDLE)?
         let n = word(wire_read(fd,mut p,mut state,4)?,0)
         if n > 65536 { fail std.Malformed { at: 0 } }
         if n == 0 { continue }

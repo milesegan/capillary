@@ -1,0 +1,175 @@
+namespace perfusion
+
+// A bad link between two loopback sockets: it loses, repeats, delays and
+// reorders datagrams, and can only pass so many bytes a second.
+@derive(Copy)
+priv struct Link {
+    lost: u64 = 0
+    repeated: u64 = 0
+    delay: u64 = 0
+    jitter: u64 = 0
+    // Bytes per second, with a queue that drops what does not fit. Zero is unlimited.
+    speed: u64 = 0
+    queue: u64 = 0
+}
+
+priv struct Parcel {
+    at: u64
+    forward: bool
+    bytes: Vec<u8>
+}
+
+priv fn chance(mut state: u64, percent: u64) -> bool { roll(mut state,100) < percent }
+
+priv fn roll(mut state: u64, limit: u64) -> u64 {
+    state = (state*1103515245+12345)%2147483648
+    (state/65536)%std.num.max(1,limit)
+}
+
+priv fn relay(front: std.os.Fd, back: std.os.Fd, link: Link, done: std.sync.Atomic<bool>) -> u64
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer release(mut p)
+    std.sys.Poll.register_fd(mut p,front.borrow(),std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut p,back.borrow(),std.sys.Token { raw: 2 },std.sys.Interest.of(.Readable))?
+    std.sys.Net.set_nonblocking(front,true)?
+    std.sys.Net.set_nonblocking(back,true)?
+    let client: Option<std.sys.SocketAddr> = .None
+    let waiting: Vec<Parcel> = []
+    let events: Vec<std.sys.PollEvent> = []
+    let seed: u64 = 7
+    // When the slow part of the link will have sent everything it holds.
+    let free: [u64; 2] = [0,0]
+    let longest: u64 = 0
+    while !done.load(.Acquire) {
+        let _ = std.sys.Poll.wait(mut p,mut events,.Some(1000000))?
+        for forward in [true,false] {
+            for _ in 0..64 {
+                let packet = std.bytes.Bytes.new()
+                let got: Option<std.sys.DatagramInfo> = if forward { try std.sys.Net.recv_from(front,mut packet,65536) }
+                    else { try std.sys.Net.recv_from(back,mut packet,65536) }
+                let .Some(info) = got else { break }
+                if forward { client = .Some(info.addr) }
+                if chance(mut seed,link.lost) { continue }
+                let now = std.sys.Clock.now()
+                let way: u64 = if forward { 0 } else { 1 }
+                let at = now+link.delay+roll(mut seed,link.jitter/1000)*1000
+                if link.speed > 0 {
+                    let start = std.num.max(now,free[way])
+                    if (start-now)*link.speed/1000000000 > link.queue { continue }
+                    longest = std.num.max(longest,start-now)
+                    free[way] = start+packet.len()*1000000000/link.speed
+                    at += free[way]-now
+                }
+                let bytes = std.bytes.Bytes.into_vec(move packet)
+                if chance(mut seed,link.repeated) { waiting.push(Parcel { at: at+3000000, forward, bytes: bytes.clone() }) }
+                waiting.push(Parcel { at, forward, bytes: move bytes })
+            }
+        }
+        let now = std.sys.Clock.now()
+        for item in waiting {
+            if item.at > now { continue }
+            if item.forward { std.sys.Net.send(back,item.bytes) ?? () }
+            else if client is .Some(to) { let _: Option<u64> = try std.sys.Net.send_to(front,to,item.bytes) }
+        }
+        waiting.retain() { item => item.at > now }
+    }
+    longest
+}
+
+priv fn pattern(size: u64, step: u64) -> Vec<u8> {
+    let v = Vec.with_capacity<u8>(size)
+    for i in 0..size { v.push(((i*step+i/251)%256).to_u8()) }
+    v
+}
+
+priv fn answer_utp(fd: std.os.Fd, incoming: Vec<u8>, outgoing: Vec<u8>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let p = watch(fd)?
+    defer release(mut p)
+    let state = Session {}
+    greet_utp(fd,mut p,mut state)?
+    trade(fd,mut p,mut state,incoming,outgoing)?
+}
+
+// Both sides send at once, as peers that need each other's pieces do.
+priv fn trade(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, incoming: Vec<u8>, outgoing: Vec<u8>)
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    wire_write(fd,mut p,mut state,outgoing,false)?
+    let at: u64 = 0
+    while at < incoming.len() {
+        let n = std.num.min(16384,incoming.len()-at)
+        if wire_read(fd,mut p,mut state,n)? != incoming.slice(at,at+n) { fail std.Malformed { at: at } }
+        at += n
+    }
+    // The other side still needs our acknowledgements, and perhaps a resend.
+    let until = std.sys.Clock.now()+3000000000
+    while !state.udp.closed && std.sys.Clock.now() < until && !(state.udp.flight.is_empty()) { wait_utp(fd,mut p,mut state.udp,20000000)? }
+    until = std.sys.Clock.now()+700000000
+    while std.sys.Clock.now() < until { wait_utp(fd,mut p,mut state.udp,20000000)? }
+}
+
+// Returns milliseconds taken and the longest time a datagram queued.
+priv fn exchange_over(link: Link, up: u64, down: u64) -> (u64,u64)
+    needs { std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    defer std.sys.Net.close_quiet(move server)
+    let front = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+    defer std.sys.Net.close_quiet(move front)
+    let back = std.sys.dial_udp(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+    defer std.sys.Net.close_quiet(move back)
+    let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(front)?)
+    let sent = pattern(up,7)
+    let reply = pattern(down,13)
+    let done = std.sync.Atomic.new(false)
+    let begun = std.sys.Clock.now()
+    let result: (bool,bool,u64) = scope {
+        let middle = fork { relay(front,back,link,done) ?? 0 }
+        let other = fork {
+            let served: Option<()> = try answer_utp(server,sent,reply)
+            served.is_some()
+        }
+        let state = Session {}
+        let ours: Option<()> = try {
+            let fd = reach(addr,"-TFTEST-000000000001",mut state.udp)?
+            defer std.sys.Net.close_quiet(move fd)
+            let p = watch(fd)?
+            defer release(mut p)
+            trade(fd,mut p,mut state,reply,sent)?
+        }
+        let theirs = std.tasks.Task.join_ok(move other)
+        done.store(true,.Release)
+        (ours.is_some(),theirs,std.tasks.Task.join_ok(move middle))
+    }
+    let _ = std.sync.Atomic.into_inner(move done)
+    if !result.0 || !result.1 { fail std.Malformed { at: 0 } }
+    ((std.sys.Clock.now()-begun)/1000000,result.2/1000000)
+}
+
+test "uTP delivers both directions intact over a link that loses, repeats and reorders" {
+    provide { std.sys.Host, std.tasks.PoolTasks, TransferControl.Unrestricted } {
+        let link = Link { lost: 3, repeated: 2, delay: 10000000, jitter: 8000000 }
+        let (elapsed,_) = exchange_over(link,300000,300000)?
+        let _ = dbg(elapsed)
+    }
+}
+
+test "uTP fills a slow link without filling its queue" {
+    provide { std.sys.Host, std.tasks.PoolTasks, TransferControl.Unrestricted } {
+        // One second of queue is available. A sender that ignores delay uses it all.
+        let link = Link { delay: 20000000, speed: 1000000, queue: 1000000 }
+        let (elapsed,queued) = exchange_over(link,2000000,20)?
+        let _ = dbg(elapsed)
+        let _ = dbg(queued)
+        assert elapsed < 6000 && queued < 400
+    }
+}
+
+test "uTP is not limited to one packet per round trip" {
+    provide { std.sys.Host, std.tasks.PoolTasks, TransferControl.Unrestricted } {
+        // One packet at a time would need over 60 seconds.
+        let (elapsed,_) = exchange_over(Link { delay: 25000000 },1500000,20)?
+        let _ = dbg(elapsed)
+        assert elapsed < 6000
+    }
+}
