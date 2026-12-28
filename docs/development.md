@@ -45,6 +45,12 @@ blood test
 blood lint
 ```
 
+The [pre-commit hook](../.githooks/pre-commit) runs them before each commit. Turn it on once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
 Tests never open a socket. Provide `TestHost` instead of `std.sys.Host`, and add `TestNet` for code that needs a network: its connections live in memory. Both are in [dev/fixture.blood](../dev/fixture.blood).
 
 For code that handles outside input or many orders of events, add a property test: it checks a rule against many generated cases. See [engine/property_tests.blood](../engine/property_tests.blood).
