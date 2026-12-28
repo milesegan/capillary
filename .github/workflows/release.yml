@@ -85,6 +85,13 @@ jobs:
           chmod 755 dist/Capillary.app/Contents/MacOS/Capillary
           xattr -cr dist/Capillary.app
 
+      # Fetch the disk image tools before any signing secrets are loaded.
+      - name: Install disk image tools
+        run: |
+          set -euo pipefail
+          brew install uv
+          ./scripts/build-dmg --help
+
       - name: Import Apple Developer ID certificate
         env:
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
@@ -140,6 +147,11 @@ jobs:
           xcrun stapler validate dist/Capillary.app
           spctl --assess --type exec --verbose=4 dist/Capillary.app
 
+      - name: Build disk image
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: ./scripts/build-dmg dist/Capillary.app "dist/Capillary-${VERSION}-arm64.dmg" --volume "Capillary ${VERSION}"
+
       - name: Build self-update archive, notarized DMG, and checksums
         env:
           VERSION: ${{ steps.meta.outputs.version }}
@@ -153,17 +165,6 @@ jobs:
 
           # Self-update bundle archive (tar.gz without macOS xattrs or AppleDouble files)
           COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "dist/${TAR_NAME}" -C dist Capillary.app
-
-          # Drag-to-Applications DMG
-          mkdir -p dist/dmg-root
-          cp -R dist/Capillary.app dist/dmg-root/Capillary.app
-          ln -s /Applications dist/dmg-root/Applications
-          hdiutil create \
-            -volname "Capillary ${VERSION}" \
-            -srcfolder dist/dmg-root \
-            -ov -format UDZO \
-            "dist/${DMG_NAME}"
-          rm -rf dist/dmg-root
 
           codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "dist/${DMG_NAME}"
           xcrun notarytool submit "dist/${DMG_NAME}" \

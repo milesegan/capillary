@@ -1,0 +1,173 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["dmgbuild==1.6.7", "pillow==13.0.0"]
+# ///
+"""Package Capillary.app in a disk image with a designed Finder window.
+
+    ./scripts/build-dmg path/to/Capillary.app Capillary.dmg
+"""
+
+import argparse
+import math
+from pathlib import Path
+import random
+import subprocess
+import tempfile
+
+import dmgbuild
+from PIL import Image, ImageDraw, ImageFilter
+
+# The same layout as MiniMoon and BloodMoon.
+WIDTH, HEIGHT = 660, 400
+ICON_SIZE = 128
+APP_X, APPLICATIONS_X, ICON_Y = 170, 490, 190
+
+# Finder draws labels in black or white to suit the system theme. The band behind them is a
+# middle tone with about 4.5:1 contrast against both.
+LABEL_BAND = (190, 84, 110)
+SKY = [(0, (24, 14, 30)), (0.36, (84, 30, 58)), (0.65, LABEL_BAND), (0.71, LABEL_BAND), (0.84, (92, 28, 60)), (1, (44, 14, 38))]
+ARTERY, VEIN = (255, 98, 110), (150, 96, 214)
+
+# Draw large, then scale down for smooth edges.
+SCALE = 4
+
+
+def gradient() -> Image.Image:
+    strip = Image.new("RGB", (1, HEIGHT * SCALE))
+    for (start, a), (end, b) in zip(SKY, SKY[1:]):
+        low, high = round(start * strip.height), round(end * strip.height)
+        for y in range(low, high):
+            t = (y - low) / (high - low)
+            strip.putpixel((0, y), tuple(round(p + t * (q - p)) for p, q in zip(a, b)))
+    return strip.resize((WIDTH * SCALE, HEIGHT * SCALE))
+
+
+def smooth(t: float) -> float:
+    t = min(1, max(0, t))
+    return t * t * (3 - 2 * t)
+
+
+def vessels(trunk: float, spread: float, thickness: float, seed: int) -> Image.Image:
+    """An artery that splits into capillaries, which join again as a vein."""
+    levels = 4
+    widths = [thickness * 0.62**level for level in range(levels + 1)]
+    rng = random.Random(seed)
+    # Each branch forks at its own distance from its side of the window, then wanders a little.
+    fork, reach, waves = {}, {}, {}
+    for side in "av":
+        for level in range(levels):
+            for branch in range(2**level):
+                fork[side, level, branch] = 8 + level * 50 + rng.uniform(-18, 18)
+            for branch in range(2 ** (level + 1)):
+                reach[side, level, branch] = rng.uniform(0.65, 1.3)
+                waves[side, level, branch] = [
+                    (rng.uniform(0.045, 0.085) * spread * 0.8**level, rng.uniform(34, 62) / period, rng.uniform(0, math.tau))
+                    for period in (1, 2.3)
+                ]
+
+    def follow(side: str, path: int, distance: float) -> tuple[float, float]:
+        offset, width = 0.0, widths[0]
+        for level in range(levels):
+            parent, child = path >> (levels - level), path >> (levels - level - 1)
+            t = smooth((distance - fork[side, level, parent]) / 80)
+            sway = sum(size * math.sin(distance / length + phase) for size, length, phase in waves[side, level, child])
+            offset += t * ((1 if child & 1 else -1) * spread * 0.25 * 0.5**level * reach[side, level, child] + sway)
+            width += (widths[level + 1] - widths[level]) * t
+        return offset, width
+
+    layer = Image.new("RGBA", (WIDTH * SCALE, HEIGHT * SCALE), (*ARTERY, 0))
+    draw = ImageDraw.Draw(layer)
+    paths = range(2**levels)
+    # Neighbors sometimes swap places in the middle, as in a real capillary bed.
+    ends = list(paths)
+    for a in range(1, len(ends) - 1, 3):
+        ends[a], ends[a + 1] = ends[a + 1], ends[a]
+    for path, end in zip(paths, ends):
+        for step in range(-10 * 2, (WIDTH + 10) * 2):
+            x = step / 2
+            (left, left_width), (right, right_width) = follow("a", path, x), follow("v", end, WIDTH - x)
+            t = smooth((x - WIDTH / 2 + 100) / 200)
+            y = trunk + left + (right - left) * t
+            r = (left_width + (right_width - left_width) * t) / 2
+            tint = smooth((x - 120) / (WIDTH - 240))
+            color = tuple(round(a + (v - a) * tint) for a, v in zip(ARTERY, VEIN))
+            draw.ellipse(tuple(v * SCALE for v in (x - r, y - r, x + r, y + r)), fill=(*color, 255))
+    return layer
+
+
+def faded(layer: Image.Image, opacity: float) -> Image.Image:
+    layer = layer.copy()
+    layer.putalpha(layer.getchannel("A").point(lambda a: round(a * opacity)))
+    return layer
+
+
+def background() -> Image.Image:
+    image = gradient().convert("RGBA")
+    # Larger vessels far out of focus, then a sharp bed below the labels.
+    # Finder's title bar and optional status bar cover the last 60 points.
+    far = vessels(trunk=170, spread=420, thickness=34, seed=5)
+    image.alpha_composite(faded(far.filter(ImageFilter.GaussianBlur(8 * SCALE)), 0.14))
+    near = vessels(trunk=326, spread=52, thickness=10, seed=12)
+    image.alpha_composite(faded(near.filter(ImageFilter.GaussianBlur(6 * SCALE)), 0.5))
+    image.alpha_composite(faded(near, 0.95))
+
+    # A dotted arrow from the app to Applications.
+    draw = ImageDraw.Draw(image)
+
+    def dot(x: float, y: float) -> None:
+        draw.ellipse(tuple(v * SCALE for v in (x - 2.5, y - 2.5, x + 2.5, y + 2.5)), fill="white")
+
+    start, tip = APP_X + 88, APPLICATIONS_X - 88
+    for i in range(9):
+        dot(start + (tip - 26 - start) * i / 8, ICON_Y)
+    head = [(tip - 14, ICON_Y - 14), (tip, ICON_Y), (tip - 14, ICON_Y + 14)]
+    draw.line([(x * SCALE, y * SCALE) for x, y in head], "white", width=5 * SCALE)
+    for x, y in head:
+        dot(x, y)
+    return image.convert("RGB")
+
+
+def build(app: Path, dmg: Path, volume: str) -> None:
+    with tempfile.TemporaryDirectory() as work:
+        art = background()
+        # dmgbuild combines the two sizes into one Retina image.
+        for factor, suffix in [(1, ""), (2, "@2x")]:
+            size = (WIDTH * factor, HEIGHT * factor)
+            art.resize(size, Image.Resampling.LANCZOS).save(Path(work) / f"background{suffix}.png")
+        dmg.unlink(missing_ok=True)
+        dmgbuild.build_dmg(str(dmg), volume, settings={
+            "filesystem": "APFS",
+            "format": "ULFO",
+            "files": [str(app)],
+            "symlinks": {"Applications": "/Applications"},
+            "icon": str(app / "Contents/Resources/Capillary.icns"),
+            "background": str(Path(work) / "background.png"),
+            "window_rect": ((200, 160), (WIDTH, HEIGHT)),
+            "icon_size": ICON_SIZE,
+            "text_size": 13,
+            "icon_locations": {app.name: (APP_X, ICON_Y), "Applications": (APPLICATIONS_X, ICON_Y)},
+        })
+        # Copying must not disturb the app's signature.
+        mount = Path(work) / "mount"
+        mount.mkdir()
+        subprocess.run(["hdiutil", "attach", dmg, "-readonly", "-nobrowse", "-mountpoint", mount],
+                       check=True, stdout=subprocess.DEVNULL)
+        try:
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", mount / app.name], check=True)
+        finally:
+            subprocess.run(["hdiutil", "detach", mount], check=True, stdout=subprocess.DEVNULL)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("app", type=Path)
+    parser.add_argument("dmg", type=Path)
+    parser.add_argument("--volume", default="Capillary")
+    args = parser.parse_args()
+    build(args.app.resolve(), args.dmg.resolve(), args.volume)
+    print(args.dmg)
+
+
+if __name__ == "__main__":
+    main()

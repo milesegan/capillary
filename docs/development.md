@@ -129,6 +129,17 @@ The CSV reports end-to-end time, throughput, peak payload connections, connectio
 - **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, up to 209,715 pieces per transfer. BitTorrent v2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
 - **Testing scope:** Unit tests and loopback fixtures exercise the production engine end to end; public swarm behavior, NAT-PMP routers, and third-party client interoperability require separate testing.
 
+## Disk Image
+
+`scripts/build-dmg` draws the installer window's background and lays out the icons. The release workflow uses it too. To preview a change, run it on any signed Capillary.app and open the result in Finder:
+
+```sh
+./scripts/build-dmg /Applications/Capillary.app /tmp/Capillary.dmg
+open /tmp/Capillary.dmg
+```
+
+Finder draws the icon labels in black or white to suit the system theme, so keep the band behind them readable with both.
+
 ## Release Checklist
 
 Before tagging a Capillary release, run these checks from the repository root:
