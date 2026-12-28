@@ -631,7 +631,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     s.prefs.height = std.num.clamp(s.prefs.height, 600, 2400)
     s.prefs.port = std.num.clamp(s.prefs.port, 1, 65535)
     if s.prefs.folder.is_empty() { s.prefs.folder = dir.clone() }
-    s.sort = s.prefs.sort % 10
+    s.sort = s.prefs.sort % 11
     s.reverse = s.prefs.reverse
     s.tab = s.prefs.tab % 5
     s.inspect = s.prefs.inspect

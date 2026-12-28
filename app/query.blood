@@ -108,8 +108,11 @@ priv fn tracker_counts(s: Desktop) -> Vec<(str, u64)> {
     out
 }
 
+// Same precision as ratio_text, so rows that read alike count as equal.
+priv fn row_ratio(r: Update) -> u64 { r.sent * 100 / std.num.max(1, r.done) }
+
 priv fn row_progress_permille(r: Update) -> u64 {
-    if r.finished && !r.failed { return 1000 + r.sent * 100 / std.num.max(1, r.done) }
+    if r.finished && !r.failed { return 1000 }
     if r.total == 0 { return 0 }
     r.done * 1000 / r.total
 }
@@ -155,6 +158,7 @@ priv fn visible(s: Desktop) -> Vec<u64> {
             7 => y.peers.cmp(x.peers),
             8 => row_eta_secs(x).cmp(row_eta_secs(y)),
             9 => row_tracker(x).cmp(row_tracker(y)),
+            10 => row_ratio(y).cmp(row_ratio(x)),
             _ => if x.added == y.added { right.cmp(left) } else { y.added.cmp(x.added) },
         }
     }
@@ -210,6 +214,20 @@ test "seeding command follows the selected transfers" {
     assert seed_command(s) == ""
     s.selected = ["partial", "seed"]
     assert seed_command(s) == "seed-stop"
+}
+
+test "ratio sorts separately from progress" {
+    let s = Desktop { rows: [
+        Update { key: 1, name: "new", total: 100, done: 10, sent: 0 },
+        Update { key: 2, name: "generous", total: 100, done: 50, sent: 100 },
+        Update { key: 3, name: "done", total: 100, done: 100, sent: 50, finished: true },
+    ] }
+    s.sort = 5
+    assert visible(s) == [2,1,0]
+    s.sort = 10
+    assert visible(s) == [1,2,0]
+    // Finished transfers are equally far along, however much they have shared.
+    assert row_progress_permille(Update { key: 4, finished: true, done: 100, total: 100, sent: 300 }) == row_progress_permille(s.rows[2])
 }
 
 test "search filters and sorts the transfer library" {

@@ -142,11 +142,12 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
 priv struct TableColumns {
     narrow: bool = false
     gap: f32 = CONTROL_GAP
-    progress: f32 = 146.0
-    reading: f32 = 50.0
+    progress: f32 = 136.0
+    reading: f32 = 40.0
     size: f32 = 80.0
     down: f32 = 80.0
     up: f32 = 76.0
+    ratio: f32 = 56.0
     peers: f32 = 62.0
     eta: f32 = 66.0
     tracker: f32 = 112.0
@@ -155,10 +156,13 @@ priv struct TableColumns {
 }
 
 priv fn table_columns(s: Desktop, width: f32) -> TableColumns {
-    if s.show_tracker && width < WIDE_W {
-        return TableColumns { narrow: true, gap: ITEM_GAP, progress: 104.0, tracker: 88.0, added: 54.0 }
+    if width < 980.0 || (s.show_tracker && width < WIDE_W) {
+        return TableColumns {
+            narrow: true, gap: ITEM_GAP, progress: 80.0, size: 68.0, down: 70.0, up: 70.0,
+            ratio: 52.0, eta: 62.0, tracker: 84.0, added: 54.0
+        }
     }
-    TableColumns { narrow: width < 980.0 || (s.show_tracker && width < 1160.0) }
+    TableColumns { narrow: s.show_tracker && width < 1160.0 }
 }
 
 priv fn header_cell(mut v: ui.View<Action>, key: str, text: str, col: u64, s: Desktop, w: ui.Sizing, align: ui.TextAlign) needs { Palette } {
@@ -179,10 +183,11 @@ priv fn table_header(s: Desktop, cols: TableColumns, mut v: ui.View<Action>) nee
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     v.row("table-header", ui.Box { h: .Fixed(CONTROL_H), align: .Center, gap: cols.gap, style: st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
         header_cell(mut v, "h-name", "TRANSFER", 1, s, .Fill, .Left)
-        header_cell(mut v, "h-prog", if cols.progress < 120.0 { "PROGRESS" } else { "PROGRESS / RATIO" }, 5, s, .Fixed(cols.progress), .Left)
+        header_cell(mut v, "h-prog", "PROGRESS", 5, s, .Fixed(cols.progress), .Left)
         header_cell(mut v, "h-size", "SIZE", 2, s, .Fixed(cols.size), .Right)
         header_cell(mut v, "h-down", "DOWN", 3, s, .Fixed(cols.down), .Right)
         header_cell(mut v, "h-up", "UP", 6, s, .Fixed(cols.up), .Right)
+        header_cell(mut v, "h-ratio", "RATIO", 10, s, .Fixed(cols.ratio), .Right)
         header_cell(mut v, "h-peers", "PEERS", 7, s, .Fixed(cols.peers), .Right)
         header_cell(mut v, "h-eta", "ETA", 8, s, .Fixed(cols.eta), .Right)
         if s.show_added {
@@ -350,7 +355,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                 }
             }
 
-            // Progress / Ratio column
+            // Progress is always the downloaded share, so a finished transfer stays full.
             v.row("prog-cell", ui.Box { w: .Fixed(cols.progress), align: .Center, gap: ITEM_GAP }) { mut v =>
                 let fill_st = match state_color(row) {
                     AMBER => rs.fill_amber
@@ -359,25 +364,14 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                     _ => rs.fill_muted
                 }
                 let bar_w = cols.progress - ITEM_GAP - cols.reading
-                if done_mode {
-                    let target = if row.ratio > 0 { row.ratio } else if s.prefs.ratio > 0 { s.prefs.ratio } else { 100 }
-                    let ratio_pct = std.num.min(100, row.sent * 100 / std.num.max(1, row.done) * 100 / std.num.max(1, target))
-                    let fill_w = bar_w * ratio_pct.to_f64().to_f32() / 100.0
-                    v.row("rtrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else { rs.track } }) { mut v =>
-                        v.rect("rfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: fill_st })
-                        if Palette.motion() { v.spring_size() }
-                    }
-                    v.text_box("rtxt", ratio_text(row.sent, row.done), .Fixed(cols.reading), .Fixed(LINE_H), if row.seeding { rs.tnum_ink1_med } else { rs.tnum_ink3 })
-                } else {
-                    let pct = if row.total == 0 { 0u64 } else { std.num.min(100, row.done * 100 / row.total) }
-                    let fill_w = bar_w * pct.to_f64().to_f32() / 100.0
-                    let p_st = if live_down { rs.tnum_ink1_med } else if row.paused { rs.tnum_ink3 } else { rs.tnum_ink2 }
-                    v.row("ptrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else if stalled { rs.track_stalled } else { rs.track } }) { mut v =>
-                        v.rect("pfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: fill_st })
-                        if Palette.motion() { v.spring_size() }
-                    }
-                    v.text_box("ptxt", "$pct%", .Fixed(cols.reading), .Fixed(LINE_H), p_st)
+                let pct = if done_mode { 100u64 } else if row.total == 0 { 0u64 } else { std.num.min(100, row.done * 100 / row.total) }
+                let fill_w = bar_w * pct.to_f64().to_f32() / 100.0
+                let p_st = if live_down { rs.tnum_ink1_med } else if row.paused || quiet { rs.tnum_ink3 } else { rs.tnum_ink2 }
+                v.row("ptrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else if stalled { rs.track_stalled } else { rs.track } }) { mut v =>
+                    v.rect("pfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: fill_st })
+                    if Palette.motion() { v.spring_size() }
                 }
+                v.text_box("ptxt", "$pct%", .Fixed(cols.reading), .Fixed(LINE_H), p_st)
             }
 
             // Size
@@ -389,6 +383,10 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
 
             // Up
             v.text_box("up", rate_short(row.upload), .Fixed(cols.up), .Fixed(LINE_H), if live_up { rs.tnum_green_med } else { rs.tnum_ink4 })
+
+            // Ratio
+            let r_st = if row.sent == 0 { rs.tnum_ink4 } else if live_up { rs.tnum_ink1_med } else if quiet || row.paused { rs.tnum_ink3 } else { rs.tnum_ink2 }
+            v.text_box("ratio", if row.sent == 0 { "—" } else { ratio_text(row.sent, row.done) }, .Fixed(cols.ratio), .Fixed(LINE_H), r_st)
 
             // Peers: connected/discovered
             let disc = row.endpoints.len()
@@ -754,6 +752,25 @@ test "icon-only controls keep names for screen readers" {
     assert scene.a11y.speak(row.child("name-cell").child("qtoggle")).starts_with("Pause")
 }
 
+test "a finished transfer stays at full progress whatever its ratio" {
+    let s = showcase_state("default")
+    s.inspect = false
+    s.show_tracker = false
+    let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let finished: u64 = 0
+    for r in s.rows {
+        if !r.finished || r.failed { continue }
+        let track = ui.Id.root().child("root").child("deck-app").child("transfers").index(r.key).child("row").child("prog-cell").child("ptrack")
+        let .Some(whole) = scene.rect_of(track) else { assert false; return }
+        let .Some(fill) = scene.rect_of(track.child("pfill")) else { assert false; return }
+        assert fill.w == whole.w
+        finished += 1
+    }
+    assert finished > 1
+}
+
 test "optional columns keep transfer names visible and progress aligned at minimum width" {
     for compact in [true, false] {
         let s = showcase_state("list")
@@ -770,6 +787,9 @@ test "optional columns keep transfer names visible and progress aligned at minim
         let .Some(header) = scene.rect_of(base.child("table-header").child("h-prog")) else { assert false; return }
         assert name.w >= 120.0 && name.x + name.w <= progress.x
         assert progress.x == header.x && progress.w == header.w
+        let .Some(ratio) = scene.rect_of(row.child("ratio")) else { assert false; return }
+        let .Some(ratio_header) = scene.rect_of(base.child("table-header").child("h-ratio")) else { assert false; return }
+        assert ratio.x == ratio_header.x && ratio.w == ratio_header.w
     }
 }
 

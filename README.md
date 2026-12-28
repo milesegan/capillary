@@ -9,7 +9,7 @@ Perfusion implements its BitTorrent engine, high-density desktop UI, procedural 
 ## Highlights
 
 ### Telemetry Deck UI
-- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Dense (28px)** and **Standard (42px)** row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress / Ratio`, `Size`, `Down`, `Up`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
+- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Dense (28px)** and **Standard (42px)** row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress`, `Size`, `Down`, `Up`, `Ratio`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
 - **Live telemetry header** with real-time download/upload throughput, a dual-series sparkline, and a clickable bandwidth popover for instant global speed caps and scheduled throttling.
 - **Fast filtering & bulk control** with status segments (`All`, `Active`, `Downloading`, `Seeding`, `Paused`, `Done`, `Errors`), a tracker host popover, live search, hover-reveal row play/pause, right-click context menu, and a contextual bulk-action bar when multiple transfers are selected.
 - **Docked Inspector Deck** (`⌘I`) with collapsed and expanded heights, per-transfer speed trace, progress summary, quick actions, multi-select aggregate totals, and tabbed details (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**).

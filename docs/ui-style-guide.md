@@ -98,7 +98,7 @@ Use one for a short list of exclusive choices, a toggle for on/off (including th
 
 ## Screens
 
-- **Table** ([workspace.blood](../ui/workspace.blood)): rows are 42 pt standard and 28 pt compact. Take fixed column widths and gaps from `table_columns` in both header and rows. Compact rows drop file counts before shortening the name.
+- **Table** ([workspace.blood](../ui/workspace.blood)): rows are 42 pt standard and 28 pt compact. Take fixed column widths and gaps from `table_columns` in both header and rows. Compact rows drop file counts before shortening the name. Give each column one meaning in every state: Progress is always the downloaded share, and Ratio has its own column.
 - **Play/pause target**: keep it mounted, 32 pt wide and the full row height, with hover only on the centered 22 pt face. Clicking elsewhere selects the row, and right-click opens the menu at the pointer.
 - **Inspector** ([inspector.blood](../ui/inspector.blood)): its toolbar button reflects whether the panel is actually visible. With nothing selected, one click selects the first visible transfer and opens it. Keep transfer rows visible above the expanded panel on small windows.
 - **Charts**: derive width from the column and insets, and height from the panel. Show upload history while seeding, and download and upload together for unfinished transfers. Those two use separate scales, so label each with its peak. Record both once a second. Draw each series in its own canvas within `CHART_SAMPLES`, because a canvas drops triangles beyond 128.
@@ -112,7 +112,7 @@ Use `QUICK_MOTION` for fades and `STANDARD_MOTION` for position and size, with t
 | --- | --- |
 | Segments and switches | Move only the selection background or thumb. Scope shared tags to the control so repeated file rows stay independent |
 | Inspector | Reveal inside a clipped container. Expand and collapse with the same timing, deriving panel and chart heights together |
-| Progress and ratio | `v.spring_size()` with an explicit standard transition on fixed-width fills that stay mounted at zero and full. Key inspector progress by transfer. Numbers update immediately |
+| Progress | `v.spring_size()` with an explicit standard transition on fixed-width fills that stay mounted at zero and full. Key inspector progress by transfer. Numbers update immediately |
 | Popovers and dialogs | Fade in with `overlay_opacity` from the persistent root. It starts at 45%, because a fully transparent overlay can't take focus or clicks. Dismiss immediately |
 | Toasts | `fade_enter` and `fade_exit` on the wrapper. The fading copy takes no clicks |
 
