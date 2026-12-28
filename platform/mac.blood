@@ -227,6 +227,25 @@ test "the app can open enough files for its peers" {
     }
 }
 
+// The menu bar takes the app's name from its bundle. A binary run on its own has none, so
+// macOS would show the lowercase file name. Call this before AppKit starts.
+priv fn name_app() needs { Cocoa } {
+    let info = call(call(Cocoa.cls(c"NSBundle"),c"mainBundle"),c"infoDictionary")
+    if call(info,c"objectForKey:",ns("CFBundleName")) == 0 {
+        let settable = call(info,c"respondsToSelector:",Cocoa.sel(c"setObject:forKey:")) & 1 != 0
+        if settable { let _ = call(info,c"setObject:forKey:",ns("Perfusion"),ns("CFBundleName")) }
+        let _ = call(call(Cocoa.cls(c"NSProcessInfo"),c"processInfo"),c"setProcessName:",ns("Perfusion"))
+    }
+}
+
+test "a binary run without its bundle is still named Perfusion" {
+    provide { Cocoa } {
+        name_app()
+        let info = call(call(Cocoa.cls(c"NSBundle"),c"mainBundle"),c"infoDictionary")
+        assert string_value(call(info,c"objectForKey:",ns("CFBundleName"))) == "Perfusion"
+    }
+}
+
 priv fn setup_mac() -> u64 needs { Cocoa } {
     let app = app_object()
     let window = call(app,c"mainWindow")

@@ -66,6 +66,7 @@ pub fn main() -> u8 {
                 }
                 provide { Cocoa } {
                     raise_file_limit()
+                    name_app()
                     install_handlers()
                     code = desktop(std.path.join(home, "Downloads"), support, update_reqs, update_events) ?? 2
                 }
