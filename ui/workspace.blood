@@ -454,7 +454,7 @@ priv fn empty_view(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     icon(mut v, "drop.fill", 20.0, ROSE)
                 }
                 v.text("empty-title", "No transfers yet", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-                v.text("empty-sub", "Drop a .torrent file anywhere, or paste a magnet link.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+                v.text("empty-sub", "Drop a .torrent file anywhere, or add a magnet link.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
                 v.row("empty-acts", ui.Box { w: .Hug, gap: CONTROL_GAP }.with_pad_xy(0.0, TEXT_GAP)) { mut v =>
                     icon_btn(mut v, "e-new", "plus", "Add Magnet…", false, ROSE_FILL, ROSE_HOVER, ROSE_INK, .Command("new"))
                     pill_btn(mut v, "e-open", "Open Torrent…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("open"))
@@ -463,7 +463,7 @@ priv fn empty_view(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         } else {
             v.col("no-match", ui.Box { w: .Hug, align: .Center, gap: ITEM_GAP }) { mut v =>
                 v.text("nm-t", "No matching transfers", v.style(font(16.0, ui.FACE_SEMIBOLD, INK2)))
-                v.text("nm-s", "Clear the search query or switch category filters.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+                v.text("nm-s", "Try a different search or clear your filters.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
                 pill_btn(mut v, "nm-clr", "Clear Filters", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("clear-filters"))
             }
         }

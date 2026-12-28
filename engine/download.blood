@@ -208,7 +208,10 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
         return
     }
     report(updates, t, "Waiting for seed", 0, false, false)
-    if t.key == 0 { std.sys.Stdio.write_out("  Metadata verified   $count pieces   $total bytes\n  Saving to ${t.path}\n")? }
+    if t.key == 0 {
+        let piece_word = if count == 1 { "piece" } else { "pieces" }
+        std.sys.Stdio.write_out("  Metadata      $count $piece_word · $total bytes\n  Saving to     ${t.path}\n")?
+    }
     b.rate = MeterSample { at: std.sys.Clock.now(), bytes: b.done }
     // The other metadata probes may be the only peers with missing pieces.
     // Keep their addresses eligible once the winning probe starts downloading.
@@ -300,7 +303,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
         t.contacted.push(host.clone())
         t.tracker = host.clone()
         report(updates, t, "Finding peers", 0, false, false)
-        if key == 0 { std.sys.Stdio.write_out("  Tracker   $host\n")? }
+        if key == 0 { std.sys.Stdio.write_out("  Tracker       $host\n")? }
         let peers = discover(host, m, id, mut t.interval)
         // Avoid waiting behind contiguous runs of addresses returned by a tracker.
         if peers.len() > 4 {
@@ -337,22 +340,22 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
                 if !t.members.is_empty() { report(updates, t, "Saving files", 0, false, false) }
                 let saved = publish(t) catch {
                     e => {
-                        if key == 0 { std.sys.Stdio.eprintln("  Could not finish ${t.path}. Check the destination.") }
+                        if key == 0 { std.sys.Stdio.eprintln("  Could not save ${t.path}. Check the destination folder and permissions.") }
                         if key != 0 {
-                            report(updates, t, "Cannot save · check filename or permissions", 0, true, true)
+                            report(updates, t, "Save failed · check destination", 0, true, true)
                             return 1
                         }
                         fail e
                     }
                 }
                 if !saved { return 3 }
-                if !finish_publication(t, updates) && key == 0 { std.sys.Stdio.eprintln("Saved ${t.path}, but could not remove $resume") }
+                if !finish_publication(t, updates) && key == 0 { std.sys.Stdio.eprintln("  Saved ${t.path}, but could not remove $resume.") }
                 if key == 0 { std.sys.Stdio.write_out("  Complete      ${t.path}\n")? }
                 return 0
             }
             if t.disk_error {
                 if !TransferControl.commit() { return 3 }
-                if key == 0 { std.sys.Stdio.eprintln("  Write failed at ${t.path}") }
+                if key == 0 { std.sys.Stdio.eprintln("  Could not write to ${t.path}.") }
                 report(updates, t, "Disk error", 0, true, true)
                 return 1
             }
@@ -363,7 +366,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
         return 3
     }
     report(updates, t, "No compatible seed", 0, true, true)
-    if key == 0 { std.sys.Stdio.eprintln("  Download incomplete. Need a reachable Tracker and a compatible seed.") }
+    if key == 0 { std.sys.Stdio.eprintln("  Download incomplete. Need a reachable tracker and a compatible seed.") }
     1
 }
 
@@ -379,7 +382,7 @@ test "reject unsafe filenames" {
 priv fn finish_publication(t: Transfer, updates: std.sync.Channel<Update>) -> bool needs { std.sys.Fs } {
     report(updates, t, "Complete", 0, true, false)
     if (try clear_resume(t)).is_err() {
-        if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.resume}", failed: true }) }
+        if t.key != 0 { let _ = updates.try_send(Update { key: 0, status: "Saved ${t.path}, but could not remove ${t.resume}.", failed: true }) }
         return false
     }
     true

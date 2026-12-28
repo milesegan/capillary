@@ -10,14 +10,14 @@
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSDownloadsFolderUsageDescription</key><string>Save files you add to the transfer list.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Capillary saves downloaded files to your Downloads folder.</string>
 <key>CFBundleIconFile</key><string>Capillary.icns</string>
 <key>CFBundleURLTypes</key><array><dict>
-<key>CFBundleURLName</key><string>BitTorrent magnet</string>
+<key>CFBundleURLName</key><string>BitTorrent Magnet Link</string>
 <key>CFBundleURLSchemes</key><array><string>magnet</string></array>
 </dict></array>
 <key>CFBundleDocumentTypes</key><array><dict>
-<key>CFBundleTypeName</key><string>BitTorrent metadata</string>
+<key>CFBundleTypeName</key><string>BitTorrent Torrent File</string>
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSHandlerRank</key><string>Default</string>
 <key>LSItemContentTypes</key><array><string>org.bittorrent.torrent</string></array>

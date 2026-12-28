@@ -92,6 +92,8 @@ priv fn tracker_row(mut v: ui.View<Action>, key: str, label_txt: str, host: str,
     v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
+priv fn hour_label(h: u64) -> str { if h < 10 { "0$h:00" } else { "$h:00" } }
+
 priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
     if s.popover == "bw" {
         pop_shell(mut v, alpha, "bw-pop", s.menu_x, s.menu_y, 396.0, 252.0, PANEL_INSET) { mut v =>
@@ -114,7 +116,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Pa
                 v.row("sched-row", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                     v.col("sched-info", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                         form_label(mut v, "sc-t", "Scheduled cap", .Fill)
-                        v.text("sc-s", if sched_on { "${s.prefs.start}:00 → ${s.prefs.end}:00 local" } else { "Off" }, v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
+                        v.text("sc-s", if sched_on { "${hour_label(s.prefs.start)}–${hour_label(s.prefs.end)} local" } else { "Off" }, v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
                     }
                     toggle_pill(mut v, "sc-tog", "Scheduled cap", sched_on, BLUE, .Command("sched-toggle"))
                 }

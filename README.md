@@ -8,11 +8,11 @@ Capillary implements its BitTorrent engine, high-density desktop UI, procedural 
 
 ## Highlights
 
-### Telemetry Deck UI
-- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Dense (28px)** and **Standard (42px)** row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress`, `Size`, `Down`, `Up`, `Ratio`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
-- **Live telemetry header** with real-time download/upload throughput, a dual-series sparkline, and a clickable bandwidth popover for instant global speed caps and scheduled throttling.
-- **Fast filtering & bulk control** with status segments (`All`, `Active`, `Downloading`, `Seeding`, `Paused`, `Done`, `Errors`), a tracker host popover, live search, hover-reveal row play/pause, right-click context menu, and a contextual bulk-action bar when multiple transfers are selected.
-- **Docked Inspector Deck** (`⌘I`) with collapsed and expanded heights, per-transfer speed trace, progress summary, quick actions, multi-select aggregate totals, and tabbed details (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**).
+### Desktop UI
+- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Compact** (28 pt) and **Standard** (42 pt) row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress`, `Size`, `Down`, `Up`, `Ratio`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
+- **Live telemetry header** with real-time download and upload throughput, a dual-series sparkline, and a clickable bandwidth popover for instant global speed caps and scheduled throttling.
+- **Fast filtering & bulk control** with status segments (`All`, `Active`, `Downloading`, `Seeding`, `Paused`, `Done`, `Errors`), a tracker host popover, live search, inline row play/pause on hover, a right-click context menu, and a contextual bulk-action bar when multiple transfers are selected.
+- **Docked Inspector** (`⌘I`) with collapsed and expanded heights, per-transfer speed trace, progress summary, quick actions, multi-select totals, and tabbed details (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**).
 - **Pre-download file review** for `.torrent` files (and magnets with **Choose files first** enabled), allowing per-file **High**, **Normal**, and **Skip** priorities before downloading.
 
 ### BitTorrent Engine
@@ -51,14 +51,14 @@ You can drop `.torrent` files or magnet links directly onto the window, double-c
 | --- | --- |
 | `⌘N` | Add magnet link |
 | `⌘O` | Open `.torrent` file |
-| `⌘I` | Toggle docked Inspector Deck |
+| `⌘I` | Toggle Inspector |
 | `⌘,` | Open Settings (`General`, `Bandwidth`, `Network`, `Appearance`) |
 | `⌘P` | Pause or resume selected transfers |
 | `⌘A` | Select all visible transfers |
 | `⌘R` | Reveal completed transfer in Finder |
 | `↑` / `↓` | Move selection (`⇧↑` / `⇧↓` to extend) |
-| `⌘`-click / `⇧`-click | Multi-select / range-select transfers |
-| Right-click | Open transfer context menu |
+| `⌘`-click / `⇧`-click | Multi-select or range-select transfers |
+| Right-click / `⌃`-click | Open transfer context menu |
 | `Esc` | Dismiss active popover, modal, or bulk selection |
 
 Double-clicking a finished transfer reveals it in Finder; double-clicking an active or paused transfer opens the Inspector.
@@ -68,12 +68,12 @@ Double-clicking a finished transfer reveals it in Finder; double-clicking an act
 Run the binary directly for a one-shot download (automatic resume and seeding are GUI features):
 
 ```sh
-./capillary [--mse] '<magnet-uri-or-torrent-path>' [output-path]
+./capillary [--mse] '<magnet-link-or-torrent-file>' [output-path]
 ```
 
 - Pass a new directory name as `output-path` for multi-file torrents.
 - Existing output paths are never overwritten.
-- Run `./capillary --version`, `./capillary --check-update`, or `./capillary --update` to check or install signed app bundle updates.
+- Run `./capillary --version` to print the version, or `./capillary --check-update` / `./capillary --update` to check for or install signed app bundle updates.
 - Run `./capillary --make-icon` to regenerate `Capillary.icns`.
 
 ## Packaging, Notarization & Self-Update
@@ -118,22 +118,25 @@ Available `view` presets: `default`, `light`, `system-light`, `list`, `expanded`
 
 ## Persistence & Storage
 
-- **App state:** Stored in `~/Library/Application Support/Capillary/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private. On first launch, Capillary takes over the folder from the app's earlier name, Perfusion.
-- **Partial data:** Downloads write directly to `.part` files in the selected folders. Each file gets its final name as soon as its pieces verify, even while other files are downloading. Capillary records file identities for resume and checks saved pieces against the torrent metadata. Only shared piece boundaries with skipped files need extra storage.
+- **App state:** Stored in `~/Library/Application Support/Capillary/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private. On first launch, Capillary migrates this folder from the app's earlier name, Perfusion.
+- **Partial data:** Downloads write directly to `.part` files in the chosen destination folder. Each file gets its final name as soon as its pieces verify, even while other files are still downloading. Capillary records file identities for resume and checks saved pieces against the torrent metadata. Only shared piece boundaries with skipped files need extra storage.
 - **Lifecycle:** Active and queued transfers automatically restart on launch; paused transfers remain paused. Removing an unfinished transfer deletes its partial files after confirmation. Completed files stay on disk, even when other files in the same torrent are unfinished.
 - **Single instance:** Enforced via a lock on `transfers.json`.
 
 ## Protocol Scope & Limitations
 
-Capillary is an experimental client. Current scope and bounds:
+Capillary is an experimental client. Current scope and limits:
 
-- **Download workers** probe up to sixteen addresses at once to find a first peer. They start with up to four sending peers per torrent and can grow to eight or sixteen when more sources could help. Peers that choke Capillary or have nothing it needs yet stay connected without using up that target. After 35 seconds they can give way to an untried address, unless they are taking pieces from us. Capillary keeps meeting new peers even with enough senders, up to sixty connections per torrent (sixteen are always available to each download, and busy torrents borrow the rest from a shared pool that shrinks as **Simultaneous downloads** rises), and sets aside surplus seeds to make room for peers that need data. Partly received pieces are kept when a peer chokes or disconnects. Peer exchange and the torrent's other trackers supply new addresses before the current ones run out. Public downloads can also fall back to DHT when enabled. Peers that sent verified data get up to two retries after disconnecting. The desktop shares a budget of 160 active peer workers across downloads, metadata probes and seeding, and extra download workers leave sixteen of them free. The simultaneous downloads setting separately controls active torrents and defaults to ten.
-- **Transport:** Capillary tries each address over TCP and uTP at the same time and keeps whichever answers first, preferring TCP when both do. uTP has selective acknowledgements, resends and LEDBAT congestion control in both directions, so it gives way when the link's queues grow. Incoming uTP is not supported; DHT lookup is read-only; NAT-PMP port mapping is optional (leave the router IPv4 field blank in **Settings → Network** to disable).
-- **Sharing while downloading:** Peers on active download connections can request pieces as soon as they pass verification. These uploads count toward the ratio and respect upload limits. Automatic seeding controls sharing after completion.
-- **Seeding:** After publication, Capillary keeps live download connections, accepts incoming TCP peers and dials peers found through every tracker, peer exchange and, for public torrents, DHT. It leaves known seeds alone for four hours and unreachable addresses for fifteen minutes, and returns to interested peers after one. Up to 8 retained or incoming connections and 32 outbound dials or uploads can run at once across the app, subject to the shared 160-peer budget; when that runs low, only 8 outbound workers keep going. Turn off automatic seeding or set ratio and idle limits in **Settings → General**, or start and stop seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
-- **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, and up to 209,715 pieces per transfer. V2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
-- **MSE encryption:** **Require MSE** (`--mse` on CLI) allows only legacy encrypted peer sessions, over TCP or uTP. With it off, Capillary still accepts encrypted peers and offers encryption to helper and seeding peers that hang up on a plain handshake. It does not conceal tracker traffic, authenticate peers, or provide anonymity; leave it off to reach the most peers.
-- **Testing scope:** Unit tests and loopback fixtures exercise the production engine end-to-end; public swarm behavior, NAT-PMP routers, and third-party client interoperability require separate testing.
+- **Download workers:** Capillary probes up to 16 addresses at once to find a first peer. Downloads start with up to 4 sending peers per torrent and can scale to 8 or 16 when additional sources help. Peers that choke Capillary or have no needed pieces stay connected without counting against that target; after 35 seconds they can give way to untried addresses, unless they are downloading pieces from us.
+  - Each torrent can keep up to 60 connections (16 reserved per download, with busy torrents borrowing the rest from a shared pool that shrinks as **Simultaneous downloads** rises) and sets aside surplus seeds to make room for peers that need data.
+  - Partially received pieces are kept when a peer chokes or disconnects. Peer exchange, backup trackers, and (for public torrents) DHT supply fresh addresses before the current list runs out, and peers that sent verified data get up to two retries after disconnecting.
+  - Across the desktop app, downloads, metadata probes, and seeding share a 160-worker peer budget; download expansion always leaves 16 workers free. **Simultaneous downloads** separately controls active torrents and defaults to 10.
+- **Transport:** Capillary tries each address over TCP and uTP in parallel and keeps whichever responds first, preferring TCP when both answer. uTP implements selective acknowledgments, retransmissions, and LEDBAT congestion control in both directions so it yields when link queues build. Incoming uTP is not supported, DHT lookup is read-only, and NAT-PMP port mapping is optional (leave **NAT-PMP router IPv4** blank in **Settings → Network** to disable).
+- **Sharing while downloading:** Peers on active download connections can request pieces as soon as they pass verification. These uploads count toward the transfer ratio and respect upload limits. Automatic seeding controls sharing after completion.
+- **Seeding:** After completion, Capillary keeps live download connections, accepts incoming TCP peers, and dials peers discovered via trackers, peer exchange, and (for public torrents) DHT. Known seeds are backed off for 4 hours, unreachable addresses for 15 minutes, and interested peers are retried after 1 minute. Up to 8 retained or incoming connections and 32 outbound dials or uploads can run at once within the shared 160-peer budget (dropping to 8 outbound workers when that budget runs low). Configure automatic seeding, ratio limits, and idle limits in **Settings → General**, or start and stop seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
+- **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, and up to 209,715 pieces per transfer. BitTorrent v2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
+- **MSE encryption:** **Require MSE encryption** (`--mse` on the CLI) allows only legacy encrypted peer sessions, over TCP or uTP. When disabled, Capillary still accepts encrypted peers and offers encryption to helper and seeding peers that close a plain handshake. MSE does not conceal tracker traffic, authenticate peers, or provide anonymity; leave it off to reach the most peers.
+- **Testing scope:** Unit tests and loopback fixtures exercise the production engine end to end; public swarm behavior, NAT-PMP routers, and third-party client interoperability require separate testing.
 
 ## Local Loopback Fixtures
 
@@ -159,16 +162,24 @@ Available fixture modes (run each in a separate empty directory):
 - `multi torrent` — multi-file magnet + `sample.torrent` (verify `cat Fixture/first.bin Fixture/nested/middle.bin Fixture/last.bin` matches `expected.bin`, and `Fixture/nested/empty.txt` is empty)
 - `multi resume` — slow multi-file seeder that accepts reconnections for GUI pause/resume testing
 
-## Benchmarking download workers
+## Benchmarking Download Workers
 
-The scheduler samples received bytes once a second. Below 2 MiB/s per worker, it can double the target if more peers and enough work remain. It skips expansion during rate limiting and when the first piece buffer per worker would exceed 64 MiB in total. After expansion, a throughput gain below 10% triggers a return to the previous target. Surplus helpers finish outstanding requests before leaving, and the scheduler keeps peers that hold unique pieces. These thresholds are heuristics.
+The scheduler samples received bytes once a second. Below 2 MiB/s per worker, it can double the worker target when more peers and remaining work are available. It skips expansion during rate limiting and whenever the first piece buffer per worker would exceed 64 MiB in total. After expanding, a throughput gain below 10% returns to the previous target. Surplus helpers finish outstanding requests before leaving, and the scheduler keeps peers that hold unique pieces. These thresholds are heuristics.
 
-Build each revision with `blood build --release -o /tmp/capillary-baseline` or `blood build --release -o /tmp/capillary-adaptive`, then run the comparison on macOS with Python 3.
+Build each revision (for example, `blood build --release -o /tmp/capillary-baseline` and `blood build --release -o /tmp/capillary-adaptive`), then run the comparison on macOS with Python 3:
 
 ```sh
 python3 dev/bench_swarm.py --runs 3 /tmp/capillary-baseline /tmp/capillary-adaptive
 ```
 
-The benchmark alternates client order and verifies every output byte. Each private torrent uses 256 KiB pieces. The churn profile starts four peers at 1 MiB/s each. Three disconnect after sending 1 MiB and accept new connections for the remainder of the 16 MiB download. The outage profile disconnects the only peer after 1 MiB and verifies that the client reconnects to finish the 4 MiB file. The choke profile has eight peers. Later connections wait 15 seconds before unchoking, and every peer chokes for a second after each 2 MiB. The other profiles use 20 loopback peers. The slow swarm offers 0.5 MiB/s per connection. The mixed swarm offers 0.5 MiB/s on the first four payload connections and 4 MiB/s on later connections. The shared swarm divides 4 MiB/s across all peers. These profiles use 32 MiB files. The fast swarm uses a 64 MiB file and 8 MiB/s per connection.
+The benchmark alternates client order and verifies every output byte. Every profile uses a private torrent with 256 KiB pieces:
 
-The CSV reports end-to-end time, throughput, peak payload connections, connections at 75% of block requests, peak resident memory and CPU seconds. Each run measures a single CLI download. The desktop worker budget is exercised separately by `blood test`.
+- `churn` — 16 MiB, 4 peers at 1 MiB/s each; 3 disconnect after sending 1 MiB and accept reconnections.
+- `outage` — 4 MiB, 1 peer at 1 MiB/s that disconnects after 1 MiB to verify reconnection.
+- `choke` — 32 MiB, 8 peers at 0.5 MiB/s each; later connections wait 15 seconds before unchoking, and every peer chokes for 1 second after each 2 MiB.
+- `slow` — 32 MiB, 20 peers at 0.5 MiB/s per connection.
+- `mixed` — 32 MiB, 20 peers; the first 4 payload connections run at 0.5 MiB/s and later connections run at 4 MiB/s.
+- `shared` — 32 MiB, 20 peers sharing a combined 4 MiB/s cap.
+- `fast` — 64 MiB, 20 peers at 8 MiB/s per connection.
+
+The CSV reports end-to-end time, throughput, peak payload connections, connections at 75% of block requests, peak resident memory, and CPU seconds. Each run measures a single CLI download; the desktop worker budget is exercised separately by `blood test`.

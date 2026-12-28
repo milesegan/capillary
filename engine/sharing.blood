@@ -309,7 +309,7 @@ priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Update>, see
                 let result: Option<()> = try serve_library(lib,seeds,port,gateway)
                 if result.is_some() { reported = 0 } else if reported != port {
                     reported = port
-                    let _ = updates.try_send(Update { key: 0, status: "Cannot listen on TCP port $port", failed: true })
+                    let _ = updates.try_send(Update { key: 0, status: "Could not listen on TCP port $port.", failed: true })
                 }
             }
             std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })

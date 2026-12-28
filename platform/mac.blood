@@ -324,7 +324,7 @@ priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
 
 priv fn notify_complete(name: str) needs { Cocoa } {
     let note = call(Cocoa.cls(c"NSUserNotification"),c"new")
-    let _ = call(note,c"setTitle:",ns("Transfer complete"))
+    let _ = call(note,c"setTitle:",ns("Transfer Complete"))
     let _ = call(note,c"setInformativeText:",ns(name))
     let _ = call(call(Cocoa.cls(c"NSUserNotificationCenter"),c"defaultUserNotificationCenter"),c"deliverNotification:",note)
     let _ = call(note,c"release")

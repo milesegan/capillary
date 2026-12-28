@@ -19,19 +19,19 @@ priv fn run() -> u8 needs { MacRename, ui.WindowHost, self_update.Fetch, self_up
     std.sys.Stdio.write_out("\n  CAPILLARY   /   BitTorrent\n  ──────────────────────────────────────────\n")?
     let encrypted = !args.is_empty() && args[0] == "--mse"
     if encrypted { let _ = args.try_remove(0) }
-    if args.is_empty() || args.len() > 2 || (args.len() > 0 && args[0] == "--help") {
-        std.sys.Stdio.write_out("  capillary 'magnet:?xt=urn:btih:…&tr=udp://…' [output-path]\n  Files and folders • Ctrl-C to stop\n")?
+    if args.is_empty() || args.len() > 2 || (args.len() > 0 && (args[0] == "--help" || args[0] == "-h")) {
+        std.sys.Stdio.write_out("  Usage: capillary [--mse] <magnet-link-or-torrent-file> [output-path]\n\n  Options:\n    --mse           Require MSE-encrypted peer sessions\n    --version       Print the Capillary version\n    --check-update  Check GitHub Releases for an update\n    --update        Install a signed Capillary.app update\n    --help          Show this help message\n\n  Supports single-file and multi-file torrents · Press Ctrl-C to stop\n")?
         return 0
     }
     let link = args[0].clone()
     let .Ok(m) = try read_source(link.trim()) else {
-        std.sys.Stdio.eprintln("  Expected a magnet or a valid .torrent path.")
+        std.sys.Stdio.eprintln("  Expected a magnet link or a valid .torrent file path.")
         return 2
     }
     m.encrypted = encrypted
     let path = if args.len() == 2 { args[1].clone() } else { "" }
     if !path.is_empty() && std.sys.Fs.exists(path)? {
-        std.sys.Stdio.eprintln("  Output already exists. Choose another filename.")
+        std.sys.Stdio.eprintln("  Output path already exists. Choose another path.")
         return 1
     }
     std.sys.Stdio.write_out("  Info hash     ${std.enc.hex_str(m.hash)}\n")?
@@ -82,11 +82,12 @@ pub fn main() -> u8 {
                     provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
                         run() catch {
                             std.sys.IoError { path, .. } => {
-                                std.sys.Stdio.eprintln("  I/O error $path")
+                                if path.is_empty() { std.sys.Stdio.eprintln("  I/O error.") }
+                                else { std.sys.Stdio.eprintln("  I/O error: $path") }
                                 1
                             },
                             std.os.Errno { .. } => {
-                                std.sys.Stdio.eprintln("  Could not initialize random ID")
+                                std.sys.Stdio.eprintln("  Could not initialize random peer ID.")
                                 1
                             },
                         }

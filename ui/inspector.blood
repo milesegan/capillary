@@ -9,7 +9,7 @@ priv const TREE_INDENT: f32 = TREE_CHEVRON_W + ICON_GAP
 priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette } {
     if s.metadata.is_empty() {
         v.row("pending", ui.Box {}.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
-            v.text("wait", "Waiting for verified metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+            v.text("wait", "Waiting for metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
         }
         return
     }
@@ -205,7 +205,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                     if s.tab == 0 {
                         progress_line(mut v, r, accent)
                         kv_row(mut v, "ov-st", "Status", r.status, if r.failed || stalled { AMBER } else { INK1 }, false)
-                        kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)}   ·   Ratio ${ratio_text(r.sent, r.done)}   ·   Added ${age_label(r.added, s.now_sec)}", INK2, false)
+                        kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)} · Ratio ${ratio_text(r.sent, r.done)} · Added ${age_label(r.added, s.now_sec)}", INK2, false)
                         kv_row(mut v, "ov-tr", "Tracker", if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
                         kv_row(mut v, "ov-pt", "Path", r.name, INK2, true)
                     } else if s.tab == 1 {
@@ -226,7 +226,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                             v.text("disc$j", r.endpoints[j], v.style(font_mono(11.0, INK3)))
                         }
                         if r.connected.is_empty() && r.endpoints.is_empty() {
-                            v.text("no-p", "No peer endpoints yet.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+                            v.text("no-p", "No peers found yet.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
                         }
                     } else if s.tab == 3 {
                         v.text("tr-h", "Trackers", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
@@ -238,7 +238,8 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                                 let host = m.trackers[j]
                                 kv_row(mut v, "tr-$j", "Tracker ${j + 1}", host, INK1, true)
                                 if host == r.tracker {
-                                    kv_row(mut v, "tr-a$j", "Announce", "${r.endpoints.len()} peers · interval ${r.interval}s", INK3, false)
+                                    let peer_word = if r.endpoints.len() == 1 { "peer" } else { "peers" }
+                                    kv_row(mut v, "tr-a$j", "Announce", "${r.endpoints.len()} $peer_word · interval ${r.interval}s", INK3, false)
                                 }
                             }
                         }

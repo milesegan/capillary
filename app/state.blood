@@ -141,7 +141,13 @@ priv fn report(updates: std.sync.Channel<Update>, t: Transfer, status: str, rate
 }
 
 priv fn transfer_update(t: Transfer, status: str, rate: u64, finished: bool, failed: bool) -> Update {
-    let detail = if t.members.is_empty() { status.clone() } else { "$status · ${t.members.len()} files" }
+    let detail = if t.members.is_empty() {
+        status.clone()
+    } else if t.members.len() == 1 {
+        "$status · 1 file"
+    } else {
+        "$status · ${t.members.len()} files"
+    }
     Update {
         key: t.key, tracker: t.tracker.clone(), endpoints: t.endpoints.clone(),
         peers: if finished { 0 } else { t.peers }, availability: t.availability, interval: t.interval, name: t.path.clone(), status: move detail,
@@ -277,7 +283,7 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
         if result is .Some(3) || (result.is_none() && pending.is_none()) {
             let _ = updates.try_send(Update { key: job.key, finished: true, halted: true })
         } else if result.is_none() {
-            let _ = updates.try_send(Update { key: job.key, status: "I/O error · check Downloads access", finished: true, failed: true })
+            let _ = updates.try_send(Update { key: job.key, status: "I/O error · check folder access", finished: true, failed: true })
         }
     }
 }
@@ -457,7 +463,7 @@ priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: s
         return
     }
     if resolved && m.info.is_empty() {
-        s.rows[index].status = "Cannot read verified metadata"
+        s.rows[index].status = "Could not read metadata"
         s.rows[index].finished = true
         s.rows[index].failed = true
         return
@@ -510,7 +516,7 @@ priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shar
         if row.paused { row.status = "Paused" }
         if item.cancelling {
             row.paused = true
-            row.status = "Cannot delete partial file"
+            row.status = "Could not delete partial files"
         }
         let start = !row.paused && !row.finished
         let index = s.rows.len()
@@ -527,7 +533,7 @@ priv fn forget(mut s: Desktop, i: u64) needs { std.sys.Fs } {
         remove_cache(s, i)
         let _ = s.rows.try_remove(i)
     } else {
-        s.rows[i].status = "Cannot delete partial file"
+        s.rows[i].status = "Could not delete partial files"
         s.rows[i].cancelling = false
         s.rows[i].paused = true
         s.rows[i].stopping = false
@@ -558,7 +564,7 @@ priv fn cancel(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, bool>>>, key
         let .Some(started) = state else { return }
         if started {
             s.rows[i].cancelling = true
-            s.rows[i].status = "Cancelling…"
+            s.rows[i].status = "Canceling…"
             s.rows[i].rate = 0
         } else {
             s.running -= 1
@@ -683,7 +689,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     let loaded: Option<()> = try restore(mut s, jobs, live)
     if loaded.is_none() {
         s.locked = true
-        s.hint = "Cannot read transfers.json. The original list has been preserved."
+        s.hint = "Could not read transfers.json. Your existing transfer list was preserved."
     }
     let item: u64 = 0
     let tick: u64 = 0

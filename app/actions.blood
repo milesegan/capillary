@@ -88,7 +88,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                         s.rows[i].status = "Complete"
                         s.rows[i].upload = 0
                     } else if !s.rows[i].omitted.is_empty() {
-                        s.hint = "Only complete torrents can be seeded."
+                        s.hint = "Only complete transfers can be seeded."
                     } else {
                         let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; break }
                         if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; break }
@@ -199,7 +199,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         .Add => {
             let source = s.input.trim()
             let .Ok(m) = try read_source(source) else {
-                toast(mut s, "Enter a magnet or the path of a valid .torrent file.")
+                toast(mut s, "Enter a magnet link or a valid .torrent file path.")
                 return
             }
             let folder = if s.target.is_empty() { s.directory.clone() } else { s.target.trim() }
@@ -207,7 +207,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                 toast(mut s, "Choose an existing destination folder.")
                 return
             }
-            if !m.info.is_empty() && s.panel == "review" && s.draft.link != m.uri { s.panel = "open"; toast(mut s, "Torrent changed. Review again."); return }
+            if !m.info.is_empty() && s.panel == "review" && s.draft.link != m.uri { s.panel = "open"; toast(mut s, "Torrent file changed. Review files again."); return }
             if !m.info.is_empty() && s.panel != "review" {
                 let .Ok(plan) = try describe(m.info, m.layers) else { return }
                 s.metadata = move plan.members
@@ -220,11 +220,11 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             }
             for r in s.rows {
                 if (try parse(r.link)) is .Ok(existing) && existing.hash == m.hash && destination(s, r) == folder {
-                    toast(mut s, "This transfer is already listed for this folder.")
+                    toast(mut s, "This transfer is already added for this folder.")
                     return
                 }
             }
-            let .Ok(bytes) = try std.sys.Random.bytes(16) else { toast(mut s, "Unable to create transfer ID."); return }
+            let .Ok(bytes) = try std.sys.Random.bytes(16) else { toast(mut s, "Could not create a transfer ID."); return }
             let hash = std.enc.hex_str(m.hash)
             let index = s.rows.len()
             let token = std.enc.hex_str(bytes)
@@ -234,7 +234,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                 let path = cache_path(s, token)
                 if (try write_private(path, m.info)).is_err() || (!m.layers.is_empty() && (try write_private("$path.layers", m.layers)).is_err()) {
                     remove_cache_token(s, token)
-                    toast(mut s, "Cannot save torrent metadata.")
+                    toast(mut s, "Could not save torrent metadata.")
                     return
                 }
                 row.source = source.clone()
@@ -497,7 +497,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         }
         let flip = op == "toggle-seed" || (op == "seed-start" && !s.rows[i].seeding) || (op == "seed-stop" && s.rows[i].seeding)
         if flip && s.rows[i].finished && !s.rows[i].failed {
-            if !s.rows[i].omitted.is_empty() { s.hint = "Only complete torrents can be seeded."; continue }
+            if !s.rows[i].omitted.is_empty() { s.hint = "Only complete transfers can be seeded."; continue }
             if !s.rows[i].seeding {
                 let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; continue }
                 if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; continue }

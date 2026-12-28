@@ -71,9 +71,9 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.field("folder", "Download folder", p.folder, input_style(mut v, CONTROL_H, p.folder.is_empty())) { move text => Action.Change { field: "folder", value: move text } }
                 pill_btn(mut v, "b-def", "Choose…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("browse-default"))
             }
-            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files while Capillary runs. A limit of 0 below means no limit.", p.seed, BLUE, "seed")
-            toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, BLUE, "notify")
-            toggle_row(mut v, "tg-upd", "Check for updates automatically", "Check GitHub Releases once a day for signed updates", p.auto_update, BLUE, "auto-update")
+            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files while Capillary runs. A limit of 0 means unlimited.", p.seed, BLUE, "seed")
+            toggle_row(mut v, "tg-note", "Completion notifications", "Show a notification when a transfer finishes.", p.notifications, BLUE, "notify")
+            toggle_row(mut v, "tg-upd", "Check for updates automatically", "Check GitHub Releases once a day for signed updates.", p.auto_update, BLUE, "auto-update")
             rule(mut v, "g-sep", BORDER)
             setting(mut v, "Seed ratio limit (%)", "ratio", "${p.ratio}")
             setting(mut v, "Idle seed limit (min)", "idle", "${p.idle}")
@@ -112,14 +112,14 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             setting(mut v, "Schedule ends (0–23)", "end", "${p.end}")
             setting(mut v, "Scheduled download", "alt_down", "${p.alt_down}")
             setting(mut v, "Scheduled upload", "alt_up", "${p.alt_up}")
-            v.text("bw-help", "0 KiB/s means unlimited. Equal start and end hours disable the schedule.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text("bw-help", "Limits are in KiB/s; 0 means unlimited. Equal start and end hours disable the schedule.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else if s.settings_tab == 2 {
-            toggle_row(mut v, "tg-dht", "DHT peer discovery", "Allow trackerless peer lookup for public swarms", p.dht, BLUE, "dht")
-            toggle_row(mut v, "tg-mse", "Require MSE encryption", "Encrypted TCP peer sessions only (does not provide anonymity)", p.encrypted, BLUE, "mse")
+            toggle_row(mut v, "tg-dht", "DHT peer discovery", "Find peers without a tracker on public torrents.", p.dht, BLUE, "dht")
+            toggle_row(mut v, "tg-mse", "Require MSE encryption", "Allow only encrypted peer sessions (does not provide anonymity).", p.encrypted, BLUE, "mse")
             rule(mut v, "n-sep", BORDER)
             setting(mut v, "Listening port", "port", "${p.port}")
             setting(mut v, "NAT-PMP router IPv4", "gateway", p.gateway)
-            v.text("net-note", "Leave NAT-PMP empty to disable port mapping. Network changes apply to new jobs.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text("net-note", "Leave the router address blank to disable port mapping. Network changes apply to new transfers.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else {
             v.row("ap-theme", ui.Box { align: .Center }) { mut v =>
                 form_label(mut v, "th-l", "Theme", .Hug)
@@ -153,7 +153,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
         let installing = s.updater.phase == "installing"
         let notes = if s.updater.release_notes.trim().is_empty() {
-            "A new signed release of Capillary is ready to download and verify."
+            "A new signed release of Capillary is ready to download and install."
         } else {
             s.updater.release_notes.trim()
         }
@@ -161,7 +161,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
             v.row("up-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("up-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("up-t", "Capillary v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-                    v.text("up-sub", "Installed: v$APP_VERSION  ·  Verified via SHA-256 + Apple Developer ID", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                    v.text("up-sub", "Installed v$APP_VERSION · Verified with SHA-256 and Apple Developer ID", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                 }
             }
             rule(mut v, "up-r1", BORDER)
@@ -183,10 +183,17 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         return
     }
     if s.panel == "remove" {
+        let count = s.selected.len()
+        let title_txt = if count > 1 { "Remove $count transfers?" } else { "Remove transfer?" }
+        let desc_txt = if count > 1 {
+            "Partial download data for unfinished transfers will be deleted. Completed files remain on disk."
+        } else {
+            "Partial download data will be deleted if this transfer is unfinished. Completed files remain on disk."
+        }
         modal_shell(mut v, alpha, "remove-modal", 470.0) { mut v =>
             v.col("rm-body", ui.Box { gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
-                v.text("rm-t", "Remove selected transfers?", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-                v.text_box("rm-desc", "Partial download data for unfinished transfers will be deleted. Completed files always remain on disk.", .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+                v.text("rm-t", title_txt, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                v.text_box("rm-desc", desc_txt, .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
                 v.row("rm-acts", ui.Box { gap: CONTROL_GAP, align: .Center }) { mut v =>
                     space(mut v)
                     pill_btn(mut v, "rm-cancel", "Cancel", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
@@ -226,7 +233,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
                     pill_btn(mut v, "browse", "Choose…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("browse"))
                 }
                 v.row("rv-bottom", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
-                    let free_note = if s.free > 0 { "  ·  ${amount(s.free)} free" } else { "" }
+                    let free_note = if s.free > 0 { " · ${amount(s.free)} free" } else { "" }
                     v.text_box("rv-sum", "Selected ${amount(sel_bytes)} / ${amount(s.draft.total)}$free_note", .Fill, .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
                     pill_btn(mut v, "rv-cancel", "Cancel", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
                     primary_btn(mut v, "submit", "Start Download", .Hug, .Add)
@@ -243,7 +250,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
             v.key(.Escape, ui.Mods {}, .Command("close"))
             v.key(.Enter, ui.Mods {}, .Add)
             v.row("add-head", ui.Box { align: .Center }) { mut v =>
-                v.text("add-t", if is_magnet { "Add Magnet" } else { "Open Torrent File" }, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                v.text("add-t", if is_magnet { "Add Magnet" } else { "Open Torrent" }, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
             }
             let spec = input_style(mut v, CONTROL_H, s.input.is_empty())
             v.field("input", if is_magnet { "Magnet link" } else { "Path to .torrent file" }, s.input, spec) { move x => Action.Edit(move x) }
