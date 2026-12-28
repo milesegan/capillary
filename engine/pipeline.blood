@@ -231,7 +231,7 @@ priv fn accept_block(mut b: Book, mut holds: Vec<Hold>, msg: Vec<u8>, source: u6
 
 priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>, t: Transfer,
     hashes: [u8], updates: std.sync.Channel<Update>, mut holds: Vec<Hold>) -> Option<Part>
-    needs { std.sys.Fs, TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Fs, TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
     // Keep roughly four default TCP windows across the swarm. Already sent
     // requests drain naturally before the smaller window takes effect.
     // A larger target can be blocked by the global budget or slow handshakes.
@@ -310,7 +310,7 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         // Look up regularly: another peer may have answered for this one.
         if !wire_ready(fd,mut p,mut state,100000000)? {
             quiet += 100000000
-            if quiet >= 12000000000 { fail std.Malformed { at: 0 } }
+            if quiet >= 12000000000 { fail PeerError.Silent }
             continue
         }
         let msg = receive_duplex(fd,mut p,mut state,7,book,t,hashes,updates)?
@@ -341,7 +341,7 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
 
 // A request is message 6 and its cancellation is message 8.
 priv fn send_request(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: u8, ask: Ask)
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let q = std.bytes.Bytes.new()
     q.push_byte(kind)
     q.push_u32_be(ask.index.to_u32())

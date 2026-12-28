@@ -185,14 +185,14 @@ test "handoff waits for publication and rejects failed or stopped transfers" {
 
 // A just-finished swarm can hand over more idle sockets than there are
 // workers. Rotate them until they have data, without repeating the handshake.
-priv fn retained_ready(mut job: SeedSocket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+priv fn retained_ready(mut job: SeedSocket) -> bool needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let p = watch(job.fd)?
     defer release(mut p)
     wire_ready(job.fd,mut p,mut job.state,100000000)?
 }
 
 priv fn serve_socket(move job: SeedSocket, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
-    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
     let SeedSocket { fd, key, expires: _, state } = move job
     defer std.sys.Net.close_quiet(move fd)
     defer hang_up(fd,mut state.udp)
@@ -220,17 +220,20 @@ priv fn dial_seed(target: SeedTarget, lib: Mutex<Library>, updates: std.sync.Cha
     let .Ok(p) = try watch(fd) else { return .Unreachable }
     defer release(mut p)
     defer hang_up(fd,mut state.udp)
-    let greeted: Option<Vec<u8>> = try greet_leecher(fd,mut p,mut state,m.hash,id,encrypted)
-    let .Some(reply) = move greeted else { return .Refused }
+    let reply = try { greet_leecher(fd,mut p,mut state,m.hash,id,encrypted)? } catch {
+        // Only a peer that hangs up may be asking for the other kind of handshake.
+        PeerError.HungUp => return .Refused
+        PeerError.Stopped | PeerError.Silent | PeerError.Local | std.Malformed { .. } => return .Unreachable
+    }
     if reply.slice(48,68) == id { return .Seed }
     seed_session(fd,mut p,mut state,lib,updates,r,path,reply[25] & 16 != 0) ?? ()
     if state.remote_seed { .Seed } else if state.sharing || state.served > 0 { .Leecher } else { .Quiet }
 }
 
 priv fn greet_leecher(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash: [u8], id: [u8], encrypted: bool) -> Vec<u8>
-    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, TransferControl } fails { PeerError, std.Malformed } {
     if encrypted {
-        let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
+        let .Ok(secret) = try std.sys.Random.bytes(20) else { fail PeerError.Local }
         negotiate(fd,mut p,mut state,hash,secret)?
     }
     let hello = handshake(hash,id)

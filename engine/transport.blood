@@ -42,6 +42,8 @@ priv struct Utp {
     enabled: bool = false
     open: bool = false
     closed: bool = false
+    // Closed because the peer stopped answering, not because it said so.
+    silent: bool = false
     remote: Option<std.sys.SocketAddr> = .None
     id: u64 = 0
     seq: u64 = 1
@@ -307,9 +309,11 @@ priv fn take_packet(mut u: Utp, b: [u8], now: u64) {
     if u.fin is .Some(last) && last == u.ack { u.closed = true }
 }
 
+priv fn closed_by(u: Utp) -> PeerError { if u.silent { .Silent } else { .HungUp } }
+
 priv fn expire(mut u: Utp, now: u64) {
     if u.flight.is_empty() || u.closed { return }
-    if now-std.num.max(u.heard,u.progress) >= UTP_SILENCE || now-u.progress >= 3*UTP_SILENCE { u.closed = true; return }
+    if now-std.num.max(u.heard,u.progress) >= UTP_SILENCE || now-u.progress >= 3*UTP_SILENCE { u.closed = true; u.silent = true; return }
     let oldest = now
     for item in u.flight { if !item.held && !item.lost { oldest = std.num.min(oldest,item.at) } }
     if now-oldest < u.timeout { return }
@@ -377,14 +381,14 @@ priv fn absorb(fd: std.os.Fd, mut u: Utp) needs { std.sys.Net, std.sys.Clock } {
 }
 
 priv fn wait_utp(fd: std.os.Fd, mut p: std.sys.Poller, mut u: Utp, nanos: u64)
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let events: Vec<std.sys.PollEvent> = []
-    if nanos > 0 && !u.closed { let _ = std.sys.Poll.wait(mut p,mut events,.Some(nanos))? }
+    if nanos > 0 && !u.closed { let _ = std.sys.Poll.wait(mut p,mut events,.Some(nanos)) catch { std.sys.IoError { .. } => fail .Local } }
     absorb(fd,mut u)
 }
 
-priv fn start_utp(fd: std.os.Fd, mut u: Utp, id: [u8]) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
-    std.sys.Net.set_nonblocking(fd,true)?
+priv fn start_utp(fd: std.os.Fd, mut u: Utp, id: [u8]) needs { std.sys.Net, std.sys.Clock } fails { PeerError } {
+    std.sys.Net.set_nonblocking(fd,true) catch { std.sys.IoError { .. } => fail .Local }
     u = Utp { enabled: true, id: (word(id,8)+std.sys.Clock.now()/1000)%65536 }
     send_new(fd,mut u,4,[])
 }
@@ -393,11 +397,11 @@ priv fn start_utp(fd: std.os.Fd, mut u: Utp, id: [u8]) needs { std.sys.Net, std.
 priv enum Answer { Tcp, Utp, Nobody }
 
 priv fn await_answer(mut p: std.sys.Poller, udp: std.os.Fd, mut u: Utp, until: u64, tcp: bool) -> Answer
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let events: Vec<std.sys.PollEvent> = []
     let refused = false
     while !TransferControl.stopped() && std.sys.Clock.now() < until {
-        let _ = std.sys.Poll.wait(mut p,mut events,.Some(100000000))?
+        let _ = std.sys.Poll.wait(mut p,mut events,.Some(100000000)) catch { std.sys.IoError { .. } => fail .Local }
         for event in events { if event.token.raw == 2 { return .Tcp } }
         if refused { continue }
         absorb(udp,mut u)
@@ -405,7 +409,7 @@ priv fn await_answer(mut p: std.sys.Poller, udp: std.os.Fd, mut u: Utp, until: u
         if u.closed {
             if !tcp { return .Nobody }
             refused = true
-            std.sys.Poll.deregister_fd(mut p,udp.borrow())?
+            std.sys.Poll.deregister_fd(mut p,udp.borrow()) catch { std.sys.IoError { .. } => fail .Local }
         }
     }
     .Nobody
@@ -413,7 +417,7 @@ priv fn await_answer(mut p: std.sys.Poller, udp: std.os.Fd, mut u: Utp, until: u
 
 // Many peers answer on only one of the two, so try both at once.
 priv fn reach(addr: std.sys.SocketAddr, id: [u8], mut u: Utp) -> std.os.Fd from {}
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let opened: Option<std.os.Fd> = try std.sys.dial_udp(addr)
     let .Some(udp) = move opened else { return dial(addr)? }
     errdefer std.sys.Net.close_quiet(move udp)
@@ -433,18 +437,18 @@ priv fn reach(addr: std.sys.SocketAddr, id: [u8], mut u: Utp) -> std.os.Fd from 
         }
         .Some(.InProgress(tcp)) => {
             errdefer std.sys.Net.close_quiet(move tcp)
-            std.sys.Poll.register_fd(mut p,tcp.borrow(),std.sys.Token { raw: 2 },std.sys.Interest.of(.Writable))?
+            std.sys.Poll.register_fd(mut p,tcp.borrow(),std.sys.Token { raw: 2 },std.sys.Interest.of(.Writable)) catch { std.sys.IoError { .. } => fail .Local }
             answer = await_answer(mut p,udp,mut u,until,true)?
             if answer is .Utp {
                 // The system's TCP copes better with a fast link. Allow it a tie.
                 let events: Vec<std.sys.PollEvent> = []
-                let _ = std.sys.Poll.wait(mut p,mut events,.Some(30000000))?
+                let _ = std.sys.Poll.wait(mut p,mut events,.Some(30000000)) catch { std.sys.IoError { .. } => fail .Local }
                 connected = events.any({ e => e.token.raw == 2 }) && (try std.sys.Net.connect_finish(tcp)).is_ok()
             }
             if answer is .Tcp {
                 connected = (try std.sys.Net.connect_finish(tcp)).is_ok()
                 if !connected {
-                    std.sys.Poll.deregister_fd(mut p,tcp.borrow())?
+                    std.sys.Poll.deregister_fd(mut p,tcp.borrow()) catch { std.sys.IoError { .. } => fail .Local }
                     answer = if u.closed { .Nobody } else { await_answer(mut p,udp,mut u,until,false)? }
                 }
             }
@@ -459,39 +463,44 @@ priv fn reach(addr: std.sys.SocketAddr, id: [u8], mut u: Utp) -> std.os.Fd from 
         }
         .None => { answer = await_answer(mut p,udp,mut u,until,false)? }
     }
-    if !(answer is .Utp) { fail std.Malformed { at: 0 } }
+    if !(answer is .Utp) {
+        if TransferControl.stopped() { fail .Stopped }
+        if u.closed { fail closed_by(u) }
+        fail .Silent
+    }
     udp
 }
 
 // Wait for something to read. Over uTP this also keeps our own packets moving.
 priv fn wire_ready(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, nanos: u64) -> bool
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.sys.IoError } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     if !state.udp.enabled {
         let events: Vec<std.sys.PollEvent> = []
-        return std.sys.Poll.wait(mut p,mut events,.Some(nanos))? > 0
+        let count = std.sys.Poll.wait(mut p,mut events,.Some(nanos)) catch { std.sys.IoError { .. } => fail .Local }
+        return count > 0
     }
     if unread(state.udp) == 0 && !state.udp.closed { wait_utp(fd,mut p,mut state.udp,nanos)? }
     unread(state.udp) > 0 || state.udp.closed
 }
 
 priv fn wire_wait(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, seconds: u64)
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     for _ in 0..seconds*10 {
-        if TransferControl.stopped() { break }
+        if TransferControl.stopped() { fail .Stopped }
         if wire_ready(fd,mut p,mut state,100000000)? { return }
     }
-    fail std.Malformed { at: 0 }
+    fail .Silent
 }
 
 priv fn wire_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u64) -> Vec<u8>
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let data = raw_read(fd,mut p,mut state,n)?
     transform(mut state.rx,mut data)
     data
 }
 
 priv fn wire_write(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, bytes: [u8], framed: bool = true)
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let data = std.bytes.Bytes.new()
     if framed { data.push_u32_be(bytes.len.to_u32()) }
     data.push_bytes(bytes)
@@ -502,7 +511,7 @@ priv fn wire_write(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, byt
 
 // The encryption handshake reads and writes below the cipher.
 priv fn raw_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u64) -> Vec<u8>
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     if !state.udp.enabled { return exact(fd,mut p,n)? }
     if state.udp.pos > 65536 && state.udp.pos > state.udp.buffer.len()/2 {
         state.udp.buffer = state.udp.buffer.slice(state.udp.pos,state.udp.buffer.len())
@@ -510,12 +519,13 @@ priv fn raw_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u6
     }
     let grew = std.sys.Clock.now()
     while unread(state.udp) < n {
-        if state.udp.closed || TransferControl.stopped() { fail std.Malformed { at: 0 } }
+        if TransferControl.stopped() { fail .Stopped }
+        if state.udp.closed { fail closed_by(state.udp) }
         let before = state.udp.buffer.len()
         wait_utp(fd,mut p,mut state.udp,100000000)?
         let now = std.sys.Clock.now()
         if state.udp.buffer.len() > before { grew = now }
-        if now-grew >= 12000000000 { fail std.Malformed { at: 0 } }
+        if now-grew >= 12000000000 { fail .Silent }
     }
     let end = state.udp.pos+n
     let data = state.udp.buffer.slice(state.udp.pos,end)
@@ -526,12 +536,13 @@ priv fn raw_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u6
 }
 
 priv fn raw_write(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, data: [u8])
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
-    if !state.udp.enabled { std.sys.Net.send(fd,data)?; return }
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
+    if !state.udp.enabled { std.sys.Net.send(fd,data) catch { std.sys.IoError { .. } => fail .HungUp }; return }
     absorb(fd,mut state.udp)
     let at: u64 = 0
     while at < data.len {
-        if state.udp.closed || TransferControl.stopped() { fail std.Malformed { at: 0 } }
+        if TransferControl.stopped() { fail .Stopped }
+        if state.udp.closed { fail closed_by(state.udp) }
         let end = std.num.min(at+UTP_PAYLOAD,data.len)
         if !may_send(state.udp,end-at,std.sys.Clock.now()) {
             wait_utp(fd,mut p,mut state.udp,20000000)?
@@ -612,5 +623,6 @@ test "uTP backs off when delay builds up and gives up on a silent peer" {
     expire(mut u,1000+u.timeout)
     assert u.flight[0].lost && u.window == UTP_PAYLOAD && !u.closed
     expire(mut u,1000+UTP_SILENCE)
-    assert u.closed
+    assert u.closed && closed_by(u) is .Silent
+    assert closed_by(Utp { closed: true }) is .HungUp
 }

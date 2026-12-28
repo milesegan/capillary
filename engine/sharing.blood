@@ -139,7 +139,7 @@ priv fn plain_hello(b: [u8]) -> bool {
 
 // A seed reads by verified piece. No unverified file contents reach a peer.
 priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
-    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
     let p = watch(fd)?
     defer release(mut p)
     let state = Session {}
@@ -170,7 +170,7 @@ priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Chan
 
 priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, lib: Mutex<Library>,
     updates: std.sync.Channel<Update>, r: Update, path: str, extensions: bool)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
     let m = cached(Desktop { file: path.clone() },r)?
     let t = published(r,m)?
     let hashes = digests(m)?
@@ -247,7 +247,7 @@ priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, l
     }
 }
 
-priv fn nat_map(ip: str, port: u16, seconds: u32) needs { std.sys.Net, std.sys.Poll, TransferControl } fails { std.sys.IoError, std.Malformed } {
+priv fn nat_map(ip: str, port: u16, seconds: u32) needs { std.sys.Net, std.sys.Poll, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
     let router = std.sys.Ipv4Addr.parse(ip)?
     let octets = router.octets()
     if !(octets[0] == 10 || (octets[0] == 192 && octets[1] == 168) || (octets[0] == 172 && octets[1] >= 16 && octets[1] <= 31)) { fail std.Malformed { at: 0 } }
@@ -268,7 +268,7 @@ priv fn nat_map(ip: str, port: u16, seconds: u32) needs { std.sys.Net, std.sys.P
 
 priv fn serve_library(lib: Mutex<Library>, seeds: std.sync.Channel<SeedSocket>, port: u16, gateway: str)
     needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError } {
+    fails { PeerError, std.sys.IoError } {
     let server = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port),std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move server)
     serve_bound(server,lib,seeds,port,gateway)?
@@ -276,7 +276,7 @@ priv fn serve_library(lib: Mutex<Library>, seeds: std.sync.Channel<SeedSocket>, 
 
 priv fn serve_bound(server: std.os.Fd, lib: Mutex<Library>, seeds: std.sync.Channel<SeedSocket>, port: u16, gateway: str)
     needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.sys.IoError } {
+    fails { PeerError, std.sys.IoError } {
     let p = watch(server)?
     defer release(mut p)
     let mapping: u64 = 0

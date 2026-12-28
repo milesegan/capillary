@@ -112,7 +112,7 @@ priv fn mse_hash(tag: str, data: [u8], extra: [u8]) -> Vec<u8> {
 }
 
 priv fn negotiate(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash: [u8], secret: [u8])
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
     let generator = Vec.filled<u8>(96,0)
     generator[95] = 2
     raw_write(fd,mut p,mut state,exchange(generator,secret)?)?
@@ -167,12 +167,12 @@ test "MSE field encoding and stream continuity" {
 
 // `opening` holds the bytes already read to tell this apart from a plain handshake.
 priv fn accept_mse(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, lib: Mutex<Library>, opening: Vec<u8>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.Malformed } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { PeerError, std.Malformed } {
     let generator = Vec.filled<u8>(96,0)
     generator[95] = 2
     let remote = opening.clone()
     remote.push_bytes(raw_read(fd,mut p,mut state,96-opening.len())?)
-    let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
+    let .Ok(secret) = try std.sys.Random.bytes(20) else { fail PeerError.Local }
     raw_write(fd,mut p,mut state,exchange(generator,secret)?)?
     let s = exchange(remote,secret)?
     let identity = Vec.filled<u8>(96,0)

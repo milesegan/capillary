@@ -216,7 +216,7 @@ priv fn should_yield(b: Book, waited: u64, crowded: bool) -> bool {
 // can, or false when the download ends or another peer should get the slot.
 priv fn await_turn(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>,
     t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>) -> bool
-    needs { Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    needs { Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { PeerError, std.Malformed } {
     let started = std.sys.Clock.now()
     let heard = started
     let wrote = started
@@ -237,7 +237,7 @@ priv fn await_turn(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         }
         if go { return true }
         if leave { return false }
-        if now-heard >= SILENCE_LIMIT { fail std.Malformed { at: 0 } }
+        if now-heard >= SILENCE_LIMIT { fail PeerError.Silent }
         announce_verified(fd,mut p,mut state,book)?
         if now-wrote >= KEEPALIVE { wire_write(fd,mut p,mut state,[])?; wrote = now }
         if !wire_ready(fd,mut p,mut state,100000000)? { continue }
@@ -274,7 +274,7 @@ test "a choked peer keeps its slot until its turn passes and an untried peer nee
 
 priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>,
     t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>, endpoint: str, helper_peer: bool = false)
-    needs { MacRename, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    needs { MacRename, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
     defer flush_upload(mut state,t.key,updates)
     announce_verified(fd,mut p,mut state,book)?
     wire_write(fd,mut p,mut state,[2])?
@@ -398,14 +398,18 @@ priv enum Reached { Nothing, Socket, Peer }
 priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let reached: Reached = .Nothing
-    extra_peer(addr,m.encrypted,m,id,book,t,info,hashes,updates,seeds,mut reached) ?? ()
-    if reached is .Socket && !m.encrypted && !TransferControl.stopped() {
+    // `pump_peer` has already recorded a disk failure in the book.
+    let hung_up = try { extra_peer(addr,m.encrypted,m,id,book,t,info,hashes,updates,seeds,mut reached)?; false } catch {
+        PeerError.HungUp => true
+        PeerError.Stopped | PeerError.Silent | PeerError.Local | std.Malformed { .. } | std.sys.IoError { .. } => false
+    }
+    if hung_up && reached is .Socket && !m.encrypted && !TransferControl.stopped() {
         extra_peer(addr,true,m,id,book,t,info,hashes,updates,seeds,mut reached) ?? ()
     }
 }
 
 priv fn extra_peer(addr: std.sys.SocketAddr, encrypted: bool, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>, mut reached: Reached)
-    needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
     let session = Session { private_swarm: (number(info,"private") ?? 0) == 1 }
     let fd = reach(addr,id,mut session.udp)?
     errdefer std.sys.Net.close_quiet(move fd)
@@ -414,7 +418,7 @@ priv fn extra_peer(addr: std.sys.SocketAddr, encrypted: bool, m: Magnet, id: [u8
     errdefer hang_up(fd,mut session.udp)
     reached = .Socket
     if encrypted {
-        let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
+        let .Ok(secret) = try std.sys.Random.bytes(20) else { fail PeerError.Local }
         negotiate(fd,mut p,mut session,m.hash,secret)?
     }
     let _ = metadata(fd, mut p, mut session, m.hash, id, true)?

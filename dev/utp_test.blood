@@ -84,7 +84,7 @@ priv fn pattern(size: u64, step: u64) -> Vec<u8> {
 }
 
 priv fn answer_utp(fd: std.os.Fd, incoming: Vec<u8>, outgoing: Vec<u8>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed, std.sys.IoError } {
     let p = watch(fd)?
     defer release(mut p)
     let state = Session {}
@@ -94,7 +94,7 @@ priv fn answer_utp(fd: std.os.Fd, incoming: Vec<u8>, outgoing: Vec<u8>)
 
 // Both sides send at once, as peers that need each other's pieces do.
 priv fn trade(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, incoming: Vec<u8>, outgoing: Vec<u8>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
     wire_write(fd,mut p,mut state,outgoing,false)?
     let at: u64 = 0
     while at < incoming.len() {

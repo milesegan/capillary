@@ -3,12 +3,13 @@ namespace capillary
 priv const MAX_PIECES: u64 = 209715
 
 priv fn exact(fd: std.os.Fd, mut p: std.sys.Poller, size: u64) -> Vec<u8>
-    needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll } fails { PeerError } {
     let b = std.bytes.Bytes.with_capacity(size)
     while b.len() < size {
         ready(mut p, 12)?
         let left = size - b.len()
-        if std.sys.Net.recv_upto(fd, mut b, left)? == 0 { fail std.Malformed { at: 0 } }
+        let got = std.sys.Net.recv_upto(fd, mut b, left) catch { std.sys.IoError { .. } => fail .HungUp }
+        if got == 0 { fail .HungUp }
     }
     std.bytes.Bytes.into_vec(move b)
 }
@@ -52,7 +53,7 @@ priv fn mark_piece(mut bits: Vec<u8>, index: u64) {
 
 // Preserve choke transitions even while waiting for extension messages.
 priv fn receive(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: u8, duplex: bool = false)
-    -> Vec<u8> needs { std.sys.Clock, TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    -> Vec<u8> needs { std.sys.Clock, TransferControl, std.sys.Net, std.sys.Poll } fails { PeerError, std.Malformed } {
     for _ in 0..512 {
         let n = word(wire_read(fd, mut p, mut state, 4)?, 0)
         if n == 0 { if duplex { return [] }; continue }
@@ -115,7 +116,7 @@ priv fn matches_hash(data: [u8], expected: [u8]) -> bool {
 // BEP 10 and BEP 9. The two directions use independently negotiated IDs.
 // Return only newly received bytes. Peers with known metadata just handshake.
 priv fn metadata(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash: [u8], id: [u8], known: bool)
-    -> Vec<u8> needs { std.sys.Clock, TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    -> Vec<u8> needs { std.sys.Clock, TransferControl, std.sys.Net, std.sys.Poll } fails { PeerError, std.Malformed } {
     let hello = handshake(hash, id)
     wire_write(fd,mut p,mut state,hello,false)?
     let reply = wire_read(fd, mut p, mut state, 68)?

@@ -3,7 +3,7 @@ namespace capillary
 // Metadata negotiation may already have sent extension messages. HAVE is
 // valid at any point and each connection walks the shared completion log once.
 priv fn announce_verified(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError } {
     loop {
         let batch = book.with { mut b =>
             let end = std.num.min(state.announced+1024,b.verified.len())
@@ -31,7 +31,7 @@ priv fn flush_upload(mut state: Session, key: u64, updates: std.sync.Channel<Upd
 
 priv fn send_block(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, msg: [u8], data: [u8],
     key: u64, updates: std.sync.Channel<Update>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError } {
     let packet = std.bytes.Bytes.new()
     packet.push_byte(7)
     packet.push_bytes(msg[1..9])
@@ -51,7 +51,7 @@ priv fn send_block(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, msg
 priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: u8,
     book: Mutex<Book>, t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>) -> Vec<u8>
     needs { std.sys.Fs, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock }
-    fails { std.Malformed, std.sys.IoError } {
+    fails { PeerError, std.Malformed } {
     // With no download outstanding, process one frame then revisit the
     // scheduler. Otherwise bound unrelated traffic just as receive does.
     let started = std.sys.Clock.now()
@@ -59,7 +59,8 @@ priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
         if kind == 0 && frame > 0 { return [] }
         // While blocks are due, return as soon as the peer goes quiet.
         if kind == 7 && frame > 0 && !wire_ready(fd,mut p,mut state,0)? { return [] }
-        if TransferControl.stopped() || std.sys.Clock.now()-started >= 12000000000 { break }
+        if TransferControl.stopped() { fail PeerError.Stopped }
+        if std.sys.Clock.now()-started >= 12000000000 { fail PeerError.Silent }
         let msg = receive(fd,mut p,mut state,kind,true)?
         if msg.is_empty() { continue }
         if kind != 0 && msg[0] == kind { return msg }
@@ -78,11 +79,15 @@ priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
         if !verified || len == 0 || len > 16384 || off+len > wire_length(t,index) { continue }
         if state.cached_index != index {
             let bytes = std.bytes.Bytes.new()
-            if !read_piece(t,offset_for(t,index),wire_length(t,index),mut bytes)? ||
-                !check_data(t,hashes,index,bytes) { fail std.Malformed { at: index } }
+            // A finished file may have been moved or changed since. That is not
+            // the peer's fault, and publishing reports it. Cache the failure as
+            // an empty piece, so that repeated requests don't read it again.
+            let whole = read_piece(t,offset_for(t,index),wire_length(t,index),mut bytes) ?? false
+            if !whole || !check_data(t,hashes,index,bytes) { bytes.clear() }
             state.cached_piece = std.bytes.Bytes.into_vec(move bytes)
             state.cached_index = index
         }
+        if state.cached_piece.is_empty() { continue }
         // Do not charge our own bandwidth limiter to the remote's deadline.
         let before = std.sys.Clock.now()
         pace_upload(t.key,len)?

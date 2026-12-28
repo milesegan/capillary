@@ -59,7 +59,7 @@ priv fn web_announce(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<s
 }
 
 priv fn dht_query(addr: std.sys.SocketAddr, hash: [u8], id: [u8], mut nodes: Vec<std.sys.SocketAddr>, mut peers: Vec<std.sys.SocketAddr>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random } fails { std.Malformed, std.sys.IoError, std.os.Errno } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Random } fails { PeerError, std.Malformed, std.sys.IoError, std.os.Errno } {
     let fd = std.sys.dial_udp(addr)?
     defer std.sys.Net.close_quiet(move fd)
     let p = watch(fd)?

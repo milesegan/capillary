@@ -1,0 +1,144 @@
+namespace capillary
+
+// Runs on a simulated network and clock, so a silent peer costs no real time.
+priv fn silent_dial() -> u64
+    needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move server)
+    let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
+    let updates = std.sync.Channel.new<Update>(0)
+    defer std.sync.Channel.release(move updates)
+    let seeds = std.sync.Channel.new<SeedSocket>(1)
+    defer drain_seeds(move seeds)
+    let book = Mutex.new(Book { state: [0], demand: [1], rarity: [0], goal: 1 })
+    defer { let _ = Mutex.into_inner(move book) }
+    let before = std.sys.Clock.now()
+    extra(addr,Magnet { hash: Vec.filled<u8>(20,0), trackers: [] },Vec.filled<u8>(20,1),book,Transfer { key: 1, path: "" },[],[],updates,seeds)
+    std.sys.Clock.now()-before
+}
+
+test "a silent peer is not dialed again with encryption" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv, std.sys.MemFs,
+        std.sys.Random.Fixed, std.sys.SystemStdio, MacRename, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let waited = silent_dial()?
+        // One handshake timeout, not two.
+        assert waited >= 12000000000 && waited < 20000000000
+    }
+}
+
+test "a peer that hangs up is offered encryption once" {
+    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let seeds = std.sync.Channel.new<SeedSocket>(1)
+        defer drain_seeds(move seeds)
+        let book = Mutex.new(Book { state: [0], demand: [1], rarity: [0], goal: 1 })
+        defer { let _ = Mutex.into_inner(move book) }
+        let p = watch(server)?
+        defer release(mut p)
+        let calls: u64 = 0
+        scope {
+            let client = fork {
+                extra(addr,Magnet { hash: Vec.filled<u8>(20,0), trackers: [] },Vec.filled<u8>(20,1),book,Transfer { key: 1, path: "" },[],[],updates,seeds)
+            }
+            for _ in 0..3 {
+                let ringing: Option<()> = try ready(mut p,1)
+                if ringing.is_none() { break }
+                let .Ok(remote) = try std.sys.Net.accept(server) else { break }
+                std.sys.Net.close_quiet(move remote)
+                calls += 1
+            }
+            std.tasks.Task.join_ok(move client)
+        }
+        assert calls == 2
+    }
+}
+
+test "a file we cannot read does not count against the peer that asked for it" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), std.sim.NetEnv, std.sys.MemFs,
+        Traffic.Unlimited, TransferControl.Unrestricted } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let fd = dial(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move fd)
+        let remote = std.sys.Net.accept(server)?
+        defer std.sys.Net.close_quiet(move remote)
+        let p = watch(fd)?
+        defer release(mut p)
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let book = Mutex.new(Book { state: [2], demand: [1], rarity: [1], goal: 4 })
+        defer { let _ = Mutex.into_inner(move book) }
+        let t = Transfer { key: 1, path: "moved-away", size: 4, total: 4, files: FileIdentities { ids: ["1/2/3"] } }
+        let state = Session { sharing: true }
+        // Request piece 0, offset 0, 4 bytes.
+        std.sys.Net.send(remote,[0,0,0,13,6,0,0,0,0,0,0,0,0,0,0,0,4])?
+        let answer: Option<Vec<u8>> = try receive_duplex(fd,mut p,mut state,0,book,t,Vec.filled<u8>(20,0),updates)
+        assert answer.is_some()
+        // Asking again neither fails nor reads the file again.
+        assert state.cached_index == 0 && state.cached_piece.is_empty()
+        std.sys.Net.send(remote,[0,0,0,13,6,0,0,0,0,0,0,0,0,0,0,0,4])?
+        let again: Option<Vec<u8>> = try receive_duplex(fd,mut p,mut state,0,book,t,Vec.filled<u8>(20,0),updates)
+        assert again.is_some()
+        assert !(book.with { mut b => b.disk_error })
+    }
+}
+
+// Try one peer that already knows the torrent. Returns whether the attempt
+// ended in a disk error.
+priv fn attempt(cache: str, greet: bool) -> bool
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { PeerError, std.sys.IoError } {
+    let info = fixture_info(fixture_data(),false)
+    let hash: Vec<u8> = []
+    hash.push_bytes(std.crypto.sha1(info))
+    let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move server)
+    let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
+    let updates = std.sync.Channel.new<Update>(0)
+    defer std.sync.Channel.release(move updates)
+    let seeds = std.sync.Channel.new<SeedSocket>(1)
+    defer drain_seeds(move seeds)
+    let m = Magnet { hash: hash.clone(), trackers: [], info: info.clone() }
+    let t = Transfer { key: 1, path: "/nonexistent-capillary/file", resume: "$cache.resume", cache: cache.clone() }
+    let p = watch(server)?
+    defer release(mut p)
+    let ok = true
+    let disk_error = false
+    scope {
+        let client = fork {
+            let mine = t.clone()
+            let (done,_) = compete(m,[addr],0,Vec.filled<u8>(20,1),mut mine,updates,"",seeds)
+            (done,mine.disk_error)
+        }
+        let served: Option<()> = try {
+            ready(mut p,3)?
+            let fd = std.sys.Net.accept(server)?
+            defer std.sys.Net.close_quiet(move fd)
+            let incoming = watch(fd)?
+            defer release(mut incoming)
+            let _ = exact(fd,mut incoming,68)?
+            if greet {
+                std.sys.Net.send(fd,handshake(hash,Vec.filled<u8>(20,2)))?
+                // Wait for the client to give up on its own.
+                let _: Option<Vec<u8>> = try exact(fd,mut incoming,1000)
+            }
+        }
+        let (done,broken) = std.tasks.Task.join_ok(move client)
+        ok = done || served.is_none()
+        disk_error = broken
+    }
+    assert !ok
+    disk_error
+}
+
+test "only our own files cause a disk error" {
+    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        // The metadata cache is in a folder that does not exist.
+        assert attempt("/nonexistent-capillary/cache",true)?
+        assert !attempt("/nonexistent-capillary/cache",false)?
+    }
+}

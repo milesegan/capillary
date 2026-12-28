@@ -204,13 +204,13 @@ priv fn sync_upload_caps(mut b: Budget, rows: Vec<Update>) {
     b.upload_caps = move caps
 }
 
-priv fn pace_upload(key: u64, bytes: u64) needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
-    let .Some(limit) = Traffic.upload_cap(key) else { fail std.Malformed { at: 0 } }
+priv fn pace_upload(key: u64, bytes: u64) needs { Traffic, std.sys.Clock, TransferControl } fails { PeerError } {
+    let .Some(limit) = Traffic.upload_cap(key) else { fail .Stopped }
     let _ = pace(key,true,bytes,limit)?
 }
 
 priv fn pace(key: u64, up: bool, bytes: u64, cap: u64) -> bool
-    needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
+    needs { Traffic, std.sys.Clock, TransferControl } fails { PeerError } {
     let personal = if cap > 0 { wait_budget(key, up, bytes, cap)? } else { false }
     let global = wait_budget(key, up, bytes, 0)?
     personal || global
@@ -221,14 +221,14 @@ priv fn local_hour() -> u64 needs { std.sys.Clock } {
 }
 
 priv fn wait_budget(key: u64, up: bool, bytes: u64, cap: u64) -> bool
-    needs { Traffic, std.sys.Clock, TransferControl } fails { std.Malformed } {
+    needs { Traffic, std.sys.Clock, TransferControl } fails { PeerError } {
     let hour = local_hour()
     let wait = Traffic.delay(key, up, bytes, cap, std.sys.Clock.now(), hour)
     let paced = wait > 0
     while wait > 0 {
-        if TransferControl.stopped() { fail std.Malformed { at: 0 } }
+        if TransferControl.stopped() { fail .Stopped }
         if up {
-            let .Some(limit) = Traffic.upload_cap(key) else { fail std.Malformed { at: 0 } }
+            let .Some(limit) = Traffic.upload_cap(key) else { fail .Stopped }
             if cap > 0 && cap != limit { return true }
         }
         let slice = std.num.min(wait, 100000000)

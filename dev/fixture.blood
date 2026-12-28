@@ -28,7 +28,7 @@ priv fn fixture_info(data: [u8], multi: bool) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
-priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0, seed_port: u16 = 0) needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0, seed_port: u16 = 0) needs { TransferControl, std.sys.Net, std.sys.Poll } fails { PeerError, std.Malformed, std.sys.IoError } {
     let poller = watch(udp)?
     defer release(mut poller)
     for action in 0..2 {
@@ -63,7 +63,7 @@ priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0, seed_port
 
 // Accept the first uTP connection to arrive on a bound socket.
 priv fn greet_utp(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.sys.IoError } {
     ready(mut p,12)?
     let packet = std.bytes.Bytes.new()
     let r = std.sys.Net.recv_from(fd,mut packet,2048)?
@@ -81,7 +81,7 @@ priv fn greet_utp(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session)
 }
 
 priv fn seed(fd: std.os.Fd, info: [u8], data: [u8], corrupt: bool, reconnect: bool, utp: bool = false)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
     let p = watch(fd)?
     defer release(mut p)
     let state = Session {}
@@ -141,7 +141,7 @@ priv fn seed(fd: std.os.Fd, info: [u8], data: [u8], corrupt: bool, reconnect: bo
     }
 }
 
-priv fn serve() needs { std.sys.Random, std.tasks.Tasks, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn serve() needs { std.sys.Random, std.tasks.Tasks, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { PeerError, std.Malformed, std.sys.IoError } {
     let options = std.os.args()
     let bound = if options.len() == 4 && options.contains("resume") { std.num.min(65535,std.num.parse_u64(options[3]) ?? 0) } else { 0 }
     let udp = std.sys.bind_udp(std.sys.SocketAddr.localhost(bound.to_u16()))?
@@ -229,7 +229,7 @@ priv fn fixture_peer(listener: std.os.Fd, library: Mutex<Library>, updates: std.
 
 priv fn local_swarm(udp: std.os.Fd, listener: std.os.Fd, data: Vec<u8>, v2: bool, encrypted: bool)
     needs { std.sys.Random, std.tasks.Tasks, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
-    fails { std.sys.IoError, std.Malformed } {
+    fails { PeerError, std.Malformed, std.sys.IoError } {
     let second = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move second)
     let (info,layers) = if v2 { sample_v2(data) } else { (fixture_info(data,false),Vec.new<u8>()) }
@@ -258,7 +258,7 @@ priv fn local_swarm(udp: std.os.Fd, listener: std.os.Fd, data: Vec<u8>, v2: bool
     }
 }
 
-priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Poll, TransferControl } fails { std.Malformed, std.sys.IoError } {
+priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Poll, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
     let poller = watch(web)?
     defer release(mut poller)
     ready(mut poller,15)?
@@ -442,7 +442,7 @@ test "the seeder serves plain, encrypted and uTP peers" {
 }
 
 priv fn leech_over_utp(fd: std.os.Fd, rows: Vec<Update>, hash: [u8], data: Vec<u8>, encrypted: bool)
-    needs { std.sys.Random, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Random, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed, std.sys.IoError } {
     let p = watch(fd)?
     defer release(mut p)
     let state = Session {}
@@ -461,7 +461,7 @@ priv fn leech_over_utp(fd: std.os.Fd, rows: Vec<Update>, hash: [u8], data: Vec<u
 }
 
 priv fn leech_prefix(addr: std.sys.SocketAddr, hash: [u8], data: Vec<u8>, encrypted: bool)
-    needs { std.sys.Random, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Random, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
     let fd = dial(addr)?
     defer std.sys.Net.close_quiet(move fd)
     let p = watch(fd)?
@@ -472,7 +472,7 @@ priv fn leech_prefix(addr: std.sys.SocketAddr, hash: [u8], data: Vec<u8>, encryp
 }
 
 priv fn insist_on_encryption(listener: std.os.Fd, rows: Vec<Update>, hash: [u8], data: Vec<u8>)
-    needs { std.sys.Random, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { std.sys.Random, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed, std.sys.IoError } {
     let waiting = watch(listener)?
     defer release(mut waiting)
     ready(mut waiting,5)?
@@ -498,7 +498,7 @@ priv fn insist_on_encryption(listener: std.os.Fd, rows: Vec<Update>, hash: [u8],
 // Check both a full block and the short final piece, then disconnect so
 // accounting must flush any bytes left in the seed's reporting interval.
 priv fn fetch_from_seed(udp: std.os.Fd, port: u16, hash: [u8], data: Vec<u8>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed, std.sys.IoError } {
     let waiting = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move waiting)
     tracker(udp,std.sys.Net.local_port(waiting)?,hash,0,port)?
@@ -546,7 +546,7 @@ priv fn fetch_from_seed(udp: std.os.Fd, port: u16, hash: [u8], data: Vec<u8>)
 }
 
 priv fn retained_request(fd: std.os.Fd, data: Vec<u8>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
     let p = watch(fd)?
     defer release(mut p)
     let state = Session {}
@@ -556,7 +556,7 @@ priv fn retained_request(fd: std.os.Fd, data: Vec<u8>)
 }
 
 priv fn request_prefix(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, data: Vec<u8>)
-    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
+    needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
     wire_write(fd,mut p,mut state,[2])?
     let _ = receive(fd,mut p,mut state,1)?
     wire_write(fd,mut p,mut state,[6,0,0,0,0,0,0,0,0,0,0,0,32])?

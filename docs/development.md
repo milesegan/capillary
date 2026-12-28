@@ -132,6 +132,7 @@ The CSV reports end-to-end time, throughput, peak payload connections, connectio
 - **Transport:** Races TCP and uTP in parallel per address, preferring TCP when both answer. uTP implements selective acknowledgments, retransmissions, and LEDBAT congestion control in both directions. Incoming uTP is unsupported; DHT is read-only; NAT-PMP is optional.
 - **Seeding:** Keeps live download connections, accepts incoming TCP peers, and dials peers from trackers, PEX, and (for public torrents) DHT. Backs off known seeds for 4 hours, unreachable addresses for 15 minutes, and interested peers for 1 minute. Runs up to 8 retained/incoming and 32 outbound workers (8 outbound when the 160-peer budget runs low).
 - **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, up to 209,715 pieces per transfer. BitTorrent v2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
+- **Failures:** Each error type has one meaning. `PeerError` says why a connection ended (stopped, silent, hung up, or a local socket problem), `std.Malformed` means we could not accept the bytes, and `std.sys.IoError` in a peer session always means our own files. Convert network errors where they happen, so that they never look like disk errors.
 - **Testing scope:** Unit tests and loopback fixtures exercise the production engine end to end; public swarm behavior, NAT-PMP routers, and third-party client interoperability require separate testing.
 
 ## Disk Image
