@@ -59,14 +59,14 @@ priv fn icon_btn(mut v: ui.View<Action>, key: str, symbol: str, text: str, icon_
             v.button_box("action", text, .Fill, .Fill, st, move action)
             v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                 v.decorative()
-                icon(mut v, symbol, 14.0, ink)
+                icon(mut v, symbol, if size < CONTROL_H { ICON_TEXT } else { ICON_BUTTON }, ink)
             }
         }
         return
     }
     let st = v.style(ui.Style { radius: RADIUS_CONTROL, bg: .Some(rgb(bg)), hover_bg: .Some(rgb(hover)), pressed_bg: .Some(rgb(pressed)) })
     v.row(key, ui.Box { w: .Hug, h: .Fixed(CONTROL_H), align: .Center, justify: .Center, gap: ICON_GAP, style: st }.with_pad_xy(11.0, 0.0)) { mut v =>
-        icon(mut v, symbol, 11.0, ink)
+        icon(mut v, symbol, ICON_TEXT, ink)
         v.text("lbl", text, v.style(font(13.0, if bg == ROSE_FILL { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, ink)))
     }
     v.on_click(move action)

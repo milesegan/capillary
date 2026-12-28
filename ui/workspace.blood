@@ -14,7 +14,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
     }) { mut v =>
         // Brand droplet + wordmark (16pt Semibold)
         v.row("brand", ui.Box { w: .Hug, align: .Center, gap: ICON_GAP }) { mut v =>
-            icon(mut v, "drop.fill", 16.0, ROSE)
+            icon(mut v, "drop.fill", ICON_BUTTON, ROSE)
             v.text("title", "Perfusion", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
         }
         toolbar_drag(mut v)
@@ -40,7 +40,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
                     v.text("cap-txt", "Cap", v.style(font(11.0, ui.FACE_MEDIUM, INK2)))
                 }
             }
-            icon(mut v, if bw_open { "chevron.up" } else { "chevron.down" }, 10.0, INK2)
+            icon(mut v, if bw_open { "chevron.up" } else { "chevron.down" }, ICON_SMALL, INK2)
         }
 
         v.rect("drag-area", ui.Box { w: .Fill, h: .Fill })
@@ -115,7 +115,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         let near_x = v.width() * 0.48
         dropdown_btn(mut v, "tracker-pop", Dropdown { popover: "tracker", label: "Tracker filter", value: tr_label.clone(), near_x, near_y: 85.0 }, tr_st) { mut v =>
             v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if v.width() < 1000.0 { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
-            icon(mut v, if tr_open { "chevron.up" } else { "chevron.down" }, 10.0, if tr_on { BLUE } else { INK2 })
+            icon(mut v, if tr_open { "chevron.up" } else { "chevron.down" }, ICON_SMALL, if tr_on { BLUE } else { INK2 })
         }
 
         space(mut v)
@@ -126,7 +126,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
             w: .Fixed(if v.width() < 1000.0 { 184.0 } else { 220.0 }), h: .Fixed(CONTROL_H), align: .Center,
             style: box_st, pad: ui.Insets { left: 9.0, right: 2.0, top: 0.0, bottom: 0.0 }
         }) { mut v =>
-            icon(mut v, "magnifyingglass", 12.0, INK3)
+            icon(mut v, "magnifyingglass", ICON_TEXT, INK3)
             let bare = v.style(ui.Style { bg: .Some(rgb(BG)), radius: RADIUS_INNER, caret_ink: .Some(rgb(ROSE)), ..font(13.0, ui.FACE_REGULAR, if s.query.is_empty() { INK3 } else { INK1 }) })
             v.field("search", "Search transfers…", s.query, ui.FieldSpec { h: .Fixed(24.0), style: bare }) { move value => Action.Search(move value) }
             if !s.query.is_empty() {
@@ -165,23 +165,34 @@ priv fn table_columns(s: Desktop, width: f32) -> TableColumns {
     TableColumns { narrow: s.show_tracker && width < 1160.0 }
 }
 
+// Header cells reach this far past their column on each side, so a pressed or focused
+// background clears the label while the label still lines up with the values below.
+priv const HEADER_PAD: f32 = TEXT_GAP
+
 priv fn header_cell(mut v: ui.View<Action>, key: str, text: str, col: u64, s: Desktop, w: ui.Sizing, align: ui.TextAlign) needs { Palette } {
     let active = s.sort == col
     let asc = if col == 1 || col == 8 || col == 9 { !s.reverse } else { s.reverse }
     let arrow = if active { if asc { " ↑" } else { " ↓" } } else { "" }
     let st = v.style(ui.Style {
-        radius: RADIUS_BADGE, pad: ui.Insets.zero(),
+        radius: RADIUS_BADGE, pad: ui.Insets.xy(HEADER_PAD, 0.0),
+        bg: .Some(rgb(PANEL)), hover_bg: .Some(rgb(PANEL)), pressed_bg: .Some(rgb(SURFACE)),
         color: .Some(rgb(if active { INK1 } else { INK3 })),
+        hover_color: .Some(rgb(INK1)), pressed_color: .Some(rgb(INK1)),
         text_align: .Some(align),
-        font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, align),
-        ..panel_button_style()
+        font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, align)
     })
-    v.button_box(key, "$text$arrow", w, .Fixed(24.0), st, .Sort(col))
+    let width = match w {
+        .Fixed(pt) => ui.Sizing.Fixed(pt + 2.0 * HEADER_PAD)
+        _ => w
+    }
+    v.button_box(key, "$text$arrow", width, .Fixed(22.0), st, .Sort(col))
 }
 
 priv fn table_header(s: Desktop, cols: TableColumns, mut v: ui.View<Action>) needs { Palette } {
     let st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
-    v.row("table-header", ui.Box { h: .Fixed(CONTROL_H), align: .Center, gap: cols.gap, style: st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
+    v.row("table-header", ui.Box { h: .Fixed(CONTROL_H), align: .Center, gap: cols.gap - 2.0 * HEADER_PAD, style: st,
+        pad: ui.Insets { left: PANEL_INSET - HEADER_PAD, right: PANEL_INSET, top: 0.0, bottom: 0.0 }
+    }) { mut v =>
         header_cell(mut v, "h-name", "TRANSFER", 1, s, .Fill, .Left)
         header_cell(mut v, "h-prog", "PROGRESS", 5, s, .Fixed(cols.progress), .Left)
         header_cell(mut v, "h-size", "SIZE", 2, s, .Fixed(cols.size), .Right)
@@ -196,6 +207,8 @@ priv fn table_header(s: Desktop, cols: TableColumns, mut v: ui.View<Action>) nee
         if s.show_tracker {
             header_cell(mut v, "h-tr", "TRACKER", 9, s, .Fixed(cols.tracker), .Right)
         }
+        // The menu button does not overhang, so make up the last cell's share of the gap.
+        v.spacer("h-gap", .Fixed(3.0 * HEADER_PAD - cols.gap), .Fixed(1.0))
         // Subtle column visibility menu trigger
         icon_btn(mut v, "h-cols", "ellipsis", "Optional Columns", true, PANEL, SURFACE, INK3, .HeaderMenu { x: v.width() - COLUMN_MENU_W - PANEL_INSET, y: 118.0 }, cols.menu, RADIUS_BADGE)
     }
@@ -318,7 +331,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                         if reveal {
                             let highlight = if over { rs.quick_btn } else { ui.StyleId.none() }
                             v.row("face", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: highlight }) { mut v =>
-                                v.icon("icon", if is_play { "play.fill" } else { "pause.fill" }, ui.Size { w: 11.0, h: 11.0 }, ui.IconSpec { tint: .Color(rgb(INK1)) })
+                                v.icon("icon", if is_play { "play.fill" } else { "pause.fill" }, ui.Size { w: ICON_TEXT, h: ICON_TEXT }, ui.IconSpec { tint: .Color(rgb(INK1)) })
                                 v.decorative()
                             }
                         } else {
@@ -786,10 +799,13 @@ test "optional columns keep transfer names visible and progress aligned at minim
         let .Some(progress) = scene.rect_of(row.child("prog-cell")) else { assert false; return }
         let .Some(header) = scene.rect_of(base.child("table-header").child("h-prog")) else { assert false; return }
         assert name.w >= 120.0 && name.x + name.w <= progress.x
-        assert progress.x == header.x && progress.w == header.w
+        assert progress.x == header.x + HEADER_PAD && progress.w == header.w - 2.0 * HEADER_PAD
         let .Some(ratio) = scene.rect_of(row.child("ratio")) else { assert false; return }
         let .Some(ratio_header) = scene.rect_of(base.child("table-header").child("h-ratio")) else { assert false; return }
-        assert ratio.x == ratio_header.x && ratio.w == ratio_header.w
+        assert ratio.x == ratio_header.x + HEADER_PAD && ratio.w == ratio_header.w - 2.0 * HEADER_PAD
+        let .Some(tail) = scene.rect_of(row.child("tail")) else { assert false; return }
+        let .Some(menu) = scene.rect_of(base.child("table-header").child("h-cols")) else { assert false; return }
+        assert tail.x == menu.x
     }
 }
 

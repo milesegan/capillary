@@ -1,7 +1,7 @@
 namespace perfusion
 
 // Each folder level moves names past the folder's chevron and its gap.
-priv const TREE_CHEVRON_W: f32 = 10.0
+priv const TREE_CHEVRON_W: f32 = ICON_SMALL
 priv const TREE_INDENT: f32 = TREE_CHEVRON_W + ICON_GAP
 
 // Rows pad themselves by ITEM_GAP so their hover shape surrounds the text.
@@ -205,7 +205,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                     if s.tab == 0 {
                         progress_line(mut v, r, accent)
                         kv_row(mut v, "ov-st", "Status", r.status, if r.failed || stalled { AMBER } else { INK1 }, false)
-                        kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)} (${ratio_text(r.sent, r.done)})   ·   Added ${age_label(r.added, s.now_sec)}", INK2, false)
+                        kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)}   ·   Ratio ${ratio_text(r.sent, r.done)}   ·   Added ${age_label(r.added, s.now_sec)}", INK2, false)
                         kv_row(mut v, "ov-tr", "Tracker", if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
                         kv_row(mut v, "ov-pt", "Path", r.name, INK2, true)
                     } else if s.tab == 1 {

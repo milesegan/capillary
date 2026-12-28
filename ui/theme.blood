@@ -17,6 +17,11 @@ priv const LINE_H: f32 = 18.0
 priv const LINE_H_SMALL: f32 = 15.0
 // From this window width the inspector and table have room for optional details.
 priv const WIDE_W: f32 = 1060.0
+// Symbols draw a little smaller than these boxes. Chevrons and other state marks are small,
+// symbols beside 13 pt text match it, and buttons with no label use the large size.
+priv const ICON_SMALL: f32 = 12.0
+priv const ICON_TEXT: f32 = 16.0
+priv const ICON_BUTTON: f32 = 18.0
 priv const SETTING_LABEL_W: f32 = 174.0
 priv const INSPECTOR_CHART_W: f32 = 280.0
 priv const INSPECTOR_ACTIONS_W: f32 = 240.0
@@ -207,7 +212,7 @@ priv fn rate_full(kib: u64) -> str {
 
 priv fn ratio_text(sent: u64, done: u64) -> str {
     let r = sent * 100 / std.num.max(1, done)
-    "${r / 100}.${r / 10 % 10}${r % 10}×"
+    "${r / 100}.${r / 10 % 10}${r % 10}"
 }
 
 test "font_tnum keeps macOS face slots valid so layout never under-measures semibold/medium" {

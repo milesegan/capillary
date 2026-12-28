@@ -74,7 +74,7 @@ priv fn check_row(mut v: ui.View<Action>, key: str, label_txt: str, on: bool, mo
     v.row(key, ui.Box { h: .Fixed(MENU_ROW_H), align: .Center, style: st }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
         v.text("l", label_txt, v.style(font(13.0, ui.FACE_REGULAR, INK1)))
         space(mut v)
-        if on { icon(mut v, "checkmark", 11.0, BLUE) }
+        if on { icon(mut v, "checkmark", ICON_TEXT, BLUE) }
     }
     v.on_click(move action)
     // A row's value replaces the text that names it, so it repeats the name.

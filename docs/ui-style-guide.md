@@ -49,6 +49,18 @@ Bars and switch tracks are capsules, dots and thumbs are circles. Build floating
 - Right-align numeric columns and give the name column the flexible width.
 - Format values with `amount`, `ratio_text`, `rate_short` (table, em dash for zero) and `rate_full` (everywhere else, explicit zero).
 
+## Icons
+
+| Token | Size | Use |
+| --- | ---: | --- |
+| `ICON_SMALL` | 12 | Chevrons on dropdowns and folders |
+| `ICON_TEXT` | 16 | Beside 13 pt text, menu checkmarks, and buttons shorter than `CONTROL_H`, such as row play/pause |
+| `ICON_BUTTON` | 18 | Icon-only buttons at `CONTROL_H`, and the brand mark in the title bar |
+
+- Use SF Symbols through `icon` or `icon_btn` instead of text glyphs. `icon_btn` picks the size itself.
+- The size is the box around the symbol, which draws a little smaller. Compare the drawn symbol with the text beside it, not the numbers.
+- The empty-state brand mark is the one exception, at 20.
+
 ## Color
 
 Pass tokens through `rgb` or `rgba`. The font helpers take them directly. Every new color needs a light value in `Palette.Display`. The map is keyed by dark value, so tokens with equal dark values share a light one.
@@ -82,7 +94,7 @@ Pass tokens through `rgb` or `rgba`. The font helpers take them directly. Every 
 - Use one name per action: Add Magnet…, Resume, Pause, Start Seeding, Stop Seeding, Move to Front of Queue, Verify Files, Reveal in Finder, Move Files…, Remove…. Where space is tight, use Queue ↑, Verify, Reveal and Move…. End a name with … when it opens a dialog. Use title case for buttons and menus, sentence case for settings and descriptions.
 - Keep controls steady as state changes. Reserve width for both Expand and Collapse, keep segment label weights constant, and keep the clear button inside the search field. Return focus to search after clearing.
 - Screen readers name a control from its text, not from `describe`. Give icon-only buttons a label, and pass `toggle_pill` the label drawn beside it. Use `describe` for state, such as a selected menu row. A row's value replaces the text that names it, so include the name. A field's placeholder is also its name, so write "Magnet link", not an example.
-- Use SF Symbols through `icon` or `icon_btn` instead of text glyphs.
+- Column headers brighten their label on hover, with no background. A pressed or focused one gets a background that extends `HEADER_PAD` past the column, so the label stays aligned with its values.
 - Give `button_box` explicit idle, hover and pressed backgrounds, or it can keep the startup theme's colors. Use `panel_button_style` for flat controls on `PANEL`.
 - Pass `empty: true` to `input_style` while a field shows its placeholder.
 - Keep toolbar actions out of window dragging. Only the brand and empty title bar space drag.
