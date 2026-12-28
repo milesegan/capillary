@@ -1,6 +1,6 @@
 namespace capillary
 
-priv const APP_VERSION: str = "0.2.0"
+priv const APP_VERSION: str = "0.3.0"
 priv const UPDATE_OWNER: str = "milesegan"
 priv const UPDATE_REPO: str = "capillary"
 priv const APPLE_TEAM_ID: str = "6E78X6CEHB"
@@ -318,9 +318,9 @@ test "updater config and state transitions handle automatic and manual flows" {
     apply_update_event(mut s, .Failed { manual: true, message: "offline" })
     assert s.updater.phase == "error" && s.hint == "offline"
     // Available -> Installing -> Installed sets relaunch_app
-    apply_update_event(mut s, .Available { version: "0.3.0", notes: "Faster DHT", url: "https://example.com" })
-    assert s.updater.phase == "available" && s.updater.available_version == "0.3.0"
-    apply_update_event(mut s, .Installed { version: "0.3.0", app_path: "/Applications/Capillary.app" })
+    apply_update_event(mut s, .Available { version: "99.0.0", notes: "Faster DHT", url: "https://example.com" })
+    assert s.updater.phase == "available" && s.updater.available_version == "99.0.0"
+    apply_update_event(mut s, .Installed { version: "99.0.0", app_path: "/Applications/Capillary.app" })
     assert s.updater.relaunch_app == "/Applications/Capillary.app"
 }
 
@@ -389,11 +389,11 @@ priv fn make_test_bundle_targz(marker: str) -> Vec<u8> {
 
 test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and codesign gate" {
     provide { std.sys.Host } {
-        let tar_name = "capillary-v0.3.0-aarch64-apple-darwin.tar.gz"
-        let archive = make_test_bundle_targz("v0.3.0-binary")
+        let tar_name = "capillary-v99.0.0-aarch64-apple-darwin.tar.gz"
+        let archive = make_test_bundle_targz("v99.0.0-binary")
         let sha = std.enc.hex_str(std.crypto.sha256(archive))
-        let sums = "$sha  $tar_name\n0000000000000000000000000000000000000000000000000000000000000000  Capillary-0.3.0-arm64.dmg\n"
-        let json = r#"[{"tag_name":"v0.3.0","name":"Capillary v0.3.0","body":"Release notes","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v0.3.0","assets":[{"name":"Capillary-0.3.0-arm64.dmg","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/1/Capillary-0.3.0-arm64.dmg"},{"name":"capillary-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
+        let sums = "$sha  $tar_name\n0000000000000000000000000000000000000000000000000000000000000000  Capillary-99.0.0-arm64.dmg\n"
+        let json = r#"[{"tag_name":"v99.0.0","name":"Capillary v99.0.0","body":"Release notes","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v99.0.0","assets":[{"name":"Capillary-99.0.0-arm64.dmg","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/1/Capillary-99.0.0-arm64.dmg"},{"name":"capillary-v99.0.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v99.0.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
 
         let dir = std.r#test.TempDir.with_prefix("capillary-upd-")?
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -407,7 +407,7 @@ test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and
             provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
                 let found = self_update.check(cfg)?
                 let .Some(plan) = move found.update else { assert false; return }
-                assert plan.release.version == "0.3.0"
+                assert plan.release.version == "99.0.0"
                 assert plan.asset.name == tar_name
 
                 // install_plan MUST reject an unsigned bundle and preserve original app untouched
@@ -419,9 +419,9 @@ test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and
                 let verified = plan.download()?
                 let staged = verified.stage()?
                 let installed = self_update.Staged.commit(move staged)?
-                assert installed.version == "0.3.0"
+                assert installed.version == "99.0.0"
                 assert installed.previous.is_some()
-                assert std.sys.Fs.read_text(exe_path)? == "v0.3.0-binary"
+                assert std.sys.Fs.read_text(exe_path)? == "v99.0.0-binary"
             }
         }
 
@@ -444,10 +444,10 @@ test "update_worker checks releases, throttles automatic checks, and lets manual
         let dir = std.r#test.TempDir.with_prefix("capillary-worker-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let support = std.r#test.TempDir.path(dir)
-        let archive = make_test_bundle_targz("v0.3.0-binary")
+        let archive = make_test_bundle_targz("v99.0.0-binary")
         let sha = std.enc.hex_str(std.crypto.sha256(archive))
-        let sums = "$sha  capillary-v0.3.0-aarch64-apple-darwin.tar.gz\n"
-        let json = r#"[{"tag_name":"v0.3.0","name":"Capillary v0.3.0","body":"Faster peers","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v0.3.0","assets":[{"name":"capillary-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
+        let sums = "$sha  capillary-v99.0.0-aarch64-apple-darwin.tar.gz\n"
+        let json = r#"[{"tag_name":"v99.0.0","name":"Capillary v99.0.0","body":"Faster peers","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v99.0.0","assets":[{"name":"capillary-v99.0.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v99.0.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
 
         let reqs = std.sync.Channel.new<UpdateReq>(0)
         defer std.sync.Channel.release(move reqs)
@@ -467,7 +467,7 @@ test "update_worker checks releases, throttles automatic checks, and lets manual
             let first = events.recv_timeout(2_000_000_000)
             assert first is .Ok(.Checking)
             let second = events.recv_timeout(2_000_000_000)
-            assert second is .Ok(.Available { version: "0.3.0", .. })
+            assert second is .Ok(.Available { version: "99.0.0", .. })
             let has_stamp = std.sys.Fs.exists(std.path.join(support, "update-check.stamp")) catch { std.sys.IoError { .. } => false }
             assert has_stamp
 
@@ -481,7 +481,7 @@ test "update_worker checks releases, throttles automatic checks, and lets manual
             let third = events.recv_timeout(2_000_000_000)
             assert third is .Ok(.Checking)
             let fourth = events.recv_timeout(2_000_000_000)
-            assert fourth is .Ok(.Available { version: "0.3.0", .. })
+            assert fourth is .Ok(.Available { version: "99.0.0", .. })
 
             reqs.close()
             std.tasks.Task.cancel(move worker)
@@ -499,7 +499,7 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
         std.sys.Fs.make_dir_all(std.path.join(src_app, "Contents/MacOS"))?
         std.sys.Fs.make_dir_all(std.path.join(src_app, "Contents/Resources"))?
         std.sys.write_text(std.path.join(src_app, "Contents/Info.plist"), "<plist/>")?
-        std.sys.write_text(std.path.join(src_app, "Contents/MacOS/Capillary"), "#!/bin/sh\necho v0.3.0\n")?
+        std.sys.write_text(std.path.join(src_app, "Contents/MacOS/Capillary"), "#!/bin/sh\necho v99.0.0\n")?
         let chmod = std.sys.Command {
             program: "/bin/chmod",
             args: ["755", std.path.join(src_app, "Contents/MacOS/Capillary")],
@@ -510,7 +510,7 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
         }
         assert std.sys.Process.run_status(chmod)?.status == .Code(0)
 
-        let tgz = std.path.join(root, "capillary-v0.3.0-aarch64-apple-darwin.tar.gz")
+        let tgz = std.path.join(root, "capillary-v99.0.0-aarch64-apple-darwin.tar.gz")
         let pack = std.sys.Command {
             program: "/usr/bin/tar",
             args: ["--no-xattrs", "--no-mac-metadata", "-czf", tgz.clone(), "-C", src, "Capillary.app"],
@@ -523,8 +523,8 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
 
         let archive = std.sys.Fs.read(tgz)?
         let sha = std.enc.hex_str(std.crypto.sha256(archive))
-        let sums = "$sha  capillary-v0.3.0-aarch64-apple-darwin.tar.gz\n"
-        let json = r#"[{"tag_name":"v0.3.0","name":"Capillary v0.3.0","body":"","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v0.3.0","assets":[{"name":"capillary-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
+        let sums = "$sha  capillary-v99.0.0-aarch64-apple-darwin.tar.gz\n"
+        let json = r#"[{"tag_name":"v99.0.0","name":"Capillary v99.0.0","body":"","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v99.0.0","assets":[{"name":"capillary-v99.0.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v99.0.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
 
         let dst_app = std.path.join(root, "Capillary.app")
         let dst_exe = std.path.join(dst_app, "Contents/MacOS/Capillary")
@@ -536,10 +536,10 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
                 let found = self_update.check(update_config(dst_app))?
                 let .Some(plan) = move found.update else { assert false; return }
                 let installed = plan.download()?.install()?
-                assert installed.version == "0.3.0"
+                assert installed.version == "99.0.0"
             }
         }
-        assert std.sys.Fs.read_text(dst_exe)? == "#!/bin/sh\necho v0.3.0\n"
+        assert std.sys.Fs.read_text(dst_exe)? == "#!/bin/sh\necho v99.0.0\n"
         // Executable bit preserved so the relaunched bundle runs cleanly
         let exec_check = std.sys.Command {
             program: dst_exe,
