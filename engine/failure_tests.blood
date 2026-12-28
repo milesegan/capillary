@@ -27,7 +27,8 @@ test "a silent peer is not dialed again with encryption" {
 }
 
 test "a peer that hangs up is offered encryption once" {
-    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
@@ -136,7 +137,8 @@ priv fn attempt(cache: str, greet: bool) -> bool
 }
 
 test "only our own files cause a disk error" {
-    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         // The metadata cache is in a folder that does not exist.
         assert attempt("/nonexistent-capillary/cache",true)?
         assert !attempt("/nonexistent-capillary/cache",false)?

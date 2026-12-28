@@ -195,7 +195,7 @@ priv fn toast_layer(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
 }
 
 test "bandwidth segments apply every preset independently and keep the popover open" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)

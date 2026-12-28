@@ -28,6 +28,52 @@ priv fn fixture_info(data: [u8], multi: bool) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move b)
 }
 
+priv layer NoNames: std.sys.Dns {
+    fn resolve(_host: str) -> Vec<str> fails { std.sys.DnsError } { [] }
+}
+
+// `SimPoll` jumps to the timeout when nothing is ready, so a peer that is busy
+// on another thread would look silent. Wait in real time instead.
+priv layer PatientPoll: std.sys.Poll needs { std.sim.NetCtrl, std.sim.ClockCtrl, std.sys.Clock } {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { provide { std.sim.SimPoll } { std.sys.Poll.open()? } }
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        provide { std.sim.SimPoll } { std.sys.Poll.register(mut p,fd,token,interest)? }
+    }
+    fn modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        provide { std.sim.SimPoll } { std.sys.Poll.modify(mut p,fd,token,interest)? }
+    }
+    fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+        provide { std.sim.SimPoll } { std.sys.Poll.deregister(mut p,fd)? }
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let started = std.sys.Clock.now()
+        loop {
+            let count = provide { std.sim.SimPoll } { std.sys.Poll.wait(mut p,mut out,.Some(0))? }
+            if count > 0 { return count }
+            let nap: u64 = 500000
+            if timeout_ns is .Some(limit) {
+                let waited = std.sys.Clock.now()-started
+                if waited >= limit { return 0 }
+                nap = std.num.min(nap,limit-waited)
+            }
+            std.sys.Clock.sleep(std.time.Duration { ns: nap.to_i64() })
+        }
+    }
+    fn close(mut p: std.sys.Poller) fails { std.sys.IoError } { provide { std.sim.SimPoll } { std.sys.Poll.close(mut p)? } }
+}
+
+// Tests open no real sockets and look up no names. `TestHost` has no network, so
+// a test that needs one also provides `TestNet` after the three `std.sim` stores.
+// Its connections live in memory, and only addresses the test listens on answer.
+priv layer TestHost = { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live,
+    std.sys.TlsRoots.Live }
+
+priv layer TestNet = { std.sim.SimNet, PatientPoll, NoNames }
+
+// In memory, the first TCP and the first UDP socket would get the same port, and
+// uTP dials meant for a peer would reach the tracker instead.
+priv const UDP_PORT: u16 = 6969
+
 priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0, seed_port: u16 = 0) needs { TransferControl, std.sys.Net, std.sys.Poll } fails { PeerError, std.Malformed, std.sys.IoError } {
     let poller = watch(udp)?
     defer release(mut poller)
@@ -59,6 +105,15 @@ priv fn tracker(udp: std.os.Fd, port: u16, hash: [u8], other: u16 = 0, seed_port
         }
         let _ = std.sys.Net.send_to(udp, source.addr, response)?
     }
+}
+
+// A connection in memory cannot block, so wait before accepting it.
+priv fn answer(listener: std.os.Fd, seconds: u64) -> std.os.Fd from {}
+    needs { TransferControl, std.sys.Net, std.sys.Poll } fails { PeerError, std.sys.IoError } {
+    let p = watch(listener)?
+    defer release(mut p)
+    ready(mut p,seconds)?
+    std.sys.Net.accept(listener)?
 }
 
 // Accept the first uTP connection to arrive on a bound socket.
@@ -277,11 +332,12 @@ priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Pol
 }
 
 test "desktop resolves a queued magnet, downloads from cached metadata and seeds the published file" {
-    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-resolve-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let udp = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        let udp = std.sys.bind_udp(std.sys.SocketAddr.localhost(UDP_PORT))?
         defer std.sys.Net.close_quiet(move udp)
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
@@ -313,7 +369,8 @@ test "desktop resolves a queued magnet, downloads from cached metadata and seeds
                 for attempt in 0..2 {
                     let announced: Option<()> = try tracker(udp, port, hash)
                     if announced.is_none() { break }
-                    let .Ok(fd) = try std.sys.Net.accept(listener) else { break }
+                    let caller: Option<std.os.Fd> = try answer(listener,15)
+                    let .Some(fd) = move caller else { break }
                     defer std.sys.Net.close_quiet(move fd)
                     seed(fd, info, data, false, false) ?? ()
                     if attempt == 1 {
@@ -367,7 +424,8 @@ test "desktop resolves a queued magnet, downloads from cached metadata and seeds
 }
 
 test "the seeder serves plain, encrypted and uTP peers" {
-    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-mse-seed-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
@@ -416,7 +474,7 @@ test "the seeder serves plain, encrypted and uTP peers" {
         // The address rests instead of being dialed again at once.
         lib.with { mut l => assert l.peers.len() == 1 && l.peers[0].after > now_seconds() && l.peers[0].after != DIALING }
         // This peer has no TCP listener, so only uTP can reach it.
-        let datagrams = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        let datagrams = std.sys.bind_udp(std.sys.SocketAddr.localhost(UDP_PORT))?
         defer std.sys.Net.close_quiet(move datagrams)
         let only = std.sys.SocketAddr.localhost(std.sys.Net.local_port(datagrams)?)
         for encrypted in [false,true] {
@@ -565,11 +623,12 @@ priv fn request_prefix(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
 }
 
 test "a download helper falls back to a uTP-only source while another peer is online" {
-    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-utp-helper-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
+        let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(UDP_PORT))?
         defer std.sys.Net.close_quiet(move server)
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
         let data = fixture_data()

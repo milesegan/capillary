@@ -45,7 +45,9 @@ blood test
 blood lint
 ```
 
-Unit tests and loopback fixtures exercise the production engine end to end. Public swarms, NAT-PMP routers and other clients need separate testing.
+Tests never open a socket. Provide `TestHost` instead of `std.sys.Host`, and add `TestNet` for code that needs a network: its connections live in memory. Both are in [dev/fixture.blood](../dev/fixture.blood).
+
+Tests exercise the production engine end to end. The [loopback fixtures](#local-loopback-fixtures) run it over real sockets. Public swarms, NAT-PMP routers and other clients need separate testing.
 
 ## Visual Regression Tests
 

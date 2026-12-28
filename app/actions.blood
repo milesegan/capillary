@@ -564,7 +564,7 @@ priv fn edit_selection(mut r: Update, index: u64, files: Vec<Member>, choice: Fi
 }
 
 test "range selection, navigation, bandwidth presets, and quick-toggle metadata guard" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)

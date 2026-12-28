@@ -68,7 +68,7 @@ priv fn capture_visual(dir: str, screen: str, size: str, theme: str) needs { ui.
 }
 
 test "render Capillary visual references" {
-    provide { std.sys.Host, ui.WindowHost } {
+    provide { TestHost, ui.WindowHost } {
         let dir = std.sys.Env.var("CAPILLARY_VISUAL_DIR") ?? ""
         if dir.is_empty() { return }
         let screens = [

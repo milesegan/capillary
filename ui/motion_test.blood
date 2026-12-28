@@ -84,7 +84,7 @@ test "overlays fade on entry and dismissed toasts leave no active target" {
 }
 
 test "the first inspector click opens a restored list with no selection and the next click closes it" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)

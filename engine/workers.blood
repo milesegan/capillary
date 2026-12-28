@@ -233,7 +233,8 @@ test "cancelling a peer handshake returns the last global permit" {
     let live = std.sync.Shared.new_mutex<Map<u64,bool>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
     std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1,true) }
-    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Meter(shared.share()), TransferControl.Tracked(live.share(),1) } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Meter(shared.share()), TransferControl.Tracked(live.share(),1) } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)

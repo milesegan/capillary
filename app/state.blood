@@ -632,7 +632,7 @@ priv fn adopt_support(old: str, support: str) -> bool needs { std.sys.Fs } fails
 }
 
 test "Capillary takes over Perfusion's saved transfers once Perfusion quits" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-adopt-")?
         defer { let _ = try std.r#test.TempDir.close(move tmp) }
         let dir = std.r#test.TempDir.path(tmp)
@@ -952,7 +952,8 @@ test "a magnet resolves past a full download queue and waits for a payload slot"
 }
 
 test "scoped worker pool grows and shuts down while idle" {
-    provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Unlimited } {
         let seeds = std.sync.Channel.new<SeedSocket>(32)
         defer drain_seeds(move seeds)
         let pool_io = WorkerChannels {}
@@ -1086,7 +1087,7 @@ test "missing metadata after resolution fails without looping through discovery"
 }
 
 test "native Add Magnet menu accepts the first typed character after opening" {
-    provide { std.sys.Host, Cocoa, ui.WindowHost } {
+    provide { TestHost, Cocoa, ui.WindowHost } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)

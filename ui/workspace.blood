@@ -632,7 +632,7 @@ test "Telemetry Deck renders cleanly across 200 rows, themes, popovers, modals, 
 }
 
 test "row clicks select across the full width and anchor the context menu at the pointer" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
         let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
@@ -706,7 +706,7 @@ test "row clicks select across the full width and anchor the context menu at the
 }
 
 test "inline pause and resume stay clickable across hover changes without selecting the row" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             for compact in [true, false] {
                 let jobs = std.sync.Channel.new<Job>(0)
@@ -810,7 +810,7 @@ test "optional columns keep transfer names visible and progress aligned at minim
 }
 
 test "clearing search keeps the field in place and ready for typing" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
@@ -866,7 +866,7 @@ test "switches and dropdowns tell screen readers their name and state" {
 }
 
 test "dropdowns open below the button from the pointer and the keyboard" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
         let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
@@ -913,7 +913,7 @@ test "dropdowns open below the button from the pointer and the keyboard" {
 }
 
 test "actions that cannot apply are disabled in the bulk bar and inspector" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
         let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())

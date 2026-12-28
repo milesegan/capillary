@@ -294,7 +294,7 @@ priv fn rate_row(mut v: ui.View<Action>, key: str, label: str, samples: [u64], l
 }
 
 test "Review Files selects priorities directly and keeps skipped files out of high priority" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
@@ -347,7 +347,7 @@ test "seeding is disabled for a finished transfer with skipped files" {
 }
 
 test "folder rows open and close from the keyboard and speak their state" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
         let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())

@@ -323,7 +323,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
 }
 
 test "Add Magnet focuses the URL on each open and lets the user switch to the destination" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
@@ -359,7 +359,7 @@ test "Add Magnet focuses the URL on each open and lets the user switch to the de
 }
 
 test "Escape closes every dialog and About keeps an open draft" {
-    provide { std.sys.Host, Cocoa } {
+    provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)

@@ -147,7 +147,8 @@ priv fn exchange_over(link: Link, up: u64, down: u64) -> (u64,u64)
 }
 
 test "uTP delivers both directions intact over a link that loses, repeats and reorders" {
-    provide { std.sys.Host, std.tasks.PoolTasks, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        std.tasks.PoolTasks, TransferControl.Unrestricted } {
         let link = Link { lost: 3, repeated: 2, delay: 10000000, jitter: 8000000 }
         let (elapsed,_) = exchange_over(link,300000,300000)?
         let _ = dbg(elapsed)
@@ -155,7 +156,8 @@ test "uTP delivers both directions intact over a link that loses, repeats and re
 }
 
 test "uTP fills a slow link without filling its queue" {
-    provide { std.sys.Host, std.tasks.PoolTasks, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        std.tasks.PoolTasks, TransferControl.Unrestricted } {
         // One second of queue is available. A sender that ignores delay uses it all.
         let link = Link { delay: 20000000, speed: 1000000, queue: 1000000 }
         let (elapsed,queued) = exchange_over(link,2000000,20)?
@@ -166,7 +168,8 @@ test "uTP fills a slow link without filling its queue" {
 }
 
 test "uTP is not limited to one packet per round trip" {
-    provide { std.sys.Host, std.tasks.PoolTasks, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        std.tasks.PoolTasks, TransferControl.Unrestricted } {
         // One packet at a time would need over 60 seconds.
         let (elapsed,_) = exchange_over(Link { delay: 25000000 },1500000,20)?
         let _ = dbg(elapsed)

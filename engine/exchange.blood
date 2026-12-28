@@ -99,7 +99,8 @@ priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
 }
 
 test "a peer requests a verified block while our next piece is outstanding" {
-    provide { MacRename, std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-duplex-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
@@ -151,7 +152,8 @@ test "a peer requests a verified block while our next piece is outstanding" {
 }
 
 test "a peer that chokes mid-download stays connected and is asked again" {
-    provide { MacRename, std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-choke-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
@@ -193,7 +195,8 @@ test "a peer that chokes mid-download stays connected and is asked again" {
 }
 
 test "idle peers yield after one frame and unrelated traffic cannot hold a download slot" {
-    provide { std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        Traffic.Unlimited, TransferControl.Unrestricted } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
         let fd = dial(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?

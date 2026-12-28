@@ -388,7 +388,7 @@ priv fn make_test_bundle_targz(marker: str) -> Vec<u8> {
 }
 
 test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and codesign gate" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let tar_name = "capillary-v99.0.0-aarch64-apple-darwin.tar.gz"
         let archive = make_test_bundle_targz("v99.0.0-binary")
         let sha = std.enc.hex_str(std.crypto.sha256(archive))
@@ -440,7 +440,7 @@ test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and
 }
 
 test "update_worker checks releases, throttles automatic checks, and lets manual checks bypass" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { TestHost, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("capillary-worker-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let support = std.r#test.TempDir.path(dir)
@@ -490,7 +490,7 @@ test "update_worker checks releases, throttles automatic checks, and lets manual
 }
 
 test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives" {
-    provide { std.sys.Host } {
+    provide { TestHost } {
         let dir = std.r#test.TempDir.with_prefix("capillary-bsdtar-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.r#test.TempDir.path(dir)
