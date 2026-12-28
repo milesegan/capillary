@@ -368,7 +368,9 @@ priv fn seed_workers(lib: Mutex<Library>, updates: std.sync.Channel<Update>, see
 
 priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
     needs { std.tasks.Tasks, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
-    provide { TransferControl.Unrestricted } {
+    let stop = std.sync.Shared.new_mutex<bool>(false)
+    defer std.sync.Shared.release_mutex(move stop)
+    provide { TransferControl.UntilStopped(stop.share()) } {
         let .Ok(random) = try std.sys.Random.bytes(12) else { return }
         let id: Vec<u8> = []
         id.push_bytes(std.bytes.of_str("-CP0100-"))
@@ -378,6 +380,8 @@ priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds
             let workers = fork { seed_workers(lib,updates,seeds,id,SEED_INBOUND+SEED_OUTBOUND) }
             listen_seeds(lib,updates,seeds)
             seeds.close()
+            // Cancelling ends only the current wait. A lookup would go on to its next node.
+            std.sync.Shared.with_mutex(stop) { mut v => v = true }
             std.tasks.Task.cancel(move announce)
             std.tasks.Task.cancel(move workers)
         }

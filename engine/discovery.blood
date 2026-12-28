@@ -108,6 +108,7 @@ priv fn lookup_peers(m: Magnet, max_queries: u64 = 32, enough: u64 = 12) -> Vec<
     let .Ok(id) = try std.sys.Random.bytes(20) else { return peers }
     let routers: Vec<str> = ["router.bittorrent.com:6881", "router.utorrent.com:6881", "dht.transmissionbt.com:6881"]
     for host in routers {
+        if TransferControl.stopped() { return peers }
         if (try resolve(host)) is .Ok(addr) { nodes.push(addr) }
     }
     let next: u64 = 0

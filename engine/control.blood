@@ -25,6 +25,13 @@ pub layer TransferControl.Tracked(move live: std.sync.Shared<Mutex<Map<u64, bool
     fn complete() {}
 }
 
+// Seeding has no transfer to cancel. It runs until the app quits.
+pub layer TransferControl.UntilStopped(move stop: std.sync.Shared<Mutex<bool>>): TransferControl {
+    fn stopped() -> bool { std.sync.Shared.with_mutex(stop) { mut v => v } }
+    fn commit() -> bool { true }
+    fn complete() {}
+}
+
 // Peers may keep a transfer waiting on a handshake or a late block. Once
 // nothing more is needed, allow a moment to hand connections over, then stop.
 pub layer TransferControl.UntilDone(move done: std.sync.Shared<Mutex<u64>>): TransferControl needs { TransferControl, std.sys.Clock } {
