@@ -35,7 +35,7 @@ priv fn run() -> u8 needs { MacRename, ui.WindowHost, self_update.Fetch, self_up
         return 1
     }
     std.sys.Stdio.write_out("  Info hash     ${std.enc.hex_str(m.hash)}\n")?
-    let updates = std.sync.Channel.new<Update>(0)
+    let updates = std.sync.Channel.new<Event>(0)
     defer std.sync.Channel.release(move updates)
     let seeds = std.sync.Channel.new<SeedSocket>(32)
     defer drain_seeds(move seeds)

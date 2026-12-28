@@ -6,8 +6,8 @@ priv const TREE_INDENT: f32 = TREE_CHEVRON_W + ICON_GAP
 
 // Rows pad themselves by ITEM_GAP so their hover shape surrounds the text.
 // Callers inset the list by that much less to line names up with their headings.
-priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette } {
-    if s.metadata.is_empty() {
+priv fn file_tree(s: Desktop, r: Update, files: Vec<Member>, mut v: ui.View<Action>) needs { Palette } {
+    if files.is_empty() {
         v.row("pending", ui.Box {}.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
             v.text("wait", "Waiting for metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
         }
@@ -16,8 +16,8 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
     let row_st = v.style(ui.Style { radius: RADIUS_INNER, hover_bg: .Some(rgb(SURFACE)) })
     let dir_st = v.style(ui.Style { radius: RADIUS_INNER, ..panel_button_style() })
     let shown = Set.new<str>()
-    for i in 0..s.metadata.len() {
-        let item = s.metadata[i]
+    for i in 0..files.len() {
+        let item = files[i]
         let chunks = item.relative.split("/")
         let folder = ""
         let hidden = for j in 0..chunks.len() - 1 {
@@ -34,7 +34,7 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
             }
             if s.collapsed.contains(folder) { break true }
         } else { false }
-        let completed = if i < r.file_done.len() { r.file_done[i] } else if s.metadata.len() == 1 { r.done } else { 0 }
+        let completed = if i < r.file_done.len() { r.file_done[i] } else if files.len() == 1 { r.done } else { 0 }
         if hidden || item.padding { continue }
         let skipped = r.omitted.contains(i)
         let high = !skipped && r.priority.contains(i)
@@ -43,7 +43,7 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
             let indent = (chunks.len() - 1).to_f64().to_f32() * TREE_INDENT
             if indent > 0.0 { v.spacer("ind", .Fixed(indent - CONTROL_GAP), .Fixed(1.0)) }
             v.text_box("file", chunks[chunks.len() - 1], .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_REGULAR, if skipped { INK3 } else { INK1 })))
-            if (s.panel == "review" && r.key == 0 || r.paused || r.failed) && s.metadata.len() > 1 {
+            if (r.key == 0 || is_paused(r) || is_failed(r)) && files.len() > 1 {
                 let p_bg = SEG_SEL
                 let p_ink = if skipped { INK2 } else { INK1 }
                 if r.key == 0 || v.width() >= WIDE_W {
@@ -67,7 +67,7 @@ priv fn file_tree(s: Desktop, r: Update, mut v: ui.View<Action>) needs { Palette
                 }
             }
             v.text_box("size", amount(item.length), .Fixed(80.0), .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
-            let pct = if item.length == 0 || (r.finished && !r.failed) { 100 } else { completed * 100 / item.length }
+            let pct = if item.length == 0 || is_fetched(r) { 100 } else { completed * 100 / item.length }
             if r.key != 0 { v.text_box("pct", if skipped { "—" } else { "$pct%" }, .Fixed(46.0), .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if skipped { INK4 } else if pct == 100 { INK3 } else { INK1 }, .Right))) }
         }
     }
@@ -182,19 +182,19 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
             let stalled = is_stalled(r)
             let accent = state_color(r)
             // An unfinished download can upload too. A finished one only uploads.
-            let both = !r.finished
+            let both = !is_ended(r)
             let chart_w = INSPECTOR_CHART_W - 2.0 * PANEL_INSET
             let chart_h = deck_h - DECK_HEAD_H - 1.0 - 2.0 * PANEL_INSET - (if both { 2.0 * LINE_H + 2.0 * ITEM_GAP } else { LINE_H + ITEM_GAP })
 
             v.row("deck-single", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 // Left Pane: Live Canvas Trace + Piece Map
                 v.col("dk-left", ui.Box { w: .Fixed(INSPECTOR_CHART_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    if both || !r.seeding { rate_row(mut v, "dl-head", "Download", r.history, r.rate, accent) }
-                    if both || r.seeding { rate_row(mut v, "ul-head", "Upload", r.upload_history, r.upload, GREEN) }
+                    if both || !is_seeding(r) { rate_row(mut v, "dl-head", "Download", r.history, r.rate, accent) }
+                    if both || is_seeding(r) { rate_row(mut v, "ul-head", "Upload", r.upload_history, r.upload, GREEN) }
                     // Uploads are often a small fraction of downloads, so each line has its own scale.
                     v.stack("deck-spark", ui.Box { w: .Fixed(chart_w), h: .Fixed(chart_h) }) { mut v =>
-                        if both || !r.seeding { single_sparkline(mut v, "down", r.history, chart_w, chart_h, accent) }
-                        if both || r.seeding { single_sparkline(mut v, "up", r.upload_history, chart_w, chart_h, GREEN) }
+                        if both || !is_seeding(r) { single_sparkline(mut v, "down", r.history, chart_w, chart_h, accent) }
+                        if both || is_seeding(r) { single_sparkline(mut v, "up", r.upload_history, chart_w, chart_h, GREEN) }
                     }
                 }
 
@@ -204,15 +204,15 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                 v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_xy(if s.tab == 1 { PANEL_INSET - ITEM_GAP } else { PANEL_INSET }, PANEL_INSET)) { mut v =>
                     if s.tab == 0 {
                         progress_line(mut v, r, accent)
-                        kv_row(mut v, "ov-st", "Status", r.status, if r.failed || stalled { AMBER } else { INK1 }, false)
+                        kv_row(mut v, "ov-st", "Status", r.status, if is_failed(r) || stalled { AMBER } else { INK1 }, false)
                         kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)} · Ratio ${ratio_text(r.sent, r.done)} · Added ${age_label(r.added, s.now_sec)}", INK2, false)
                         kv_row(mut v, "ov-tr", "Tracker", if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
                         kv_row(mut v, "ov-pt", "Path", r.name, INK2, true)
                     } else if s.tab == 1 {
-                        file_tree(s, r, mut v)
+                        file_tree(s, r, s.metadata, mut v)
                     } else if s.tab == 2 {
                         v.text("pr-h", "${r.peers} connected · ${r.endpoints.len()} discovered", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                        if !r.paused {
+                        if !is_paused(r) {
                             for j in 0..r.connected.len() {
                                 v.row_ix(j, ui.Box { align: .Center }) { mut v =>
                                     v.text("ep", r.connected[j], v.style(font_mono(11.0, INK1)))
@@ -222,7 +222,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                             }
                         }
                         for j in 0..r.endpoints.len() {
-                            if !r.paused && r.connected.contains(r.endpoints[j]) { continue }
+                            if !is_paused(r) && r.connected.contains(r.endpoints[j]) { continue }
                             v.text("disc$j", r.endpoints[j], v.style(font_mono(11.0, INK3)))
                         }
                         if r.connected.is_empty() && r.endpoints.is_empty() {
@@ -248,8 +248,8 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                         setting(mut v, "Download limit (KiB/s)", "row_down", "${r.down_limit}")
                         setting(mut v, "Upload limit (KiB/s)", "row_up", "${r.up_limit}")
                         setting(mut v, "Seed ratio limit (%)", "row_ratio", "${r.ratio}")
-                        if r.finished && !r.failed {
-                            seed_btn(mut v, "toggle-seed", r.seeding, .Hug, !seed_command(s).is_empty())
+                        if is_fetched(r) {
+                            seed_btn(mut v, "toggle-seed", is_seeding(r), .Hug, !seed_command(s).is_empty())
                         }
                     }
                 }
@@ -269,10 +269,10 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                     }
                     v.spacer("dr-sp", .Fixed(1.0), .Fill)
                     v.row("dr-3", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        if r.finished && !r.failed {
-                            seed_btn(mut v, "a-sd", r.seeding, .Fill, !seed_command(s).is_empty())
+                        if is_fetched(r) {
+                            seed_btn(mut v, "a-sd", is_seeding(r), .Fill, !seed_command(s).is_empty())
                         } else {
-                            let res = r.paused || r.failed
+                            let res = is_paused(r) || is_failed(r)
                             pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, .Fill, CONTROL_H, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
                         }
                         pill_btn(mut v, "a-rm", "Remove…", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("remove"))
@@ -298,7 +298,7 @@ test "Review Files selects priorities directly and keeps skipped files out of hi
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
             let s = showcase_state("review")
             let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
@@ -318,11 +318,12 @@ test "Review Files selects priorities directly and keeps skipped files out of hi
                     })
                     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
                 }
-                assert s.draft.priority.contains(1) == (i == 1)
-                assert s.draft.omitted.contains(1) == (i == 2)
+                let .Review { draft, .. } = s.overlay else { assert false; return }
+                assert draft.priority.contains(1) == (i == 1)
+                assert draft.omitted.contains(1) == (i == 2)
             }
             act(mut s, .Command("review-skip"), jobs, live)
-            assert s.draft.priority == [0] && s.draft.omitted.contains(1)
+            assert s.overlay is .Review { draft, .. } && draft.priority == [0] && draft.omitted.contains(1)
         }
     }
 }
@@ -332,7 +333,7 @@ test "seeding is disabled for a finished transfer with skipped files" {
     let sh = ui.Window.headless(.Dark)
     let button = ui.Id.root().child("root").child("deck-app").child("deck-reveal").child("deck").child("deck-single").child("dk-right").child("dr-3").child("a-sd")
     for i in 0..s.rows.len() {
-        if !s.rows[i].finished || s.rows[i].seeding || s.rows[i].failed { continue }
+        if !(s.rows[i].stage is .Complete) { continue }
         s.selected = [s.rows[i].token.clone()]
         for skipped in [false, true] {
             if skipped { s.rows[i].omitted = [0] }
@@ -350,7 +351,7 @@ test "folder rows open and close from the keyboard and speak their state" {
     provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
-        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
         defer std.sync.Shared.release_mutex(move live)
         let s = showcase_state("review")
         let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)

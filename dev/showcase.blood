@@ -51,7 +51,7 @@ priv fn showcase_state(view: str) -> Desktop {
 
     let rows: Vec<Update> = [
         Update {
-            key: 1,
+            key: 1, stage: .Downloading,
             token: bbb_tok.clone(),
             link: showcase_magnet("8a4f2c9e10b7d3e5f1a209c84b6e3d7a1c5f9e20", "tracker.opentrackr.org"),
             name: "/Users/user/Downloads/Big_Buck_Bunny_4K_60fps_Blender_Foundation",
@@ -89,7 +89,7 @@ priv fn showcase_state(view: str) -> Desktop {
             added: now - 840,
         },
         Update {
-            key: 2,
+            key: 2, stage: .Downloading,
             token: deb_tok.clone(),
             link: showcase_magnet("3f7b1d4e9a0c82f6e5d1b4a79c2e8f3a6d0b4c12", "bttracker.debian.org"),
             name: "/Users/user/Downloads/Debian-12.9.0-arm64-netinst-collection",
@@ -112,7 +112,7 @@ priv fn showcase_state(view: str) -> Desktop {
             added: now - 1680,
         },
         Update {
-            key: 3,
+            key: 3, stage: .Downloading,
             token: apollo_tok.clone(),
             link: showcase_magnet("c4e8a2f091b6d375e2a4c8f109b7d5e3a1c6f804", "bt1.archive.org"),
             name: "/Users/user/Downloads/NASA_Apollo_11_16mm_4K_Archive_Reels",
@@ -134,7 +134,7 @@ priv fn showcase_state(view: str) -> Desktop {
             added: now - 7200,
         },
         Update {
-            key: 4,
+            key: 4, stage: .Seeding,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f04",
             link: showcase_magnet("5d9e2a7c40b8f163e4a9d2c705b8f3e1a6c9d402", "tracker.kiwix.org"),
             name: "/Users/user/Downloads/Wikipedia_EN_All_Maxi_2026-01.zim",
@@ -144,8 +144,6 @@ priv fn showcase_state(view: str) -> Desktop {
             upload: 4_710,
             upload_history: [1800, 2400, 3100, 3600, 4200, 4500, 4300, 4700, 4900, 4600, 4800, 4710],
             sent: 250 * gib,
-            finished: true,
-            seeding: true,
             peers: 5,
             tracker: "udp://tracker.kiwix.org:6969/announce",
             endpoints: [
@@ -156,7 +154,7 @@ priv fn showcase_state(view: str) -> Desktop {
             added: now - 12 * 86_400,
         },
         Update {
-            key: 5,
+            key: 5, stage: .Seeding,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f05",
             link: showcase_magnet("7b1c4e9a20d5f836e1a7c4b902d5f8e3a6c1b407", "bt1.archive.org"),
             name: "/Users/user/Downloads/Project_Gutenberg_Complete_Text_Archive_2025",
@@ -165,8 +163,6 @@ priv fn showcase_state(view: str) -> Desktop {
             total: 28_600_000_000,
             upload: 620,
             sent: 33_748_000_000,
-            finished: true,
-            seeding: true,
             peers: 2,
             tracker: "udp://bt1.archive.org:6969/announce",
             endpoints: [
@@ -176,7 +172,7 @@ priv fn showcase_state(view: str) -> Desktop {
             added: now - 6 * 86_400,
         },
         Update {
-            key: 6,
+            key: 6, stage: .Stalled,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f06",
             link: showcase_magnet("9e3a6c1b40f7d285e9a3c6b104f7d2e5a8c3b609", "bt2.archive.org"),
             name: "/Users/user/Downloads/Prelinger_Archives_1950s_Educational_Films_HD",
@@ -195,14 +191,13 @@ priv fn showcase_state(view: str) -> Desktop {
             added: now - 18_000,
         },
         Update {
-            key: 7,
+            key: 7, stage: .Paused,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f07",
             link: showcase_magnet("2c6f9a1d50e8b347c2f6a9d105e8b3c7a2f6d901", "tracker.opentrackr.org"),
             name: "/Users/user/Downloads/Sintel_4K_Open_Movie_Mastering_Frames.tar",
             status: "Paused",
             done: 11_482_000_000,
             total: 21_260_000_000,
-            paused: true,
             tracker: "udp://tracker.opentrackr.org:6969/announce",
             added: now - 86_400,
         },
@@ -220,7 +215,7 @@ priv fn showcase_state(view: str) -> Desktop {
             added: now - 240,
         },
         Update {
-            key: 9,
+            key: 9, stage: .Complete,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f09",
             link: showcase_magnet("6e1b4d7a90c2f538e6b1d4a709c2f5e8b6d1a405", "bt1.archive.org"),
             name: "/Users/user/Downloads/Night_of_the_Living_Dead_1968_4K_Public_Domain.mkv",
@@ -228,12 +223,11 @@ priv fn showcase_state(view: str) -> Desktop {
             done: 5_690_000_000,
             total: 5_690_000_000,
             sent: 9_217_000_000,
-            finished: true,
             tracker: "udp://bt1.archive.org:6969/announce",
             added: now - 4 * 86_400,
         },
         Update {
-            key: 10,
+            key: 10, stage: .Complete,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f0a",
             link: showcase_magnet("1d5a8c2e70f4b963d1a5c8e207f4b9d6a1c5e806", "torrent.ubuntu.com"),
             name: "/Users/user/Downloads/Ubuntu-24.04.2-LTS-Desktop-arm64.iso",
@@ -241,12 +235,11 @@ priv fn showcase_state(view: str) -> Desktop {
             done: 3_156_000_000,
             total: 3_156_000_000,
             sent: 2_682_000_000,
-            finished: true,
             tracker: "udp://torrent.ubuntu.com:6969/announce",
             added: now - 9 * 86_400,
         },
         Update {
-            key: 11,
+            key: 11, stage: .Complete,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f0b",
             link: showcase_magnet("8f2c5e9b10a4d736f8c2e5b901a4d7f6c8e2b508", "bt2.archive.org"),
             name: "/Users/user/Downloads/Smithsonian_Open_Access_3D_Scans_Pack_01.zip",
@@ -254,20 +247,17 @@ priv fn showcase_state(view: str) -> Desktop {
             done: 9_395_000_000,
             total: 9_395_000_000,
             sent: 9_770_000_000,
-            finished: true,
             tracker: "udp://bt2.archive.org:6969/announce",
             added: now - 18 * 86_400,
         },
         Update {
-            key: 12,
+            key: 12, stage: .Failed,
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f0c",
             link: showcase_magnet("0b4e7a1f30c6d829b0e4a7f103c6d8b2e0a4f70a", "tracker.opentrackr.org"),
             name: "/Users/user/Downloads/Library_of_Congress_Folk_Recordings_1939.flac",
             status: "Tracker timeout",
             done: 449_000_000,
             total: 1_954_000_000,
-            finished: true,
-            failed: true,
             tracker: "udp://tracker.opentrackr.org:6969/announce",
             added: now - 3 * 86_400,
         },
@@ -305,7 +295,7 @@ priv fn showcase_state(view: str) -> Desktop {
         reverse: false,
         show_added: true,
         show_tracker: false,
-        metadata: move meta,
+        metadata: meta.clone(),
         down_history: move total_down_hist,
         up_history: move total_up_hist,
         rows: move rows,
@@ -328,7 +318,7 @@ priv fn showcase_state(view: str) -> Desktop {
     } else if view == "files" {
         s.tab = 1
         s.deck_expanded = true
-        s.rows[0].paused = true
+        s.rows[0].stage = .Paused
         s.rows[0].rate = 0
         s.rows[0].upload = 0
         s.rows[0].peers = 0
@@ -336,41 +326,40 @@ priv fn showcase_state(view: str) -> Desktop {
     } else if view == "peers" {
         s.tab = 2
     } else if view == "bw" || view == "bw-light" {
-        s.popover = "bw"
+        s.overlay = .Menu { menu: .Bandwidth }
         s.menu_x = 212.0
         s.menu_y = 44.0
         if view == "bw-light" { s.prefs.theme = 1; s.prefs.up = 2048 } else { s.prefs.down = 10_240 }
     } else if view == "tracker" {
-        s.popover = "tracker"
+        s.overlay = .Menu { menu: .Tracker }
         s.menu_x = 468.0
         s.menu_y = 82.0
     } else if view == "bulk" {
         s.selected = [bbb_tok.clone(), deb_tok.clone(), apollo_tok.clone()]
     } else if view == "new" || view == "remove" {
-        s.panel = view.clone()
+        s.overlay = if view == "new" { .Magnet } else { .Remove }
     } else if view == "context" || view == "columns" {
-        s.popover = view.clone()
+        s.overlay = .Menu { menu: if view == "context" { .Context } else { .Columns } }
         s.menu_x = 450.0
         s.menu_y = 140.0
     } else if view == "settings" || view == "appearance" {
         if view == "appearance" { s.settings_tab = 3 }
-        s.panel = "settings"
+        s.overlay = .Settings
     } else if view == "about" {
-        s.panel = "about"
+        s.overlay = .About
     } else if view == "update" {
-        s.updater.phase = "available"
-        s.updater.available_version = "0.5.0"
-        s.updater.release_notes = "What's new in Capillary 0.5.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
-        s.panel = "update"
+        s.updater.phase = .Available
+        let notes = "What's new in Capillary 0.5.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
+        s.updater.release = .Some(Release { version: "0.5.0", notes: move notes })
+        s.overlay = .Release
     } else if view == "review" {
-        s.panel = "review"
-        s.draft = Update {
+        s.overlay = .Review { files: move meta, draft: Update {
             key: 0,
             link: showcase_magnet("8a4f2c9e10b7d3e5f1a209c84b6e3d7a1c5f9e20", "tracker.opentrackr.org"),
             total: 6_893_000_000,
             priority: [0],
             omitted: [2],
-        }
+        } }
     } else if view == "empty" {
         s.rows.clear()
         s.selected.clear()

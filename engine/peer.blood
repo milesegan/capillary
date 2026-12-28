@@ -14,6 +14,23 @@ priv fn exact(fd: std.os.Fd, mut p: std.sys.Poller, size: u64) -> Vec<u8>
     std.bytes.Bytes.into_vec(move b)
 }
 
+// Whether we are downloading from a peer. The book counts it as online, and its
+// pieces as available, from `Sending` until it goes back to `Waiting`.
+priv enum Turn {
+    Waiting
+    // The pieces that were counted. The peer may have announced more since.
+    Sending { bits: Vec<u8> }
+    // Finishing its last requests before it makes room for another peer.
+    Retiring { bits: Vec<u8> }
+}
+
+// The verified piece that the peer is reading.
+priv enum Cache {
+    Empty
+    Piece { index: u64, bytes: Vec<u8> }
+    Unreadable { index: u64 }
+}
+
 priv struct Session {
     tx: Stream = Stream {}
     rx: Stream = Stream {}
@@ -31,9 +48,8 @@ priv struct Session {
     handoff: bool = false
     sharing: bool = false
     announced: u64 = 0
-    cached_index: u64 = std.u64.MAX
-    cached_piece: Vec<u8> = []
-    retiring: bool = false
+    cache: Cache = .Empty
+    turn: Turn = .Waiting
     // The remote has every piece, so it will never want ours.
     remote_seed: bool = false
     // When we last sent this peer a block.

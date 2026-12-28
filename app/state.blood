@@ -8,13 +8,12 @@ priv struct Job {
     magnet: Magnet
 }
 
-@derive(std.Json)
+// One transfer, as the list shows it and as its worker last reported it.
 priv struct Update {
     token: str = ""
     link: str = ""
     preview: bool = false
-    paused: bool = false
-    stopping: bool = false
+    stage: Stage = .Queued
     key: u64
     name: str = ""
     status: str = "Queued"
@@ -22,17 +21,12 @@ priv struct Update {
     done: u64 = 0
     total: u64 = 0
     rate: u64 = 0
-    finished: bool = false
-    failed: bool = false
-    cancelling: bool = false
-    halted: bool = false
     peers: u64 = 0
     upload: u64 = 0
     upload_bytes: u64 = 0
     last_upload: u64 = 0
     ratio: u64 = 0
     sent: u64 = 0
-    seeding: bool = false
     tracker: str = ""
     peer: str = ""
     connected: Vec<str> = []
@@ -48,6 +42,17 @@ priv struct Update {
     up_limit: u64 = 0
     source: str = ""
     added: u64 = 0
+}
+
+// What workers tell the window.
+priv enum Event {
+    Progress { row: Update }
+    Uploaded { key: u64, bytes: u64, at: u64 }
+    // The metadata is here, and the transfer can be queued for its data.
+    Resolved { key: u64, name: str, total: u64 }
+    // The worker let go of a transfer that it was told to stop.
+    Halted { key: u64 }
+    Notice { text: str, failed: bool }
 }
 
 @derive(Copy)
@@ -72,13 +77,55 @@ priv enum Action {
     SetCap { upload: bool, rate: u64 }
     QuickToggle { key: u64 }
     HeaderMenu { x: f32, y: f32 }
-    OpenPopover { name: str, x: f32, y: f32 }
+    OpenMenu { menu: Menu, x: f32, y: f32 }
     Nav { delta: i64, extend: bool }
     Change { field: str, value: str }
     Edit { value: str }
     Add
     Pause { key: u64 }
     Resume { key: u64 }
+}
+
+@derive(Copy, Eq)
+priv enum Menu { Bandwidth, Tracker, Columns, Context }
+
+// What covers the transfer list. One thing at a time, so that Escape and
+// Cancel always act on what the user can see.
+priv enum Overlay {
+    None
+    Menu { menu: Menu }
+    Magnet
+    TorrentFile
+    // A torrent that is not added yet, with the files chosen so far.
+    Review { draft: Update, files: Vec<Member> }
+    Remove
+    Settings
+    About
+    Release
+}
+
+priv fn dialog_open(s: Desktop) -> bool { !(s.overlay is .None || s.overlay is .Menu { .. }) }
+
+priv fn menu_open(s: Desktop, menu: Menu) -> bool {
+    if s.overlay is .Menu { menu: open } { open == menu } else { false }
+}
+
+priv fn close_menu(mut s: Desktop) { if s.overlay is .Menu { .. } { s.overlay = .None } }
+
+priv fn toggle_menu(mut s: Desktop, menu: Menu, x: f32, y: f32) {
+    if dialog_open(s) { return }
+    s.menu_x = x
+    s.menu_y = y
+    s.overlay = if menu_open(s,menu) { .None } else { .Menu { menu } }
+}
+
+// These dialogs hold a draft that switching would lose.
+priv fn drafting(s: Desktop) -> bool { s.overlay is .Magnet || s.overlay is .TorrentFile || s.overlay is .Review { .. } }
+
+priv fn open_magnet(mut s: Desktop, move link: str) {
+    s.overlay = .Magnet
+    s.target = s.prefs.folder.clone()
+    s.input = move link
 }
 
 priv struct Desktop {
@@ -91,8 +138,7 @@ priv struct Desktop {
     reverse: bool = false
     selected: Vec<str> = []
     anchor: str = ""
-    panel: str = ""
-    popover: str = ""
+    overlay: Overlay = .None
     menu_x: f32 = 240.0
     menu_y: f32 = 160.0
     inspect: bool = false
@@ -104,10 +150,11 @@ priv struct Desktop {
     system_light: bool = false
     reduce_motion: bool = false
     toolbar_grab: Option<MacPoint> = .None
-    notice: str = ""
+    // Finished downloads still to announce.
+    notices: Vec<str> = []
     free: u64 = 0
-    draft: Update = Update { key: 0 }
     target: str = ""
+    // Files of the transfer in the inspector.
     metadata: Vec<Member> = []
     collapsed: Vec<str> = []
     prefs: Preferences = Preferences {}
@@ -128,19 +175,18 @@ priv struct Desktop {
     up_history: Vec<u64> = []
     rows: Vec<Update> = []
     serial: u64 = 0
-    running: u64 = 0
 }
 
-priv fn report(updates: std.sync.Channel<Update>, t: Transfer, status: str, rate: u64, finished: bool, failed: bool) {
+priv fn report(updates: std.sync.Channel<Event>, t: Transfer, stage: Stage, status: str) {
     if t.key == 0 { return }
-    let update = transfer_update(t,status,rate,finished,failed)
+    let update = transfer_update(t,stage,status,0)
     update.peer = t.peer.clone()
     update.done = t.done
     update.file_done = t.file_done.clone()
-    let _ = updates.try_send(move update)
+    let _ = updates.try_send(.Progress { row: move update })
 }
 
-priv fn transfer_update(t: Transfer, status: str, rate: u64, finished: bool, failed: bool) -> Update {
+priv fn transfer_update(t: Transfer, stage: Stage, status: str, rate: u64) -> Update {
     let detail = if t.members.is_empty() {
         status.clone()
     } else if t.members.len() == 1 {
@@ -148,10 +194,11 @@ priv fn transfer_update(t: Transfer, status: str, rate: u64, finished: bool, fai
     } else {
         "$status · ${t.members.len()} files"
     }
+    let ended = stage is .Failed || stage is .Complete
     Update {
-        key: t.key, tracker: t.tracker.clone(), endpoints: t.endpoints.clone(),
-        peers: if finished { 0 } else { t.peers }, availability: t.availability, interval: t.interval, name: t.path.clone(), status: move detail,
-        total: if t.goal > 0 { t.goal } else { t.total }, rate, finished, failed
+        key: t.key, stage, tracker: t.tracker.clone(), endpoints: t.endpoints.clone(),
+        peers: if ended { 0 } else { t.peers }, availability: t.availability, interval: t.interval, name: t.path.clone(), status: move detail,
+        total: if t.goal > 0 { t.goal } else { t.total }, rate
     }
 }
 
@@ -183,17 +230,19 @@ priv fn expire_downloads(mut b: Budget, mut rows: Vec<Update>, now: u64) -> bool
     let changed = false
     for row in mut rows {
         let .Ok(last) = try b.downloads.get(row.key) else { continue }
-        if row.status == "Stalled" {
+        if is_stalled(row) {
+            row.stage = .Searching
             row.status = "Waiting for seed"
             changed = true
         }
-        if row.status.starts_with("Checking") || row.status.starts_with("Saving") {
+        if row.stage is .Checking || row.stage is .Saving {
             advance_activity(mut b, row.key, now)
             continue
         }
-        if now < last || now - last < STALL_NS || row.stopping || row.cancelling || row.finished { continue }
+        if now < last || now - last < STALL_NS || !can_pause(row) { continue }
         let _ = b.downloads.remove(row.key)
         row.rate = 0
+        row.stage = .Stalled
         row.status = "Stalled"
         changed = true
     }
@@ -202,7 +251,7 @@ priv fn expire_downloads(mut b: Budget, mut rows: Vec<Update>, now: u64) -> bool
 
 // Keep metadata discovery independent of the payload limit. Grow the pool
 // only on actual demand, never just because a large number was entered.
-priv fn dispatch(mut q: Queue, mut b: Budget, now: u64, jobs: std.sync.Channel<Job>, pool_io: WorkerChannels, live: std.sync.Shared<Mutex<Map<u64, bool>>>) {
+priv fn dispatch(mut q: Queue, mut b: Budget, now: u64, jobs: std.sync.Channel<Job>, pool_io: WorkerChannels, live: std.sync.Shared<Mutex<Map<u64, Claim>>>) {
     while pool_io.done.try_recv() is .Ok(completed) {
         if completed is .Some(key) {
             q.active -= 1
@@ -253,7 +302,7 @@ priv fn dispatch(mut q: Queue, mut b: Budget, now: u64, jobs: std.sync.Channel<J
 
 // Each growth request adds one scoped worker. Closing the channels unwinds
 // the scopes and cancels outstanding network operations on shutdown.
-priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>, seeds: std.sync.Channel<SeedSocket>)
+priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Event>, dir: str, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     if (try pool_io.grow.recv()).is_err() || pool_io.grow.is_closed() { return }
     scope {
@@ -263,7 +312,7 @@ priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: st
     }
 }
 
-priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: str, live: std.sync.Shared<Mutex<Map<u64, bool>>>, seeds: std.sync.Channel<SeedSocket>)
+priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Event>, dir: str, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     while !pool_io.ready.is_closed() {
         let .Ok(job) = try pool_io.ready.recv() else { break }
@@ -271,7 +320,7 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
         if job.verify is .Some(r) {
             let ok = verify_saved(Desktop { file: job.cache.clone() }, r)
             let status = if ok { "Verified · ${title(r)}" } else { "Verification failed · ${title(r)}" }
-            let _ = updates.try_send(Update { key: 0, status: move status, failed: !ok })
+            let _ = updates.try_send(.Notice { text: move status, failed: !ok })
             continue
         }
 
@@ -281,9 +330,9 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
         }
         let pending = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(job.key) }
         if result is .Some(3) || (result.is_none() && pending.is_none()) {
-            let _ = updates.try_send(Update { key: job.key, finished: true, halted: true })
+            let _ = updates.try_send(.Halted { key: job.key })
         } else if result.is_none() {
-            let _ = updates.try_send(Update { key: job.key, status: "I/O error · check folder access", finished: true, failed: true })
+            let _ = updates.try_send(.Progress { row: Update { key: job.key, stage: .Failed, status: "I/O error · check folder access" } })
         }
     }
 }
@@ -291,36 +340,21 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Update>, dir: 
 priv fn apply(mut s: Desktop, move update: Update) {
     for row in mut s.rows {
         if row.key == update.key {
-            if update.sent > 0 {
-                row.sent += update.sent
-                row.upload_bytes += update.sent
-                row.last_upload = update.last_upload
-                return
-            }
-            if (row.cancelling || row.stopping) && !update.finished { return }
-            if update.paused {
-                s.running -= 1
-                if s.panel.is_empty() && s.popover.is_empty() {
-                    s.selected = [row.token.clone()]
-                    s.anchor = row.token.clone()
-                    s.inspect = true
-                    s.tab = 1
-                    s.metadata.clear()
-                }
-            } else { update.preview = row.preview }
+            if is_stopping(row) && !is_ended(update) { return }
+            update.preview = row.preview
             update.destination = row.destination.clone()
-            if update.finished && !update.failed && s.prefs.notifications { s.notice = title(update) }
-            if update.finished && !update.failed && s.prefs.seed && row.omitted.is_empty() {
-                update.seeding = true
+            if update.stage is .Complete && s.prefs.notifications { s.notices.push(title(update)) }
+            if update.stage is .Complete && s.prefs.seed && row.omitted.is_empty() {
+                update.stage = .Seeding
                 update.status = "Seeding"
             }
-            if update.status.starts_with("Downloading") && row.status.starts_with("Downloading") && update.done < row.done { return }
+            if update.stage is .Downloading && row.stage is .Downloading && update.done < row.done { return }
             if update.file_done.is_empty() { update.file_done = row.file_done.clone() }
             update.sent = row.sent
-            if update.seeding || (!update.finished && !update.paused) {
+            if is_seeding(update) || !is_ended(update) {
                 update.upload = row.upload
                 update.upload_bytes = row.upload_bytes
-                if !update.finished { update.last_upload = row.last_upload }
+                if !is_ended(update) { update.last_upload = row.last_upload }
             }
             update.ratio = row.ratio
             update.added = row.added
@@ -338,11 +372,39 @@ priv fn apply(mut s: Desktop, move update: Update) {
                 update.done = row.done
             }
             if update.name.is_empty() { update.name = row.name.clone() }
-            if update.finished && !row.finished { s.running -= 1 }
             row = move update
             break
         }
     }
+}
+
+priv fn credit_upload(mut s: Desktop, key: u64, bytes: u64, at: u64) {
+    for row in mut s.rows {
+        if row.key != key { continue }
+        row.sent += bytes
+        row.upload_bytes += bytes
+        row.last_upload = at
+        return
+    }
+}
+
+// The user wanted to pick files before anything is downloaded.
+priv fn await_choice(mut s: Desktop, index: u64, name: str, total: u64) {
+    if s.overlay is .None {
+        s.selected = [s.rows[index].token.clone()]
+        s.anchor = s.rows[index].token.clone()
+        s.inspect = true
+        s.tab = 1
+        s.metadata.clear()
+    }
+    s.rows[index].stage = .Paused
+    s.rows[index].status = "Choose files, then resume"
+    s.rows[index].preview = false
+    s.rows[index].total = total
+    s.rows[index].rate = 0
+    s.rows[index].peers = 0
+    s.rows[index].connected.clear()
+    if !name.is_empty() { s.rows[index].name = name.clone() }
 }
 
 // A canvas draws 128 triangles and each step between samples needs two.
@@ -356,17 +418,17 @@ priv fn push_sample(mut samples: Vec<u64>, value: u64) {
 // Sample once a second: upload messages arrive in bursts, and progress arrives unevenly.
 priv fn sample_rates(mut s: Desktop) {
     for r in mut s.rows {
-        r.upload = if r.seeding || (!r.finished && !r.paused) { r.upload_bytes/1024 } else { 0 }
+        r.upload = if is_seeding(r) || !(is_ended(r) || is_paused(r)) { r.upload_bytes/1024 } else { 0 }
         r.upload_bytes = 0
-        if r.finished && !r.seeding { r.upload_history.clear(); continue }
-        if r.paused { continue }
-        if !r.finished {
+        if is_ended(r) && !is_seeding(r) { r.upload_history.clear(); continue }
+        if is_paused(r) { continue }
+        if !is_ended(r) {
             if r.history.is_empty() && r.rate == 0 && r.upload == 0 { continue }
             push_sample(mut r.history, r.rate)
         }
         push_sample(mut r.upload_history, r.upload)
         // The inspector draws both over the same span, so give them equal lengths.
-        if !r.finished {
+        if !is_ended(r) {
             let missing = Vec.filled<u64>(r.history.len()-std.num.min(r.history.len(),r.upload_history.len()),0)
             for v in r.upload_history { missing.push(v) }
             r.upload_history = move missing
@@ -376,32 +438,31 @@ priv fn sample_rates(mut s: Desktop) {
 
 test "active uploads aggregate across peers and survive progress updates" {
     let s = Desktop { rows: [Update { key: 1, done: 4096, total: 16384 }] }
-    apply(mut s,Update { key: 1, sent: 1536, last_upload: 3 })
+    credit_upload(mut s,1,1536,3)
     apply(mut s,Update { key: 1, done: 8192, total: 16384, rate: 4 })
-    apply(mut s,Update { key: 1, sent: 512, last_upload: 4 })
+    credit_upload(mut s,1,512,4)
     sample_rates(mut s)
     assert s.rows[0].upload == 2 && s.rows[0].rate == 4 && s.rows[0].sent == 2048
     sample_rates(mut s)
     assert s.rows[0].upload == 0 && s.rows[0].sent == 2048
-    s.running = 1
-    apply(mut s,Update { key: 1, sent: 4096, last_upload: 7 })
-    apply(mut s,Update { key: 1, done: 16384, total: 16384, finished: true })
+    credit_upload(mut s,1,4096,7)
+    apply(mut s,Update { key: 1, stage: .Complete, done: 16384, total: 16384 })
     sample_rates(mut s)
-    assert s.rows[0].seeding && s.rows[0].upload == 4 && s.rows[0].sent == 6144
+    assert is_seeding(s.rows[0]) && s.rows[0].upload == 4 && s.rows[0].sent == 6144
     assert s.rows[0].last_upload == 0
 }
 
 test "active transfers record upload and download samples over the same span" {
     let s = Desktop { rows: [
-        Update { key: 1, seeding: true, finished: true, upload_bytes: 40960, history: [900, 800] },
+        Update { key: 1, stage: .Seeding, upload_bytes: 40960, history: [900, 800] },
         Update { key: 2, rate: 7, upload: 9 },
     ] }
     sample_rates(mut s)
-    apply(mut s, Update { key: 1, sent: 61440, last_upload: 1 })
+    credit_upload(mut s, 1, 61440, 1)
     sample_rates(mut s)
     assert s.rows[0].upload_history == [40, 60] && s.rows[0].history == [900, 800]
     assert s.rows[1].history == [7, 7] && s.rows[1].upload_history == [0, 0]
-    apply(mut s, Update { key: 2, sent: 9216, last_upload: 1 })
+    credit_upload(mut s, 2, 9216, 1)
     apply(mut s, Update { key: 2, rate: 8 })
     sample_rates(mut s)
     assert s.rows[1].history == [7, 7, 8] && s.rows[1].upload_history == [0, 0, 9]
@@ -409,7 +470,7 @@ test "active transfers record upload and download samples over the same span" {
     s.rows[1].upload_history.clear()
     sample_rates(mut s)
     assert s.rows[1].upload_history == [0, 0, 0, 0]
-    s.rows[1].paused = true
+    s.rows[1].stage = .Paused
     sample_rates(mut s)
     assert s.rows[1].history.len() == 4 && s.rows[1].upload_history.len() == 4
     for _ in 0..100 { sample_rates(mut s) }
@@ -418,16 +479,23 @@ test "active transfers record upload and download samples over the same span" {
     let saved = Vec.filled<u64>(72, 1)
     push_sample(mut saved, 2)
     assert saved.len() == CHART_SAMPLES && saved[CHART_SAMPLES - 1] == 2
-    s.rows[0].seeding = false
+    s.rows[0].stage = .Complete
     sample_rates(mut s)
     assert s.rows[0].upload_history.is_empty()
 }
 
+test "downloads that finish together are each announced" {
+    let s = Desktop { prefs: Preferences { notifications: true }, rows: [Update { key: 1, name: "One" }, Update { key: 2, name: "Two" }] }
+    apply(mut s,Update { key: 1, stage: .Complete, name: "One" })
+    apply(mut s,Update { key: 2, stage: .Complete, name: "Two" })
+    assert s.notices == ["One","Two"]
+}
+
 test "completed transfers stay listed and keep seeding by default" {
-    let s = Desktop { running: 1, rows: [Update { key: 1, token: "a", name: "a.iso", done: 5, total: 10 }] }
+    let s = Desktop { rows: [Update { key: 1, token: "a", name: "a.iso", done: 5, total: 10 }] }
     s.filter = 6
-    apply(mut s, Update { key: 1, done: 10, total: 10, finished: true, status: "Complete" })
-    assert s.rows.len() == 1 && s.rows[0].seeding && s.rows[0].status == "Seeding"
+    apply(mut s, Update { key: 1, stage: .Complete, done: 10, total: 10, status: "Complete" })
+    assert s.rows.len() == 1 && is_seeding(s.rows[0]) && s.rows[0].status == "Seeding"
     assert visible(s).len() == 1
     let library = Mutex.new(Library {})
     provide { std.sys.Clock.Live } {
@@ -435,62 +503,57 @@ test "completed transfers stay listed and keep seeding by default" {
         s.rows[0].last_upload = 1
         s.rows[0].sent = 1000
         let _ = seed_sync(mut s, library)
-        assert s.rows[0].seeding
+        assert is_seeding(s.rows[0])
         library.with { mut lib => assert lib.rows.len() == 1 }
         // Typing 150 passes through 1, so limits wait until editing ends.
-        s.panel = "settings"
+        s.overlay = .Settings
         s.prefs.ratio = 1
         let _ = seed_sync(mut s, library)
-        assert s.rows[0].seeding
+        assert is_seeding(s.rows[0])
         s.prefs.ratio = 0
-        s.panel = ""
+        s.overlay = .None
         s.prefs.idle = 60
         s.limit_hold = now_seconds() + 100
         let _ = seed_sync(mut s, library)
-        assert s.rows[0].seeding
+        assert is_seeding(s.rows[0])
         s.limit_hold = 0
         assert seed_sync(mut s, library)
-        assert !s.rows[0].seeding && s.rows.len() == 1
+        assert !is_seeding(s.rows[0]) && s.rows.len() == 1
     }
     let _ = Mutex.into_inner(move library)
 }
 
-priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>, resolved: bool = false) needs { std.sys.Fs } {
+priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, resolved: bool = false) needs { std.sys.Fs } {
     let .Ok(m) = try cached(s, s.rows[index]) else {
+        s.rows[index].stage = .Failed
         s.rows[index].status = "Invalid magnet"
-        s.rows[index].finished = true
-        s.rows[index].failed = true
         return
     }
     if resolved && m.info.is_empty() {
+        s.rows[index].stage = .Failed
         s.rows[index].status = "Could not read metadata"
-        s.rows[index].finished = true
-        s.rows[index].failed = true
         return
     }
     // Never reuse a worker key. Old messages and queued jobs may still be in flight.
     s.serial += 1
     s.rows[index].key = s.serial
+    s.rows[index].stage = .Queued
     s.rows[index].status = "Queued"
-    s.rows[index].paused = false
-    s.rows[index].failed = false
-    s.rows[index].finished = false
     s.rows[index].rate = 0
-    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(s.serial, false) }
+    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(s.serial, .Queued) }
     m.preview = m.info.is_empty() || s.rows[index].preview
     m.port = s.prefs.port.to_u16()
     m.parallel = s.prefs.connections
     m.dht = s.prefs.dht
     m.encrypted = s.prefs.encrypted
     let _ = jobs.try_send(Job { key: s.serial, cache: cache_path(s, s.rows[index].token), destination: s.rows[index].destination.clone(), magnet: move m })
-    s.running += 1
 }
 
-priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
+priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
     needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
     if !std.sys.Fs.exists(s.file)? { return }
     let text = std.sys.Fs.read_text(s.file)?
-    let rows = std.json.decode<Vec<Update>>(text)?
+    let rows = std.json.decode<Vec<SavedRow>>(text)?
     let seen = Set.new<str>()
     for item in rows {
         if item.token.len() != 32 || !std.enc.is_lower_hex(item.token) || !seen.insert(item.token.clone()) ||
@@ -499,26 +562,15 @@ priv fn restore(mut s: Desktop, jobs: std.sync.Channel<Job>, live: std.sync.Shar
     let waiting: Vec<u64> = []
     let keys: Vec<u64> = []
     for item in rows {
-        if item.cancelling && discard_partial(s, item) { remove_cache_token(s, item.token); continue }
+        if item.cancelling && discard_partial(s, load_row(item)) { remove_cache_token(s, item.token); continue }
         s.serial += 1
-        let row = item.clone()
+        let row = load_row(item)
         row.key = s.serial
-        row.rate = 0
-        row.upload = 0
-        row.upload_bytes = 0
-        // Time spent closed does not count toward the idle seeding limit.
-        row.last_upload = 0
-        row.upload_history.clear()
-        row.peers = 0
-        row.connected.clear()
-        row.stopping = false
-        row.cancelling = false
-        if row.paused { row.status = "Paused" }
         if item.cancelling {
-            row.paused = true
+            row.stage = .Paused
             row.status = "Could not delete partial files"
         }
-        let start = !row.paused && !row.finished
+        let start = row.stage is .Queued
         let index = s.rows.len()
         s.rows.push(move row)
         keys.push(item.key)
@@ -534,82 +586,82 @@ priv fn forget(mut s: Desktop, i: u64) needs { std.sys.Fs } {
         let _ = s.rows.try_remove(i)
     } else {
         s.rows[i].status = "Could not delete partial files"
-        s.rows[i].cancelling = false
-        s.rows[i].paused = true
-        s.rows[i].stopping = false
+        if !is_failed(s.rows[i]) { s.rows[i].stage = .Paused }
     }
 }
 
-priv fn pause(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, bool>>>, key: u64) {
+priv fn pause(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, key: u64) {
     let state = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key) }
-    let .Some(started) = state else { return }
+    let .Some(claim) = state else { return }
     for row in mut s.rows {
         if row.key != key { continue }
         row.peers = 0
         row.connected.clear()
-        row.paused = true
-        row.stopping = started
-        row.status = if started { "Pausing…" } else { "Paused" }
+        row.stage = if claim is .Running { .Pausing } else { .Paused }
+        row.status = if claim is .Running { "Pausing…" } else { "Paused" }
         row.rate = 0
-        if !started { s.running -= 1 }
         break
     }
 }
 
-priv fn cancel(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, bool>>>, key: u64) needs { std.sys.Fs } {
+priv fn cancel(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, key: u64) needs { std.sys.Fs } {
     for i in 0..s.rows.len() {
-        if s.rows[i].key != key || s.rows[i].stopping { continue }
-        if s.rows[i].paused || s.rows[i].failed { forget(mut s, i); return }
-        let state = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key) }
-        let .Some(started) = state else { return }
-        if started {
-            s.rows[i].cancelling = true
-            s.rows[i].status = "Canceling…"
-            s.rows[i].rate = 0
-        } else {
-            s.running -= 1
-            forget(mut s, i)
+        if s.rows[i].key != key { continue }
+        if can_resume(s.rows[i]) { forget(mut s, i); return }
+        // A pausing transfer's worker already knows that it has to stop.
+        if !(s.rows[i].stage is .Pausing) {
+            let state = std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key) }
+            let .Some(claim) = state else { return }
+            if claim is .Queued { forget(mut s, i); return }
         }
+        s.rows[i].stage = .Cancelling
+        s.rows[i].status = "Canceling…"
+        s.rows[i].rate = 0
         break
     }
 }
 
-priv fn drain(mut s: Desktop, updates: std.sync.Channel<Update>, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>) -> bool needs { std.sys.Fs } {
+priv fn row_index(s: Desktop, key: u64) -> Option<u64> {
+    for i in 0..s.rows.len() { if s.rows[i].key == key { return .Some(i) } }
+    .None
+}
+
+priv fn drain(mut s: Desktop, updates: std.sync.Channel<Event>, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>) -> bool needs { std.sys.Fs } {
     let changed = false
     loop {
         let .Ok(item) = updates.try_recv() else { break }
         changed = true
-        if item.key == 0 { s.hint = item.status.clone(); if !item.failed { s.confirmation = item.status.clone() }; s.toast_until = s.now_sec + 4; continue }
-        if item.halted {
-            for i in 0..s.rows.len() {
-                if s.rows[i].key != item.key { continue }
-                if !s.rows[i].cancelling && !s.rows[i].stopping { break }
-                s.running -= 1
-                if s.rows[i].cancelling { forget(mut s, i) }
-                else {
-                    s.rows[i].paused = true
-                    s.rows[i].stopping = false
+        match move item {
+            .Progress { row } => apply(mut s, move row)
+            .Uploaded { key, bytes, at } => credit_upload(mut s, key, bytes, at)
+            .Notice { text, failed } => {
+                if !failed { s.confirmation = text.clone() }
+                s.hint = move text
+                s.toast_until = s.now_sec + 4
+            }
+            .Halted { key } => {
+                let .Some(i) = row_index(s, key) else { continue }
+                if s.rows[i].stage is .Cancelling { forget(mut s, i) }
+                else if s.rows[i].stage is .Pausing {
+                    s.rows[i].stage = .Paused
                     s.rows[i].status = "Paused"
                 }
-                break
             }
-        } else if item.paused {
-            // Resolution committed the old key. Only explicit file selection
-            // should pause here or take focus from another transfer.
-            for i in 0..s.rows.len() {
-                if s.rows[i].key != item.key { continue }
-                if s.rows[i].preview { apply(mut s, move item); break }
-                s.rows[i].name = item.name.clone()
-                s.rows[i].total = item.total
+            .Resolved { key, name, total } => {
+                let .Some(i) = row_index(s, key) else { continue }
+                // Only explicit file selection should pause here or take
+                // focus from another transfer.
+                if s.rows[i].preview { await_choice(mut s, i, name, total); continue }
+                s.rows[i].name = move name
+                s.rows[i].total = total
                 s.rows[i].peers = 0
                 s.rows[i].connected.clear()
-                s.running -= 1
+                // Resolution committed the old key.
                 enqueue(mut s, i, jobs, live, true)
-                break
             }
-        } else { apply(mut s, move item) }
+        }
     }
-    if changed && s.panel != "review" && s.inspect && s.metadata.is_empty() { load_details(mut s) }
+    if changed && s.inspect && s.metadata.is_empty() { load_details(mut s) }
     changed
 }
 
@@ -670,9 +722,9 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     let relaunch = ""
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
-    let updates = std.sync.Channel.new<Update>(0)
+    let updates = std.sync.Channel.new<Event>(0)
     defer std.sync.Channel.release(move updates)
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     s.prefs = get_prefs(s.file)
     s.prefs.concurrent = std.num.max(1, s.prefs.concurrent)
     s.prefs.width = std.num.clamp(s.prefs.width, 900, 4096)
@@ -717,7 +769,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     changed
                 }
                 if stalled { runner.invalidate_all() }
-                let busy = s.running > 0 || s.updater.phase == "checking" || s.updater.phase == "installing"
+                let busy = running(s) > 0 || updating(s.updater)
                 runner.set_idle_wait_ms(if busy { 100 } else { 1000 })
                 let more = runner.next(mut s,
                     { _state, mut shell => shell.window(1, "Capillary", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
@@ -725,19 +777,10 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, jobs, live) })
                 std.sync.Shared.with_mutex(budget) { mut b => b.prefs = s.prefs.clone() }
                 if !more || runner.open_count() == 0 { break }
-                if s.updater.request_check {
-                    s.updater.request_check = false
-                    let manual = s.updater.request_manual
-                    s.updater.request_manual = false
-                    let _ = update_reqs.try_send(.Check { manual })
-                }
-                if s.updater.request_install {
-                    s.updater.request_install = false
-                    let _ = update_reqs.try_send(.Install)
-                }
+                if std.mem.replace(mut s.updater.request,.None) is .Some(req) { let _ = update_reqs.try_send(req) }
                 if drain_updates(mut s, update_events) { runner.invalidate_all() }
-                if !s.updater.relaunch_app.is_empty() {
-                    relaunch = s.updater.relaunch_app.clone()
+                if s.updater.phase is .Installed { app } {
+                    relaunch = app.clone()
                     break
                 }
                 let changed = drain(mut s, updates, jobs, live)
@@ -747,7 +790,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     s.prefs.width = std.num.max(900, win.w.to_u64())
                     s.prefs.height = std.num.max(600, win.h.to_u64())
                 }
-                let had_magnet = s.panel == "new"
+                let had_magnet = s.overlay is .Magnet
                 let box = inbox()
                 while call(box, c"count") > 0 {
                     let op = string_value(call(box, c"firstObject"))
@@ -756,18 +799,16 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     else { s.pending.push(move op) }
                     runner.invalidate_all()
                 }
-                if !s.pending.is_empty() && s.panel.is_empty() {
+                if !s.pending.is_empty() && !dialog_open(s) {
                     let next = s.pending.try_remove(0) ?? ""
                     if next.starts_with("/") {
                         open_torrent_path(mut s, move next)
                     } else {
-                        s.input = move next
-                        s.panel = "new"
-                        s.target = s.prefs.folder.clone()
+                        open_magnet(mut s,move next)
                     }
                     runner.invalidate_all()
                 }
-                if !had_magnet && s.panel == "new" {
+                if !had_magnet && s.overlay is .Magnet {
                     defer_magnet_focus(mut runner, mut s)
                 }
                 let now = std.sys.Clock.wall().ns.to_u64() / 1000000000
@@ -799,7 +840,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     }
                     if s.hour != hour || s.system_light != light || s.reduce_motion != reduced || free / 1048576 != s.free / 1048576 || total_down + total_up > 0 || had_history || cleared_toast { runner.invalidate_all() }
                 }
-                if !s.notice.is_empty() { notify_complete(s.notice); s.notice = "" }
+                for name in std.mem.take(mut s.notices) { notify_complete(name) }
                 if seed_sync(mut s, library) || changed {
                     save(mut s)
                     runner.invalidate_all()
@@ -828,75 +869,95 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
 }
 
 test "updates stay with their transfer" {
-    let s = Desktop { running: 2, rows: [Update { key: 1 }, Update { key: 2 }] }
+    let s = Desktop { rows: [Update { key: 1 }, Update { key: 2 }] }
     apply(mut s, Update { key: 2, name: "sample", done: 32, total: 64 })
     assert s.rows[1].done == 32
     assert s.rows[0].done == 0
-    apply(mut s, Update { key: 1, finished: true, failed: true })
-    assert s.running == 1
-    assert s.rows[0].failed
-    apply(mut s, Update { key: 2, done: 64, total: 64, finished: true })
+    apply(mut s, Update { key: 1, stage: .Failed })
+    assert running(s) == 1
+    assert is_failed(s.rows[0])
+    apply(mut s, Update { key: 2, stage: .Complete, done: 64, total: 64 })
     assert s.rows[1].name == "sample"
-    assert s.running == 0
+    assert running(s) == 0
 }
 
 test "incoming metadata does not replace a torrent under review" {
-    let s = Desktop { panel: "review", running: 1, metadata: [Member { relative: "draft", length: 1 }], rows: [Update { key: 2 }] }
-    apply(mut s, Update { key: 2, paused: true })
-    assert s.metadata.len() == 1 && s.metadata[0].relative == "draft"
-    assert s.running == 0 && s.rows[0].paused
+    let s = Desktop { overlay: .Review { draft: Update { key: 0 }, files: [Member { relative: "draft", length: 1 }] }, rows: [Update { key: 2 }] }
+    await_choice(mut s, 0, "", 0)
+    assert s.overlay is .Review { files, .. } && files.len() == 1 && files[0].relative == "draft"
+    assert running(s) == 0 && is_paused(s.rows[0])
 }
 
 test "metadata completion cannot retarget a removal confirmation" {
-    let s = Desktop { panel: "remove", selected: ["original"], running: 1,
+    let s = Desktop { overlay: .Remove, selected: ["original"],
         rows: [Update { key: 1, token: "original" }, Update { key: 2, token: "preview" }] }
-    apply(mut s, Update { key: 2, paused: true })
-    assert s.selected == ["original"] && s.rows[1].paused
+    await_choice(mut s, 1, "", 0)
+    assert s.selected == ["original"] && is_paused(s.rows[1])
 }
 
 test "open 0.4 saved rows" {
-    let r = std.json.decode<Update>(r#"{"key":5,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","link":"","name":"item","status":"Completed","rate":0,"finished":true,"failed":false,"paused":false,"stopping":false,"done":10,"total":10,"cancelling":false,"halted":false}"#)?
-    assert r.peers == 0
+    let r = std.json.decode<SavedRow>(r#"{"key":5,"token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","link":"","name":"item","status":"Completed","rate":0,"finished":true,"failed":false,"paused":false,"stopping":false,"done":10,"total":10,"cancelling":false,"halted":false}"#)?
+    assert load_row(r).stage is .Complete
 }
 
 test "cancel queued job before any path is created" {
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
-    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, false) }
-    let s = Desktop { running: 1, rows: [Update { key: 1, token: "12345678901234567890123456789012" }] }
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, .Queued) }
+    let s = Desktop { rows: [Update { key: 1, token: "12345678901234567890123456789012" }] }
     provide { std.sys.MemFs } { cancel(mut s, live, 1) }
     assert !claim(live, 1)
     assert s.rows.is_empty()
-    assert s.running == 0
+    assert running(s) == 0
     std.sync.Shared.release_mutex(move live)
 }
 
-test "cancel only the selected worker and ignore stale progress" {
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
-    std.sync.Shared.with_mutex(live) { mut entries =>
-        entries.insert(1, true)
-        entries.insert(2, true)
+test "a transfer can be removed while it is still pausing" {
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+    defer std.sync.Shared.release_mutex(move live)
+    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, .Running) }
+    let updates = std.sync.Channel.new<Event>(0)
+    defer std.sync.Channel.release(move updates)
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = Desktop { rows: [Update { key: 1, token: "12345678901234567890123456789012" }] }
+    provide { std.sys.MemFs } {
+        pause(mut s, live, 1)
+        assert s.rows[0].stage is .Pausing
+        cancel(mut s, live, 1)
+        assert s.rows[0].stage is .Cancelling
+        let _ = updates.try_send(.Halted { key: 1 })
+        let _ = drain(mut s, updates, jobs, live)
     }
-    let s = Desktop { running: 2, rows: [Update { key: 1, token: "12345678901234567890123456789012" }, Update { key: 2 }] }
+    assert s.rows.is_empty()
+}
+
+test "cancel only the selected worker and ignore stale progress" {
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+    std.sync.Shared.with_mutex(live) { mut entries =>
+        entries.insert(1, .Running)
+        entries.insert(2, .Running)
+    }
+    let s = Desktop { rows: [Update { key: 1, token: "12345678901234567890123456789012" }, Update { key: 2 }] }
     provide { std.sys.MemFs } { cancel(mut s, live, 1) }
     apply(mut s, Update { key: 1, done: 5, total: 10 })
-    assert s.rows[0].cancelling
+    assert s.rows[0].stage is .Cancelling
     provide { TransferControl.Tracked(live.share(), 1) } {
         assert TransferControl.stopped()
         assert !TransferControl.commit()
     }
-    let updates = std.sync.Channel.new<Update>(0)
+    let updates = std.sync.Channel.new<Event>(0)
     defer std.sync.Channel.release(move updates)
-    let _ = updates.try_send(Update { key: 1, finished: true, halted: true })
+    let _ = updates.try_send(.Halted { key: 1 })
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
     provide { std.sys.MemFs } { assert drain(mut s, updates, jobs, live) }
-    assert s.rows.len() == 1 && s.rows[0].key == 2 && s.running == 1
+    assert s.rows.len() == 1 && s.rows[0].key == 2 && running(s) == 1
     provide { TransferControl.Tracked(live.share(), 2) } {
         assert !TransferControl.stopped()
         assert TransferControl.commit()
     }
     provide { std.sys.MemFs } { cancel(mut s, live, 2) }
-    assert !s.rows[0].cancelling
+    assert !(s.rows[0].stage is .Cancelling)
     std.sync.Shared.release_mutex(move live)
 }
 
@@ -905,9 +966,9 @@ test "a magnet resolves past a full download queue and waits for a payload slot"
     defer std.sync.Channel.release(move jobs)
     let pool_io = WorkerChannels {}
     defer release_channels(move pool_io)
-    let updates = std.sync.Channel.new<Update>(0)
+    let updates = std.sync.Channel.new<Event>(0)
     defer std.sync.Channel.release(move updates)
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
     let info = std.bytes.of_str("d6:lengthi3e4:name3:abc12:piece lengthi4e6:pieces20:abcdefghijklmnopqrste")
     let link = "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}"
@@ -932,11 +993,11 @@ test "a magnet resolves past a full download queue and waits for a payload slot"
         assert magnet.key == 12 && magnet.magnet.preview
         provide { TransferControl.Tracked(live.share(), magnet.key) } { assert TransferControl.commit() }
         std.sys.write_text(magnet.cache, std.text.from_utf8_slice(info)?)?
-        assert updates.try_send(Update { key: magnet.key, paused: true, name: "abc", total: 3 }).is_ok()
+        assert updates.try_send(.Resolved { key: magnet.key, name: "abc", total: 3 }).is_ok()
         assert pool_io.done.try_send(.None).is_ok()
         assert drain(mut s, updates, jobs, live)
-        assert s.rows[11].status == "Queued" && s.rows[11].name == "abc" && s.rows[11].total == 3
-        assert s.selected == ["other"] && !s.rows[11].paused && s.running == 12
+        assert s.rows[11].stage is .Queued && s.rows[11].name == "abc" && s.rows[11].total == 3
+        assert s.selected == ["other"] && !is_paused(s.rows[11]) && running(s) == 12
         dispatch(mut q, mut b, 0, jobs, pool_io, live)
         assert pool_io.ready.try_recv().is_err() && q.resolving == 0
         change_setting(mut s, "concurrent", "12")
@@ -958,9 +1019,9 @@ test "scoped worker pool grows and shuts down while idle" {
         defer drain_seeds(move seeds)
         let pool_io = WorkerChannels {}
         defer release_channels(move pool_io)
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
-        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
         defer std.sync.Shared.release_mutex(move live)
         scope {
             let tasks = fork { pool(pool_io, updates, "", live, seeds) }
@@ -978,7 +1039,7 @@ test "scoped worker pool grows and shuts down while idle" {
 
 test "only received blocks refresh a slot and a recovered torrent must wait its turn" {
     let b = Budget { prefs: Preferences { concurrent: 1 } }
-    let rows: Vec<Update> = [Update { key: 1, status: "Downloading", rate: 200, peers: 3 }]
+    let rows: Vec<Update> = [Update { key: 1, stage: .Downloading, status: "Downloading", rate: 200, peers: 3 }]
     assert take_slot(mut b, 1, 0)
     advance_activity(mut b, 1, 100)
     assert take_slot(mut b, 1, 200)
@@ -997,9 +1058,9 @@ test "only received blocks refresh a slot and a recovered torrent must wait its 
 test "checking and saving do not stall and an expired worker cannot release another download" {
     let b = Budget { prefs: Preferences { concurrent: 3 } }
     let rows: Vec<Update> = [
-        Update { key: 1, status: "Checking saved pieces · 4 files" },
-        Update { key: 2, status: "Saving files" },
-        Update { key: 3, status: "Finding peers" }]
+        Update { key: 1, stage: .Checking, status: "Checking saved pieces · 4 files" },
+        Update { key: 2, stage: .Saving, status: "Saving files" },
+        Update { key: 3, stage: .Searching, status: "Finding peers" }]
     for key in 1..=3 { assert take_slot(mut b, key, 0) }
     assert expire_downloads(mut b, mut rows, STALL_NS)
     assert !is_stalled(rows[0]) && !is_stalled(rows[1]) && is_stalled(rows[2])
@@ -1008,7 +1069,7 @@ test "checking and saving do not stall and an expired worker cannot release anot
     defer release_channels(move pool_io)
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
     let q = Queue { active: 4, workers: 4 }
     assert pool_io.done.try_send(.Some(3)).is_ok()
@@ -1026,12 +1087,12 @@ test "a ready peer gets a turn ahead of queued work and cancelled jobs are disca
     defer release_channels(move pool_io)
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
     std.sync.Shared.with_mutex(live) { mut entries =>
-        entries.insert(1, true)
-        entries.insert(2, true)
-        entries.insert(4, false)
+        entries.insert(1, .Running)
+        entries.insert(2, .Running)
+        entries.insert(4, .Queued)
     }
     let q = Queue { active: 2, workers: 2 }
     for key in 3..=4 {
@@ -1066,7 +1127,7 @@ test "bandwidth pacing and out of order peer activity do not trigger false stall
         assert Traffic.delay(1, false, 16384, 0, 0, 1) == 64000000000
         Traffic.received(1, 100)
     }
-    let rows: Vec<Update> = [Update { key: 1, status: "Downloading" }]
+    let rows: Vec<Update> = [Update { key: 1, stage: .Downloading, status: "Downloading" }]
     std.sync.Shared.with_mutex(budget) { mut b =>
         assert !expire_downloads(mut b, mut rows, STALL_NS + 100)
         assert expire_downloads(mut b, mut rows, STALL_NS + 64000000000)
@@ -1076,14 +1137,14 @@ test "bandwidth pacing and out of order peer activity do not trigger false stall
 test "missing metadata after resolution fails without looping through discovery" {
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
-    let updates = std.sync.Channel.new<Update>(0)
+    let updates = std.sync.Channel.new<Event>(0)
     defer std.sync.Channel.release(move updates)
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
-    let s = Desktop { running: 1, rows: [Update { key: 1, token: "item", link: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789" }] }
-    assert updates.try_send(Update { key: 1, paused: true, name: "file", total: 3 }).is_ok()
+    let s = Desktop { rows: [Update { key: 1, token: "item", link: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789" }] }
+    assert updates.try_send(.Resolved { key: 1, name: "file", total: 3 }).is_ok()
     provide { std.sys.MemFs } { assert drain(mut s, updates, jobs, live) }
-    assert s.rows[0].failed && s.running == 0 && jobs.try_recv().is_err()
+    assert is_failed(s.rows[0]) && running(s) == 0 && jobs.try_recv().is_err()
 }
 
 test "native Add Magnet menu accepts the first typed character after opening" {
@@ -1091,7 +1152,7 @@ test "native Add Magnet menu accepts the first typed character after opening" {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
             let s = Desktop { file: "list" }
             let runner = ui.app.Runner.open_headless<u64, Action>()

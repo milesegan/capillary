@@ -316,7 +316,7 @@ priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
     for row in s.rows {
         down += row.rate
         up += row.upload
-        if !row.finished && !row.paused { done += row.done; total += row.total }
+        if !(is_ended(row) || is_paused(row)) { done += row.done; total += row.total }
     }
     let title = if down + up == 0 {
         "CP"

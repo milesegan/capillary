@@ -81,28 +81,25 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             setting(mut v, "Idle seed limit (min)", "idle", "${p.idle}")
             rule(mut v, "g-sep2", BORDER)
             v.row("upd-row", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
-                let upd_sub = if s.updater.phase == "checking" {
-                    "Checking GitHub Releases…"
-                } else if s.updater.phase == "installing" {
-                    "Installing v${s.updater.available_version}…"
-                } else if s.updater.phase == "available" {
-                    "Update available: v${s.updater.available_version}"
-                } else if s.updater.phase == "up-to-date" {
-                    "Up to date"
-                } else if s.updater.phase == "error" && !s.updater.error.is_empty() {
-                    s.updater.error.clone()
-                } else {
-                    "Signed updates via GitHub Releases"
+                let version = if s.updater.release is .Some(found) { found.version.clone() } else { "" }
+                let (upd_sub,upd_ink) = match s.updater.phase {
+                    .Checking => ("Checking GitHub Releases…",INK3)
+                    .Installing => ("Installing v$version…",INK3)
+                    .Available => ("Update available: v$version",BLUE)
+                    .UpToDate => ("Up to date",INK3)
+                    .Failed { message } => (message.clone(),AMBER)
+                    .Idle => ("Signed updates via GitHub Releases",INK3)
+                    .Installed { .. } => ("Restarting…",INK3)
                 }
                 v.col("upd-info", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("upd-ver", "Capillary v$APP_VERSION", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
-                    v.text_box("upd-st", upd_sub, .Fill, .Fixed(LINE_H_SMALL), v.style(font(11.0, ui.FACE_REGULAR, if s.updater.phase == "available" { BLUE } else if s.updater.phase == "error" { AMBER } else { INK3 })))
+                    v.text_box("upd-st", upd_sub, .Fill, .Fixed(LINE_H_SMALL), v.style(font(11.0, ui.FACE_REGULAR, upd_ink)))
                 }
-                if !s.updater.available_version.is_empty() && s.updater.phase != "checking" && s.updater.phase != "installing" {
+                let busy = updating(s.updater)
+                if s.updater.release.is_some() && !busy {
                     pill_btn(mut v, "upd-view", "View Update…", .Hug, CONTROL_H, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
                 } else {
-                    let busy = s.updater.phase == "checking" || s.updater.phase == "installing"
-                    pill_btn(mut v, "upd-chk", if s.updater.phase == "checking" { "Checking…" } else if s.updater.phase == "installing" { "Installing…" } else { "Check Now" }, .Fixed(92.0), CONTROL_H, SURFACE, INK1, 0, .Command("check-update"), !busy)
+                    pill_btn(mut v, "upd-chk", if s.updater.phase is .Checking { "Checking…" } else if busy { "Installing…" } else { "Check Now" }, .Fixed(92.0), CONTROL_H, SURFACE, INK1, 0, .Command("check-update"), !busy)
                 }
             }
         } else if s.settings_tab == 1 {
@@ -188,26 +185,27 @@ priv fn about(mut v: ui.View<Action>) needs { Palette } {
 }
 
 priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
-    if s.panel == "settings" {
+    if s.overlay is .Settings {
         modal_shell(mut v, alpha, "settings-modal", 650.0) { mut v => settings(s, mut v) }
         return
     }
-    if s.panel == "about" {
+    if s.overlay is .About {
         modal_shell(mut v, alpha, "about-modal", DIALOG_TEXT_W) { mut v => about(mut v) }
         return
     }
-    if s.panel == "update" {
+    if s.overlay is .Release {
+        let .Some(release) = s.updater.release else { return }
         let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
-        let installing = s.updater.phase == "installing"
-        let notes = if s.updater.release_notes.trim().is_empty() {
+        let installing = s.updater.phase is .Installing
+        let notes = if release.notes.trim().is_empty() {
             "A new signed release of Capillary is ready to download and install."
         } else {
-            s.updater.release_notes.trim()
+            release.notes.trim()
         }
         modal_shell(mut v, alpha, "update-modal", DIALOG_TEXT_W) { mut v =>
             v.row("up-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("up-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
-                    v.text("up-t", "Capillary v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                    v.text("up-t", "Capillary v${release.version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                     v.text("up-sub", "Installed v$APP_VERSION · Verified with SHA-256 and Apple Developer ID", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                 }
             }
@@ -215,9 +213,9 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
             v.scroll("up-notes", ui.Box { h: .Fixed(180.0), gap: 6.0 }.with_pad_all(DIALOG_INSET)) { mut v =>
                 v.text_box("up-body", notes, .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
             }
-            if !s.updater.error.is_empty() {
+            if s.updater.phase is .Failed { message } {
                 v.row("up-err", ui.Box { align: .Center }.with_pad_xy(DIALOG_INSET, 6.0)) { mut v =>
-                    v.text_box("up-etxt", s.updater.error, .Fill, .Hug, v.style(font(11.0, ui.FACE_MEDIUM, AMBER)))
+                    v.text_box("up-etxt", message, .Fill, .Hug, v.style(font(11.0, ui.FACE_MEDIUM, AMBER)))
                 }
             }
             rule(mut v, "up-r2", BORDER)
@@ -229,7 +227,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         }
         return
     }
-    if s.panel == "remove" {
+    if s.overlay is .Remove {
         let count = s.selected.len()
         let title_txt = if count > 1 { "Remove $count transfers?" } else { "Remove transfer?" }
         let desc_txt = if count > 1 {
@@ -250,17 +248,17 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         }
         return
     }
-    if s.panel == "review" {
+    if s.overlay is .Review { draft, files } {
         let sel_bytes: u64 = 0
-        for i in 0..s.metadata.len() {
-            if !s.metadata[i].padding && !s.draft.omitted.contains(i) { sel_bytes += s.metadata[i].length }
+        for i in 0..files.len() {
+            if !files[i].padding && !draft.omitted.contains(i) { sel_bytes += files[i].length }
         }
         let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
         modal_shell(mut v, alpha, "review-modal", 640.0) { mut v =>
             v.row("rv-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("rv-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("rv-t", "Review Files", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-                    if (try parse(s.draft.link)) is .Ok(m) {
+                    if (try parse(draft.link)) is .Ok(m) {
                         v.text_box("rv-hash", std.enc.hex_str(m.hash), .Fill, .Fixed(LINE_H_SMALL), v.style(font_mono(11.0, INK3)))
                     }
                 }
@@ -269,7 +267,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
             }
             rule(mut v, "rv-r1", BORDER)
             v.scroll("rv-files", ui.Box { h: .Fixed(DIALOG_LIST_H), gap: ITEM_GAP }.with_pad_xy(DIALOG_INSET - ITEM_GAP, SECTION_GAP)) { mut v =>
-                file_tree(s, s.draft, mut v)
+                file_tree(s, draft, files, mut v)
             }
             rule(mut v, "rv-r2", BORDER)
             v.col("rv-foot", ui.Box { gap: SECTION_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
@@ -281,7 +279,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
                 }
                 v.row("rv-bottom", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                     let free_note = if s.free > 0 { " · ${amount(s.free)} free" } else { "" }
-                    v.text_box("rv-sum", "Selected ${amount(sel_bytes)} / ${amount(s.draft.total)}$free_note", .Fill, .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
+                    v.text_box("rv-sum", "Selected ${amount(sel_bytes)} / ${amount(draft.total)}$free_note", .Fill, .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
                     pill_btn(mut v, "rv-cancel", "Cancel", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
                     primary_btn(mut v, "submit", "Start Download", .Hug, .Add)
                 }
@@ -291,7 +289,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
     }
 
     // Add Magnet / Open Torrent Modal
-    let is_magnet = s.panel == "new"
+    let is_magnet = s.overlay is .Magnet
     modal_shell(mut v, alpha, "add-modal", 550.0) { mut v =>
         v.col("add-body", ui.Box { gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
             v.key(.Enter, ui.Mods {}, .Add)
@@ -327,7 +325,7 @@ test "Add Magnet focuses the URL on each open and lets the user switch to the de
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
             let s = Desktop { file: "list" }
             let scene = ui.Scene.open<Action>(256, 1080.0, 714.0)
@@ -351,7 +349,7 @@ test "Add Magnet focuses the URL on each open and lets the user switch to the de
                 if i == 0 || i == 5 { assert scene.focused() == magnet_input_id() }
                 if i == 1 { assert s.input == "magnet:?xt=urn:btih:abc" }
                 if i == 3 { assert s.target == "Downloads" && scene.focused() != magnet_input_id() }
-                if i == 4 { assert s.panel.is_empty() }
+                if i == 4 { assert s.overlay is .None }
             }
             assert !s.hint.is_empty() && scene.focused() == magnet_input_id()
         }
@@ -363,26 +361,28 @@ test "Escape closes every dialog and About keeps an open draft" {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
             let s = Desktop { file: "list" }
             act(mut s, .Command("about"), jobs, live)
-            assert s.panel == "about"
+            assert s.overlay is .About
             let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
             let sh = ui.Window.headless(.Dark)
-            for panel in ["about", "settings", "update", "remove", "review", "open", "new"] {
-                s.panel = panel.clone()
+            s.updater.release = .Some(Release { version: "9.0.0" })
+            let dialogs: Vec<Overlay> = [.About, .Settings, .Release, .Remove, .Review { draft: Update { key: 0 }, files: [] }, .TorrentFile, .Magnet]
+            for dialog in dialogs {
+                s.overlay = dialog.clone()
                 let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
                 scene.input_with(mut s, .Key { key: .Escape }, draw, { mut state, move msg, move cmds =>
                     handle_ui(mut state, move msg, mut cmds, jobs, live)
                     cmds
                 })
-                assert s.panel.is_empty()
+                assert s.overlay is .None
             }
             act(mut s, .Command("new"), jobs, live)
             s.input = "magnet:?xt=urn:btih:abc"
             act(mut s, .Command("about"), jobs, live)
-            assert s.panel == "new" && s.input == "magnet:?xt=urn:btih:abc" && !s.hint.is_empty()
+            assert s.overlay is .Magnet && s.input == "magnet:?xt=urn:btih:abc" && !s.hint.is_empty()
         }
     }
 }

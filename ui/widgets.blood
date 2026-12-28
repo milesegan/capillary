@@ -165,22 +165,22 @@ priv fn toggle_pill(mut v: ui.View<Action>, key: str, label: str, on: bool, acti
 priv fn seed_label(op: str) -> str { if op == "seed-stop" { "Stop Seeding" } else { "Start Seeding" } }
 
 priv struct Dropdown {
-    popover: str
+    menu: Menu
     // What a screen reader says: the control's name, then its current value.
     label: str
     value: str
-    // Anchors the popover when a press arrives without the button's position.
+    // Anchors the menu when a press arrives without the button's position.
     near_x: f32
     near_y: f32
 }
 
-// A button that opens a popover below itself.
+// A button that opens a menu below itself.
 priv fn dropdown_btn(mut v: ui.View<Action>, key: str, d: Dropdown, style: ui.Style, body: |mut ui.View<Action>| -> ()) {
     let st = v.style(ui.Style { radius: RADIUS_CONTROL, pad: ui.Insets.zero(), font: ui.Font.sized(0.0, ui.FACE_REGULAR), ..style })
     v.stack(key, ui.Box { w: .Hug, h: .Fixed(CONTROL_H) }) { mut v =>
-        v.button_box("action", d.label, .Fill, .Fill, st, .OpenPopover { name: d.popover.clone(), x: d.near_x, y: d.near_y })
+        v.button_box("action", d.label, .Fill, .Fill, st, .OpenMenu { menu: d.menu, x: d.near_x, y: d.near_y })
         v.describe(0, d.value)
-        let popover = d.popover.clone()
+        let menu = d.menu
         v.on_input { move event =>
             let press = match event.kind {
                 .Down { button, .. } => button == .Left
@@ -188,7 +188,7 @@ priv fn dropdown_btn(mut v: ui.View<Action>, key: str, d: Dropdown, style: ui.St
                 _ => false
             }
             if press {
-                ui.Reply.Send(Action.OpenPopover { name: popover.clone(), x: event.rect.x, y: event.rect.y + event.rect.h + 4.0 })
+                ui.Reply.Send(Action.OpenMenu { menu, x: event.rect.x, y: event.rect.y + event.rect.h + 4.0 })
             } else { ui.Reply.Pass }
         }
         v.row("face", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: ITEM_GAP }.with_pad_xy(CONTROL_GAP, 0.0)) { mut v =>
@@ -274,11 +274,11 @@ priv fn single_sparkline(mut v: ui.View<Action>, key: str, samples: [u64], w: f3
 }
 
 priv fn progress_line(mut v: ui.View<Action>, r: Update, accent: u32) needs { Palette } {
-    let pct = if r.finished && !r.failed { 100u64 } else if r.total == 0 { 0u64 } else { std.num.min(100, r.done * 100 / r.total) }
+    let pct = if is_fetched(r) { 100u64 } else if r.total == 0 { 0u64 } else { std.num.min(100, r.done * 100 / r.total) }
     let track = v.style(ui.Style { bg: .Some(rgb(TRACK)), corners: .Capsule })
     let fill = v.style(ui.Style { bg: .Some(rgb(accent)), corners: .Capsule })
     // The Status row below covers paused, stalled and failed transfers.
-    let left = if r.finished && !r.failed { "Complete" } else if r.rate > 0 && r.total > r.done { "${eta(r)} left" } else { "" }
+    let left = if is_fetched(r) { "Complete" } else if r.rate > 0 && r.total > r.done { "${eta(r)} left" } else { "" }
     v.col("progress", ui.Box { gap: ITEM_GAP }) { mut v =>
         v.row("nums", ui.Box { align: .Center }) { mut v =>
             v.text("pct", "$pct%", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))

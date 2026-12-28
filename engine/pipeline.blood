@@ -2,13 +2,17 @@ namespace capillary
 
 priv const BLOCK: u64 = 16384
 
-@derive(Copy)
-priv struct Block {
-    seen: bool = false
-    // Connections that still owe us this block, and when we last asked.
-    asked: u64 = 0
-    at: u64 = 0
+@derive(Copy, Eq)
+priv enum Block {
+    Free
+    // How many connections owe us this block, and when we last asked.
+    Asked { count: u64, at: u64 }
+    Received
 }
+
+// With blocks from several peers, a bad hash does not identify the culprit.
+@derive(Copy)
+priv enum Sources { Nobody, One { id: u64 }, Several }
 
 // A piece in progress. The book owns its data, so several connections can
 // fill it, and it outlives a peer that chokes or disconnects.
@@ -19,9 +23,7 @@ priv struct Part {
     blocks: Vec<Block>
     got: u64 = 0
     holders: u64 = 0
-    // With blocks from several peers, a bad hash does not identify the culprit.
-    source: u64 = 0
-    mixed: bool = false
+    sources: Sources = .Nobody
 }
 
 // One connection's unanswered requests for a part.
@@ -52,8 +54,15 @@ priv fn find_part(b: Book, id: u64) -> Option<u64> {
 
 // The first block that nobody has been asked for.
 priv fn free_block(part: Part) -> Option<u64> {
-    for j in 0..part.blocks.len() { if !part.blocks[j].seen && part.blocks[j].asked == 0 { return .Some(j) } }
+    for j in 0..part.blocks.len() { if part.blocks[j] is .Free { return .Some(j) } }
     .None
+}
+
+// One connection fewer owes us this block.
+priv fn forgo(mut part: Part, slot: u64) {
+    if part.blocks[slot] is .Asked { count, at } {
+        part.blocks[slot] = if count > 1 { .Asked { count: count-1, at } } else { .Free }
+    }
 }
 
 priv fn unanswered(holds: Vec<Hold>) -> u64 {
@@ -68,8 +77,8 @@ priv fn piece_ask(hold: Hold, slot: u64) -> Ask {
 }
 
 priv fn ask_block(mut b: Book, mut holds: Vec<Hold>, at: u64, slot: u64, now: u64) -> Ask {
-    b.parts[at].blocks[slot].asked += 1
-    b.parts[at].blocks[slot].at = now
+    let others = if b.parts[at].blocks[slot] is .Asked { count, .. } { count } else { 0 }
+    b.parts[at].blocks[slot] = .Asked { count: others+1, at: now }
     let id = b.parts[at].id
     for j in 0..holds.len() {
         if holds[j].part != id { continue }
@@ -87,7 +96,7 @@ priv fn ask_block(mut b: Book, mut holds: Vec<Hold>, at: u64, slot: u64, now: u6
 priv fn open_part(mut b: Book, index: u64, size: u64) -> u64 {
     for j in 0..b.parts.len() { if b.parts[j].index == index { return j } }
     b.opened += 1
-    b.parts.push(Part { id: b.opened, index, bytes: Vec.filled<u8>(size,0), blocks: Vec.filled<Block>((size+BLOCK-1)/BLOCK,Block {}) })
+    b.parts.push(Part { id: b.opened, index, bytes: Vec.filled<u8>(size,0), blocks: Vec.filled<Block>((size+BLOCK-1)/BLOCK,.Free) })
     b.parts.len()-1
 }
 
@@ -120,14 +129,14 @@ priv fn next_ask(mut b: Book, mut holds: Vec<Hold>, bits: Vec<u8>, t: Transfer, 
 
 priv fn shared_part(b: Book, at: u64, bits: Vec<u8>) -> bool {
     let index = b.parts[at].index
-    b.state[index] == 1 && offered(bits,index) && !b.suspects.contains(index)
+    b.state[index] == .Assigned { alone: false } && offered(bits,index)
 }
 
 // With every piece taken, one slow peer would hold up the whole download.
 // Start from the end, since the first peer answers in order from the front.
 // Without room to join another part, help only with those we already hold.
 priv fn late_ask(mut b: Book, mut holds: Vec<Hold>, bits: Vec<u8>, join: bool, now: u64) -> Option<Ask> {
-    if b.parts.is_empty() || b.state.contains(0) { return .None }
+    if b.parts.is_empty() || b.state.any({ piece => piece is .Missing { .. } }) { return .None }
     let best: Option<(u64,u64)> = .None
     let least = std.u64.MAX
     for at in 0..b.parts.len() {
@@ -135,10 +144,10 @@ priv fn late_ask(mut b: Book, mut holds: Vec<Hold>, bits: Vec<u8>, join: bool, n
         let count = b.parts[at].blocks.len()
         for back in 1..=count {
             let slot = count-back
-            let block = b.parts[at].blocks[slot]
-            if block.seen || block.asked >= least || now < block.at+PATIENCE { continue }
+            let .Asked { count: asked, at: since } = b.parts[at].blocks[slot] else { continue }
+            if asked >= least || now < since+PATIENCE { continue }
             if (holds.any { h => h.part == b.parts[at].id && h.waiting.contains(slot) }) { continue }
-            least = block.asked
+            least = asked
             best = .Some((at,slot))
         }
     }
@@ -149,19 +158,18 @@ priv fn late_ask(mut b: Book, mut holds: Vec<Hold>, bits: Vec<u8>, join: bool, n
 // Take back a request that was never sent.
 priv fn withdraw(mut b: Book, mut holds: Vec<Hold>, ask: Ask) {
     for hold in mut holds { if hold.part == ask.part { let _ = hold.waiting.pop() ?? 0 } }
-    if find_part(b,ask.part) is .Some(at) { b.parts[at].blocks[ask.offset/BLOCK].asked -= 1 }
+    if find_part(b,ask.part) is .Some(at) { forgo(mut b.parts[at],ask.offset/BLOCK) }
 }
 
 priv fn release_hold(mut b: Book, hold: Hold) {
     let .Some(at) = find_part(b,hold.part) else { return }
-    for slot in hold.waiting { b.parts[at].blocks[slot].asked -= 1 }
+    for slot in hold.waiting { forgo(mut b.parts[at],slot) }
     b.parts[at].holders -= 1
     if b.parts[at].holders > 0 { return }
     let index = b.parts[at].index
-    b.state[index] = 0
     // Large pieces may outlast every peer's turn, so let the next one carry on.
-    // If the piece fails again with several sources, it becomes suspect again.
-    for j in 0..b.suspects.len() { if b.suspects[j] == index { let _ = b.suspects.try_remove(j); break } }
+    // If the piece fails again with several sources, one peer must retry alone.
+    b.state[index] = MISSING
     let kept: u64 = 0
     for part in b.parts { if part.holders == 0 { kept += part.bytes.len() } }
     if b.parts[at].got == 0 || kept > PARTIAL_BYTES { let _ = b.parts.try_remove(at) }
@@ -181,11 +189,11 @@ priv fn settle(mut b: Book, mut holds: Vec<Hold>) -> Vec<Ask> {
         let k: u64 = 0
         while k < holds[j].waiting.len() {
             let slot = holds[j].waiting[k]
-            let done = if at is .Some(i) { b.parts[i].blocks[slot].seen } else { true }
+            let done = if at is .Some(i) { b.parts[i].blocks[slot] is .Received } else { true }
             if !done { k += 1; continue }
             answered.push(piece_ask(holds[j],slot))
             let _ = holds[j].waiting.try_remove(k)
-            if at is .Some(i) { b.parts[i].blocks[slot].asked -= 1 }
+            if at is .Some(i) { forgo(mut b.parts[i],slot) }
         }
         let more = if at is .Some(i) { free_block(b.parts[i]).is_some() } else { false }
         if holds[j].waiting.is_empty() && !more {
@@ -217,20 +225,23 @@ priv fn accept_block(mut b: Book, mut holds: Vec<Hold>, msg: Vec<u8>, source: u6
     if offset%BLOCK != 0 || size != piece_ask(holds[j],slot).size { fail std.Malformed { at: offset } }
     let _ = holds[j].waiting.try_remove(k)
     let .Some(at) = find_part(b,holds[j].part) else { return Accepted {} }
-    b.parts[at].blocks[slot].asked -= 1
-    if b.parts[at].blocks[slot].seen { return Accepted {} }
+    if b.parts[at].blocks[slot] is .Received { return Accepted {} }
     b.parts[at].bytes.copy_from_slice(offset,msg,9,size)
-    b.parts[at].blocks[slot].seen = true
-    if b.parts[at].got == 0 { b.parts[at].source = source }
-    else if b.parts[at].source != source { b.parts[at].mixed = true }
+    b.parts[at].blocks[slot] = .Received
+    b.parts[at].sources = match b.parts[at].sources {
+        .Nobody => .One { id: source }
+        .One { id } => if id == source { .One { id } } else { .Several }
+        .Several => .Several
+    }
     b.parts[at].got += 1
     if b.parts[at].got < b.parts[at].blocks.len() { return Accepted { fresh: true } }
     let _ = holds.try_remove(j)
+    if b.state[index] is .Assigned { alone } { b.state[index] = .Verifying { alone } }
     Accepted { fresh: true, whole: b.parts.try_remove(at) }
 }
 
 priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>, t: Transfer,
-    hashes: [u8], updates: std.sync.Channel<Update>, mut holds: Vec<Hold>) -> Option<Part>
+    hashes: [u8], updates: std.sync.Channel<Event>, mut holds: Vec<Hold>) -> Option<Part>
     needs { std.sys.Fs, TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
     // Keep roughly four default TCP windows across the swarm. Already sent
     // requests drain naturally before the smaller window takes effect.
@@ -250,7 +261,7 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         let outstanding = unanswered(holds)
         while outstanding < window {
             let next = book.with { mut b =>
-                next_ask(mut b,mut holds,state.bits,t,if state.retiring { 0 } else { cap },std.sys.Clock.now())
+                next_ask(mut b,mut holds,state.bits,t,if state.turn is .Retiring { .. } { 0 } else { cap },std.sys.Clock.now())
             }
             let .Some(ask) = next else { break }
             // A recovered peer must wait if a queued download took its slot.
@@ -279,23 +290,22 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         }
         if outstanding == 0 {
             quiet = 0
-            if state.retiring {
+            if state.turn is .Retiring { .. } {
                 // Availability can change while outstanding blocks drain.
                 let leave = book.with { mut b =>
                     if covered_after_departure(b,state.bits,b.scaling.draining) { return true }
-                    b.scaling.draining -= 1
+                    retain(mut b,mut state)
                     false
                 }
                 if leave { return .None }
-                state.retiring = false
                 continue
             }
             // Retain a usable connection while other peers work on the final
             // pieces. We may be asked to take over a late block.
             let wait = book.with { mut b =>
-                if b.disk_error || b.done == b.goal { return false }
+                if ended(b) { return false }
                 for i in 0..b.state.len() {
-                    if b.state[i] <= 1 && offered(state.bits,i) { return true }
+                    if wanted(b.state[i]) && offered(state.bits,i) { return true }
                 }
                 false
             }
@@ -358,7 +368,7 @@ priv fn test_block(index: u8, slot: u8, size: u64, fill: u8) -> Vec<u8> {
 }
 
 priv fn test_book(count: u64) -> Book {
-    Book { state: Vec.filled<u8>(count,0), demand: Vec.filled<u8>(count,1), rarity: Vec.filled<u8>(count,1), goal: count*40000 }
+    Book { state: Vec.filled<Piece>(count,MISSING), demand: Vec.filled<u8>(count,1), rarity: Vec.filled<u8>(count,1), goal: count*40000 }
 }
 
 priv fn ask_all(mut b: Book, mut holds: Vec<Hold>, t: Transfer, room: u64, now: u64) -> u64 {
@@ -381,8 +391,8 @@ test "blocks may arrive in any order but unrequested data is rejected" {
     let _ = accept_block(mut b,mut holds,test_block(0,1,BLOCK,2),1)?
     let end = accept_block(mut b,mut holds,test_block(0,0,BLOCK,1),1)?
     let .Some(part) = move end.whole else { assert false; return }
-    assert part.bytes[0] == 1 && part.bytes[BLOCK] == 2 && part.bytes[39999] == 3 && !part.mixed
-    assert holds.is_empty() && b.parts.is_empty() && b.state[0] == 1
+    assert part.bytes[0] == 1 && part.bytes[BLOCK] == 2 && part.bytes[39999] == 3 && part.sources is .One { .. }
+    assert holds.is_empty() && b.parts.is_empty() && b.state[0] == .Verifying { alone: false }
 }
 
 test "a partial piece survives a disconnect and only its missing blocks are requested" {
@@ -395,7 +405,7 @@ test "a partial piece survives a disconnect and only its missing blocks are requ
     let book = Mutex.new(move b)
     release_slots(book,holds)
     let end = Mutex.into_inner(move book)
-    assert end.state == [0,0,0] && end.parts.len() == 1
+    assert end.state == [MISSING,MISSING,MISSING] && end.parts.len() == 1
     // The partial piece comes first, ahead of untouched pieces.
     let again: Vec<Hold> = []
     assert ask_all(mut end,mut again,t,1,0) == 2
@@ -403,7 +413,7 @@ test "a partial piece survives a disconnect and only its missing blocks are requ
     let _ = accept_block(mut end,mut again,test_block(1,0,BLOCK,7),2)?
     let last = accept_block(mut end,mut again,test_block(1,2,7232,7),2)?
     let .Some(part) = move last.whole else { assert false; return }
-    assert part.mixed
+    assert part.sources is .Several
 }
 
 test "idle peers share the last piece and then race for its late blocks" {
@@ -422,11 +432,11 @@ test "idle peers share the last piece and then race for its late blocks" {
     // Never ask the same peer twice.
     assert next_ask(mut b,mut fast,[],t,2,PATIENCE*9).is_none()
     let end = accept_block(mut b,mut fast,test_block(0,0,BLOCK,5),2)?
-    assert end.whole is .Some(part) && !part.mixed
+    assert end.whole is .Some(part) && part.sources is .One { .. }
     // The slow peer's request is cancelled, and it may still answer.
     let answered = settle(mut b,mut slow)
     assert answered.len() == 1 && answered[0].size == BLOCK && slow.is_empty()
-    assert b.state[0] == 1 && b.parts.is_empty()
+    assert b.state[0] == .Verifying { alone: false } && b.parts.is_empty()
 }
 
 test "late blocks wait while whole pieces are missing" {
@@ -437,14 +447,14 @@ test "late blocks wait while whole pieces are missing" {
     assert ask_all(mut b,mut slow,t,1,0) == 3
     // This peer only has the piece that is already taken.
     assert next_ask(mut b,mut limited,[128],t,1,PATIENCE*2).is_none()
-    b.state[1] = 2
+    b.state[1] = .Verified
     assert next_ask(mut b,mut limited,[128],t,1,PATIENCE*2).is_some()
 }
 
 test "a piece that failed with several sources is retried by one peer alone" {
     let t = Transfer { key: 1, path: "", size: 40000, total: 40000 }
     let b = test_book(1)
-    b.suspects.push(0)
+    b.state[0] = .Missing { alone: true }
     let one: Vec<Hold> = []
     let two: Vec<Hold> = []
     assert next_ask(mut b,mut one,[],t,1,0).is_some()
@@ -452,7 +462,7 @@ test "a piece that failed with several sources is retried by one peer alone" {
     let _ = accept_block(mut b,mut one,test_block(0,0,BLOCK,5),1)?
     // If that peer leaves early, its progress is kept for the others.
     release_hold(mut b,one[0])
-    assert b.state[0] == 0 && b.parts[0].got == 1 && b.suspects.is_empty()
+    assert b.state[0] == MISSING && b.parts[0].got == 1
     assert ask_all(mut b,mut two,t,1,0) == 2
 }
 
@@ -464,10 +474,10 @@ test "a dropped racer leaves the other peer's work in place" {
     assert ask_all(mut b,mut slow,t,1,0) == 3
     assert ask_all(mut b,mut fast,t,1,PATIENCE) == 3
     release_hold(mut b,slow[0])
-    assert b.state[0] == 1 && b.parts[0].holders == 1 && b.parts[0].blocks[1].asked == 1
+    assert b.state[0] == .Assigned { alone: false } && b.parts[0].holders == 1 && b.parts[0].blocks[1] is .Asked { count: 1, .. }
     // A request for a part that was since replaced cannot fill the new one.
     release_hold(mut b,fast[0])
-    assert b.state[0] == 0 && b.parts.is_empty()
+    assert b.state[0] == MISSING && b.parts.is_empty()
     let next: Vec<Hold> = []
     assert next_ask(mut b,mut next,[],t,1,0).is_some()
     assert !accept_block(mut b,mut slow,test_block(0,0,BLOCK,5),1)?.fresh

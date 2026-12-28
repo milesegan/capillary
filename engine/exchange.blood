@@ -22,15 +22,15 @@ priv fn announce_verified(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Sessi
 }
 
 // Coalesce fast peers' accounting updates and flush short tails on disconnect.
-priv fn flush_upload(mut state: Session, key: u64, updates: std.sync.Channel<Update>) needs { std.sys.Clock } {
+priv fn flush_upload(mut state: Session, key: u64, updates: std.sync.Channel<Event>) needs { std.sys.Clock } {
     if state.pending_upload == 0 { return }
-    let _ = updates.try_send(Update { key, sent: state.pending_upload, last_upload: now_seconds() })
+    let _ = updates.try_send(.Uploaded { key, bytes: state.pending_upload, at: now_seconds() })
     state.pending_upload = 0
     state.upload_reported = std.sys.Clock.now()
 }
 
 priv fn send_block(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, msg: [u8], data: [u8],
-    key: u64, updates: std.sync.Channel<Update>)
+    key: u64, updates: std.sync.Channel<Event>)
     needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError } {
     let packet = std.bytes.Bytes.new()
     packet.push_byte(7)
@@ -49,7 +49,7 @@ priv fn send_block(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, msg
 // The remote's choke controls our requests independently of its interest
 // in our pieces. Serve requests even while waiting for the first unchoke.
 priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: u8,
-    book: Mutex<Book>, t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>) -> Vec<u8>
+    book: Mutex<Book>, t: Transfer, hashes: [u8], updates: std.sync.Channel<Event>) -> Vec<u8>
     needs { std.sys.Fs, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock }
     fails { PeerError, std.Malformed } {
     // With no download outstanding, process one frame then revisit the
@@ -75,24 +75,28 @@ priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
         let index = word(msg,1)
         let off = word(msg,5)
         let len = word(msg,9)
-        let verified = book.with { mut b => index < b.state.len() && b.state[index] == 2 }
+        let verified = book.with { mut b => index < b.state.len() && b.state[index] is .Verified }
         if !verified || len == 0 || len > 16384 || off+len > wire_length(t,index) { continue }
-        if state.cached_index != index {
+        let known = match state.cache {
+            .Piece { index: at, .. } => at == index
+            .Unreadable { index: at } => at == index
+            .Empty => false
+        }
+        if !known {
             let bytes = std.bytes.Bytes.new()
             // A finished file may have been moved or changed since. That is not
-            // the peer's fault, and publishing reports it. Cache the failure as
-            // an empty piece, so that repeated requests don't read it again.
+            // the peer's fault, and publishing reports it. Remember the failure,
+            // so that repeated requests don't read the file again.
             let whole = read_piece(t,offset_for(t,index),wire_length(t,index),mut bytes) ?? false
-            if !whole || !check_data(t,hashes,index,bytes) { bytes.clear() }
-            state.cached_piece = std.bytes.Bytes.into_vec(move bytes)
-            state.cached_index = index
+            state.cache = if whole && check_data(t,hashes,index,bytes) {
+                .Piece { index, bytes: std.bytes.Bytes.into_vec(move bytes) }
+            } else { .Unreadable { index } }
         }
-        if state.cached_piece.is_empty() { continue }
+        let block = if state.cache is .Piece { bytes, .. } { bytes.slice(off,off+len) } else { continue }
         // Do not charge our own bandwidth limiter to the remote's deadline.
         let before = std.sys.Clock.now()
         pace_upload(t.key,len)?
         started += std.sys.Clock.now()-before
-        let block = state.cached_piece.slice(off,off+len)
         send_block(fd,mut p,mut state,msg,block,t.key,updates)?
     }
     fail std.Malformed { at: 0 }
@@ -111,7 +115,7 @@ test "a peer requests a verified block while our next piece is outstanding" {
         hashes.push_bytes(std.crypto.sha1("def"))
         let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },3,2))
         defer { let _ = Mutex.into_inner(move book) }
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
@@ -140,14 +144,18 @@ test "a peer requests a verified block while our next piece is outstanding" {
         assert receive(remote,mut q,mut peer,1)? == [1]
         assert receive(remote,mut q,mut peer,7)? == [7,0,0,0,0,0,0,0,1,98,99]
         assert receive(remote,mut q,mut peer,4)? == [4,0,0,0,1]
-        let s = Desktop { running: 1, rows: [Update { key: 1 }] }
+        let s = Desktop { rows: [Update { key: 1 }] }
         loop {
             let .Ok(item) = updates.try_recv() else { break }
-            apply(mut s,move item)
+            match move item {
+                .Progress { row } => apply(mut s,move row)
+                .Uploaded { key, bytes, at } => credit_upload(mut s,key,bytes,at)
+                _ => { assert false }
+            }
         }
-        assert s.rows[0].sent == 2 && s.rows[0].done == 6 && !s.rows[0].seeding
-        apply(mut s,Update { key: 1, finished: true, done: 6, total: 6 })
-        assert s.rows[0].sent == 2 && s.rows[0].seeding
+        assert s.rows[0].sent == 2 && s.rows[0].done == 6 && !is_seeding(s.rows[0])
+        apply(mut s,Update { key: 1, stage: .Complete, done: 6, total: 6 })
+        assert s.rows[0].sent == 2 && is_seeding(s.rows[0])
     }
 }
 
@@ -164,7 +172,7 @@ test "a peer that chokes mid-download stays connected and is asked again" {
         hashes.push_bytes(std.crypto.sha1("def"))
         let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },3,2))
         defer { let _ = Mutex.into_inner(move book) }
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
@@ -205,9 +213,9 @@ test "idle peers yield after one frame and unrelated traffic cannot hold a downl
         defer std.sys.Net.close_quiet(move remote)
         let p = watch(fd)?
         defer release(mut p)
-        let book = Mutex.new(Book { state: [1], demand: [1], rarity: [1], goal: 1 })
+        let book = Mutex.new(Book { state: [.Assigned { alone: false }], demand: [1], rarity: [1], goal: 1 })
         defer { let _ = Mutex.into_inner(move book) }
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
         let t = Transfer { key: 1, path: "" }
         let state = Session {}

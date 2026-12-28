@@ -21,18 +21,16 @@ priv fn seed_sync(mut s: Desktop, library: Mutex<Library>) -> bool needs { std.s
     let changed = false
     let now = now_seconds()
     // Settings apply on every keystroke. A half-typed limit must not stop a seed.
-    let editing = s.panel == "settings" || now < s.limit_hold
+    let editing = s.overlay is .Settings || now < s.limit_hold
     for r in mut s.rows {
-        if !r.seeding { continue }
+        if !is_seeding(r) { continue }
         if r.last_upload == 0 { r.last_upload = now }
         if editing { continue }
         let ratio = if r.ratio == 0 { s.prefs.ratio } else { r.ratio }
         if (ratio > 0 && r.sent*100/std.num.max(1,r.total) >= ratio) ||
             (s.prefs.idle > 0 && now > r.last_upload + 60*s.prefs.idle) {
             changed = true
-            r.seeding = false
-            r.status = "Complete"
-            r.upload = 0
+            stop_seeding(mut r)
         }
     }
     library.with { mut lib =>
@@ -44,8 +42,8 @@ priv fn seed_sync(mut s: Desktop, library: Mutex<Library>) -> bool needs { std.s
         lib.rows.clear()
         lib.pending.clear()
         for r in s.rows {
-            if !r.finished && !r.paused && s.prefs.seed && r.omitted.is_empty() { lib.pending.push(r.key) }
-            if r.seeding && r.finished && !r.failed && r.omitted.is_empty() { lib.rows.push(r.clone()) }
+            if can_pause(r) && s.prefs.seed && r.omitted.is_empty() { lib.pending.push(r.key) }
+            if is_seeding(r) && r.omitted.is_empty() { lib.rows.push(r.clone()) }
         }
     }
     changed
@@ -138,7 +136,7 @@ priv fn plain_hello(b: [u8]) -> bool {
 }
 
 // A seed reads by verified piece. No unverified file contents reach a peer.
-priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
+priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Channel<Event>, id: [u8])
     needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
     let p = watch(fd)?
     defer release(mut p)
@@ -169,7 +167,7 @@ priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Chan
 }
 
 priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, lib: Mutex<Library>,
-    updates: std.sync.Channel<Update>, r: Update, path: str, extensions: bool)
+    updates: std.sync.Channel<Event>, r: Update, path: str, extensions: bool)
     needs { std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
     let m = cached(Desktop { file: path.clone() },r)?
     let t = published(r,m)?
@@ -290,12 +288,12 @@ priv fn serve_bound(server: std.os.Fd, lib: Mutex<Library>, seeds: std.sync.Chan
         }
         if std.sys.Poll.wait(mut p,mut events,.Some(300000000))? == 0 { continue }
         let fd = std.sys.Net.accept(server)?
-        queue_seed(seeds,SeedSocket { fd: move fd, key: 0, state: Session {} })
+        queue_seed(seeds,SeedSocket { fd: move fd, origin: .Accepted, state: Session {} })
     }
     if !gateway.is_empty() { nat_map(gateway,port,0) ?? () }
 }
 
-priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
     needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     provide { TransferControl.Unrestricted } {
         // Keep retrying a busy port, but report it once.
@@ -309,7 +307,7 @@ priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Update>, see
                 let result: Option<()> = try serve_library(lib,seeds,port,gateway)
                 if result.is_some() { reported = 0 } else if reported != port {
                     reported = port
-                    let _ = updates.try_send(Update { key: 0, status: "Could not listen on TCP port $port.", failed: true })
+                    let _ = updates.try_send(.Notice { text: "Could not listen on TCP port $port.", failed: true })
                 }
             }
             std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })

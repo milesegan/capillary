@@ -94,8 +94,8 @@ priv fn tracker_row(mut v: ui.View<Action>, key: str, label_txt: str, host: str,
 
 priv fn hour_label(h: u64) -> str { if h < 10 { "0$h:00" } else { "$h:00" } }
 
-priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
-    if s.popover == "bw" {
+priv fn popover_layer(s: Desktop, menu: Menu, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
+    if menu is .Bandwidth {
         pop_shell(mut v, alpha, "bw-pop", s.menu_x, s.menu_y, 396.0, 252.0, PANEL_INSET) { mut v =>
             v.col("bw-content", ui.Box { gap: SECTION_GAP }) { mut v =>
                 v.row("bw-head", ui.Box { align: .Center }) { mut v =>
@@ -122,7 +122,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Pa
                 }
             }
         }
-    } else if s.popover == "tracker" {
+    } else if menu is .Tracker {
         let trackers = tracker_counts(s)
         pop_shell(mut v, alpha, "tracker-pop", s.menu_x, s.menu_y, 268.0, 320.0, MENU_PAD) { mut v =>
             tracker_row(mut v, "tr-all", "All Trackers", "", s.rows.len(), s.tracker_filter.is_empty())
@@ -134,7 +134,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Pa
                 }
             }
         }
-    } else if s.popover == "columns" {
+    } else if menu is .Columns {
         pop_shell(mut v, alpha, "col-pop", s.menu_x, s.menu_y, COLUMN_MENU_W, 124.0, MENU_PAD) { mut v =>
             v.row("cm-head", ui.Box {}.with_pad_xy(ITEM_GAP, 5.0)) { mut v =>
                 v.text("cm-h", "Optional columns", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
@@ -142,7 +142,7 @@ priv fn popover_layer(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Pa
             check_row(mut v, "cm-add", "Added Date", s.show_added, .Command("col-added"))
             check_row(mut v, "cm-tr", "Tracker Host", s.show_tracker, .Command("col-tracker"))
         }
-    } else if s.popover == "context" {
+    } else {
         // Keep a corner at the pointer when the menu would cross a window edge.
         let w: f32 = 224.0
         // Offer only what the selected transfers can do.
@@ -199,7 +199,7 @@ test "bandwidth segments apply every preset independently and keep the popover o
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
             let s = showcase_state("bw")
             let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
@@ -226,7 +226,7 @@ test "bandwidth segments apply every preset independently and keep the popover o
                         })
                         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
                     }
-                    assert s.popover == "bw"
+                    assert menu_open(s,.Bandwidth)
                     if upload { assert s.prefs.up == rates[i] && s.prefs.down == 123 }
                     else { assert s.prefs.down == rates[i] && s.prefs.up == 456 }
                 }

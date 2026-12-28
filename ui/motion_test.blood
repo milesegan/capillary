@@ -59,8 +59,8 @@ test "overlays fade on entry and dismissed toasts leave no active target" {
         let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
         let sh = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-        if layer == "modal" { s.panel = "remove" }
-        if layer == "popover" { s.popover = "columns" }
+        if layer == "modal" { s.overlay = .Remove }
+        if layer == "popover" { s.overlay = .Menu { menu: .Columns } }
         if layer == "toast" { s.hint = "Limit cleared" }
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -88,7 +88,7 @@ test "the first inspector click opens a restored list with no selection and the 
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
             for saved in [true, false] {
                 let s = showcase_state("default")

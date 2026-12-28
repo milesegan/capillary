@@ -194,7 +194,7 @@ pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
 priv fn sync_upload_caps(mut b: Budget, rows: Vec<Update>) {
     let caps = Map.new<u64,u64>()
     for r in rows {
-        if r.seeding || (!r.finished && !r.paused && !r.stopping && !r.cancelling) {
+        if is_seeding(r) || can_pause(r) {
             caps.insert(r.key,r.up_limit)
         }
     }
@@ -269,9 +269,9 @@ test "upload reservations follow live limits across completion and stop" {
         assert Traffic.upload_cap(3) == .Some(1)
         assert Traffic.delay(3,true,16384,1,0,0) == 0
         std.sync.Shared.with_mutex(shared) { mut b =>
-            sync_upload_caps(mut b,[Update { key: 3, up_limit: 1, finished: true, seeding: true }])
+            sync_upload_caps(mut b,[Update { key: 3, stage: .Seeding, up_limit: 1 }])
             assert b.upload_next.contains(3)
-            sync_upload_caps(mut b,[Update { key: 3, up_limit: 2, finished: true, seeding: true }])
+            sync_upload_caps(mut b,[Update { key: 3, stage: .Seeding, up_limit: 2 }])
             assert !b.upload_next.contains(3)
         }
         assert Traffic.upload_cap(3) == .Some(2)

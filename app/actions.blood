@@ -1,21 +1,81 @@
 namespace capillary
 
 priv fn open_torrent_path(mut s: Desktop, move path: str) needs { std.sys.Fs } {
-    s.panel = "open"
+    s.overlay = .TorrentFile
     s.target = s.prefs.folder.clone()
     s.input = move path
-    if (try read_source(s.input)) is .Ok(m) {
-        if !m.info.is_empty() {
-            if (try describe(m.info, m.layers)) is .Ok(plan) {
-                s.metadata = move plan.members
-                if s.metadata.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
-                    s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
-                }
-                s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
-                s.panel = "review"
+    if (try read_source(s.input)) is .Ok(m) && !m.info.is_empty() { begin_review(mut s,m) }
+}
+
+// Stay where we are when the torrent makes no sense.
+priv fn begin_review(mut s: Desktop, m: Magnet) {
+    let .Ok(plan) = try describe(m.info, m.layers) else { return }
+    let files = move plan.members
+    if files.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
+        files.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
+    }
+    s.overlay = .Review { draft: Update { key: 0, link: m.uri.clone(), total: plan.total }, files: move files }
+}
+
+priv fn choose_file(mut s: Desktop, index: u64, choice: FileChoice) {
+    match std.mem.replace(mut s.overlay,.None) {
+        .Review { draft, files } => {
+            let r = move draft
+            edit_selection(mut r,index,files,choice)
+            s.overlay = .Review { draft: move r, files: move files }
+        }
+        other => {
+            s.overlay = move other
+            if dialog_open(s) { return }
+            if chosen(s) is .Some(i) && (is_paused(s.rows[i]) || is_failed(s.rows[i])) {
+                edit_selection(mut s.rows[i],index,s.metadata,choice)
             }
         }
     }
+}
+
+// Select every file, or only the first that is not empty.
+priv fn choose_files(mut s: Desktop, optional: bool) {
+    match std.mem.replace(mut s.overlay,.None) {
+        .Review { draft, files } => {
+            let r = move draft
+            r.omitted.clear()
+            if !optional {
+                let first: Option<u64> = for i in 0..files.len() {
+                    if !files[i].padding && files[i].length > 0 { break .Some(i) }
+                } else { .None }
+                let high: Vec<u64> = []
+                if first is .Some(kept) {
+                    if r.priority.contains(kept) { high.push(kept) }
+                    for i in kept+1..files.len() { if !files[i].padding && files[i].length > 0 { r.omitted.push(i) } }
+                }
+                r.priority = move high
+            }
+            s.overlay = .Review { draft: move r, files: move files }
+        }
+        other => { s.overlay = move other }
+    }
+}
+
+priv fn stop_seeding(mut r: Update) {
+    r.stage = .Complete
+    r.status = "Complete"
+    r.upload = 0
+}
+
+priv fn start_seeding(mut s: Desktop, i: u64) needs { std.sys.Fs } {
+    if !s.rows[i].omitted.is_empty() { s.hint = "Only complete transfers can be seeded."; return }
+    let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; return }
+    if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; return }
+    s.rows[i].stage = .Seeding
+    s.rows[i].status = "Seeding"
+    s.rows[i].last_upload = 0
+    s.rows[i].upload = 0
+}
+
+// A new selection invalidates what these two are about.
+priv fn close_for_selection(mut s: Desktop) {
+    if s.overlay is .Remove || s.overlay is .Menu { .. } { s.overlay = .None }
 }
 
 priv fn toast(mut s: Desktop, msg: str) {
@@ -29,29 +89,29 @@ priv fn notify(mut s: Desktop, msg: str) {
     toast(mut s, msg)
 }
 
-priv fn handle_ui(mut s: Desktop, move action: Action, mut cmds: ui.Cmds<Action>, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
+priv fn handle_ui(mut s: Desktop, move action: Action, mut cmds: ui.Cmds<Action>, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    let opening = s.panel != "new"
+    let opening = !(s.overlay is .Magnet)
     let focus = action is .Command("focus-magnet")
     let clear_search = action is .Command("clear-search")
     if !focus { act(mut s, move action, jobs, live) }
     if clear_search {
         cmds.focus(ui.key("root").child("deck-app").child("filter-bar").child("search-wrap").child("search"))
     }
-    if s.panel == "new" && (opening || focus) { cmds.focus(magnet_input_id()) }
+    if s.overlay is .Magnet && (opening || focus) { cmds.focus(magnet_input_id()) }
 }
 
-priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>)
+priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
     if s.locked && !(action is .WindowDrag) { return }
-    if !s.panel.is_empty() && (action is .Nav || action is .QuickToggle) { return }
-    if s.panel == "review" && action is .Select { return }
-    if s.panel == "remove" && action is .Select { s.panel = "" }
+    if dialog_open(s) && (action is .Nav || action is .QuickToggle) { return }
+    if s.overlay is .Review { .. } && action is .Select { return }
+    if s.overlay is .Remove && action is .Select { s.overlay = .None }
     match move action {
         .WindowDrag(kind) => { drag_window(mut s, kind); return },
-        .Search(query) => { s.query = move query; s.selected.clear(); s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
-        .Filter(index) => { s.filter = index; s.selected.clear(); s.popover = ""; if s.panel == "remove" { s.panel = "" }; return },
-        .Tracker(host) => { s.tracker_filter = move host; s.popover = ""; s.selected.clear(); return },
+        .Search(query) => { s.query = move query; s.selected.clear(); close_for_selection(mut s); return },
+        .Filter(index) => { s.filter = index; s.selected.clear(); close_for_selection(mut s); return },
+        .Tracker(host) => { s.tracker_filter = move host; close_menu(mut s); s.selected.clear(); return },
         .Sort(col) => {
             if s.sort == col { s.reverse = !s.reverse } else { s.sort = col; s.reverse = false }
             save_prefs(mut s)
@@ -60,14 +120,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         .Tab(index) => { s.tab = index; s.inspect = true; save_prefs(mut s); return },
         .SettingsTab(index) => { s.settings_tab = index; return },
         .FilePriority { index, choice } => {
-            if index >= s.metadata.len() || s.metadata[index].padding { return }
-            if s.panel == "review" {
-                edit_selection(mut s.draft, index, s.metadata, choice)
-            } else if s.panel.is_empty() && chosen(s) is .Some(i) {
-                if s.rows[i].paused || s.rows[i].failed {
-                    edit_selection(mut s.rows[i], index, s.metadata, choice)
-                }
-            }
+            choose_file(mut s,index,choice)
             return
         },
         .SetCap { upload, rate } => {
@@ -78,49 +131,24 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             return
         },
         .QuickToggle(key) => {
-            s.popover = ""
+            close_menu(mut s)
             s.hint = ""
             for i in 0..s.rows.len() {
                 if s.rows[i].key != key { continue }
-                if s.rows[i].finished && !s.rows[i].failed {
-                    if s.rows[i].seeding {
-                        s.rows[i].seeding = false
-                        s.rows[i].status = "Complete"
-                        s.rows[i].upload = 0
-                    } else if !s.rows[i].omitted.is_empty() {
-                        s.hint = "Only complete transfers can be seeded."
-                    } else {
-                        let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; break }
-                        if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; break }
-                        s.rows[i].seeding = true
-                        s.rows[i].status = "Seeding"
-                        s.rows[i].last_upload = 0
-                    }
-                } else if (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
-                    enqueue(mut s, i, jobs, live)
-                } else if !s.rows[i].stopping && !s.rows[i].cancelling {
-                    pause(mut s, live, key)
-                }
+                if is_seeding(s.rows[i]) { stop_seeding(mut s.rows[i]) }
+                else if is_fetched(s.rows[i]) { start_seeding(mut s, i) }
+                else if can_resume(s.rows[i]) { enqueue(mut s, i, jobs, live) }
+                else if can_pause(s.rows[i]) { pause(mut s, live, key) }
                 break
             }
             if !s.hint.is_empty() { s.toast_until = std.num.max(1, s.now_sec) + 4 }
             save(mut s)
             return
         },
-        .HeaderMenu { x, y } => {
-            s.menu_x = x
-            s.menu_y = y
-            s.popover = if s.popover == "columns" { "" } else { "columns" }
-            return
-        },
-        .OpenPopover { name, x, y } => {
-            s.menu_x = x
-            s.menu_y = y
-            s.popover = if s.popover == name { "" } else { move name }
-            return
-        },
+        .HeaderMenu { x, y } => { toggle_menu(mut s,.Columns,x,y); return },
+        .OpenMenu { menu, x, y } => { toggle_menu(mut s,menu,x,y); return },
         .Nav { delta, extend } => {
-            s.popover = ""
+            close_menu(mut s)
             let list = visible(s)
             if list.is_empty() { return }
             let cur: i64 = -1
@@ -178,12 +206,12 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                 }
                 s.anchor = token.clone()
             }
-            s.popover = if context { "context" } else { "" }
+            if !dialog_open(s) { s.overlay = if context { .Menu { menu: .Context } } else { .None } }
             load_details(mut s)
             if clicks >= 2 && !context {
                 if chosen(s) is .Some(ci) {
                     let r = s.rows[ci]
-                    if r.finished && !r.failed && r.name.starts_with("/") { finder(r.name, true) }
+                    if is_fetched(r) && r.name.starts_with("/") { finder(r.name, true) }
                     else { s.inspect = true }
                 }
             }
@@ -207,15 +235,13 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                 toast(mut s, "Choose an existing destination folder.")
                 return
             }
-            if !m.info.is_empty() && s.panel == "review" && s.draft.link != m.uri { s.panel = "open"; toast(mut s, "Torrent file changed. Review files again."); return }
-            if !m.info.is_empty() && s.panel != "review" {
-                let .Ok(plan) = try describe(m.info, m.layers) else { return }
-                s.metadata = move plan.members
-                if s.metadata.is_empty() && (try binary(m.info, "name")) is .Ok(name) {
-                    s.metadata.push(Member { relative: std.text.from_utf8_slice(name) ?? "Torrent", length: plan.total })
-                }
-                s.draft = Update { key: 0, link: m.uri.clone(), total: plan.total }
-                s.panel = "review"
+            let reviewed = if s.overlay is .Review { draft, .. } { draft.clone() } else {
+                if !m.info.is_empty() { begin_review(mut s,m); return }
+                Update { key: 0 }
+            }
+            if !m.info.is_empty() && reviewed.link != m.uri {
+                s.overlay = .TorrentFile
+                toast(mut s, "Torrent file changed. Review files again.")
                 return
             }
             for r in s.rows {
@@ -238,16 +264,15 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                     return
                 }
                 row.source = source.clone()
-                row.omitted = s.draft.omitted.clone()
-                row.priority = s.draft.priority.clone()
+                row.omitted = reviewed.omitted.clone()
+                row.priority = reviewed.priority.clone()
                 if (try binary(m.info, "name")) is .Ok(name) { row.name = std.text.from_utf8_slice(name) ?? "Torrent" }
             }
             s.rows.push(move row)
             s.selected = [s.rows[index].token.clone()]
             s.anchor = s.rows[index].token.clone()
             s.metadata.clear()
-            s.panel = ""
-            s.popover = ""
+            s.overlay = .None
             s.filter = 0
             s.tracker_filter = ""
             s.query = ""
@@ -258,7 +283,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         .Pause(key) => pause(mut s, live, key),
         .Resume(key) => {
             for i in 0..s.rows.len() {
-                if s.rows[i].key == key && (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
+                if s.rows[i].key == key && can_resume(s.rows[i]) {
                     enqueue(mut s, i, jobs, live)
                     break
                 }
@@ -296,10 +321,10 @@ priv fn change_setting(mut s: Desktop, key: str, value: str) {
     }
 }
 
-priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, bool>>>) needs { Cocoa, std.sys.Fs } {
-    if op == "confirm" && s.panel != "remove" { return }
-    if op == "close" && !s.popover.is_empty() { s.popover = ""; return }
-    s.popover = ""
+priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>) needs { Cocoa, std.sys.Fs } {
+    if op == "confirm" && !(s.overlay is .Remove) { return }
+    if op == "close" && s.overlay is .Menu { .. } { s.overlay = .None; return }
+    close_menu(mut s)
     s.hint = ""
     if op == "choose-files" { s.choose_files = !s.choose_files; return }
     if op == "expand-deck" { s.deck_expanded = !s.deck_expanded; return }
@@ -315,30 +340,12 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "clear-search" { s.query = ""; return }
     if op == "clear-filters" { s.query = ""; s.filter = 0; s.tracker_filter = ""; return }
     if op == "clear-toast" { s.hint = ""; s.toast_until = 0; return }
-    if op == "review-all" {
-        s.draft.omitted.clear()
-        return
-    }
-    if op == "review-skip" {
-        s.draft.omitted.clear()
-        let kept = false
-        let high: Vec<u64> = []
-        for i in 0..s.metadata.len() {
-            if !s.metadata[i].padding && s.metadata[i].length > 0 {
-                if !kept {
-                    kept = true
-                    if s.draft.priority.contains(i) { high.push(i) }
-                } else { s.draft.omitted.push(i) }
-            }
-        }
-        s.draft.priority = move high
-        return
-    }
+    if op == "review-all" || op == "review-skip" { choose_files(mut s,op == "review-all"); return }
     if op == "space" {
         if s.selected.is_empty() { return }
         let any_active = false
         for r in s.rows {
-            if s.selected.contains(r.token) && ((!r.finished && !r.paused) || r.seeding) { any_active = true }
+            if s.selected.contains(r.token) && (can_pause(r) || is_seeding(r)) { any_active = true }
         }
         command(mut s, if any_active { "pause" } else { "start" }, jobs, live)
         return
@@ -367,9 +374,9 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         if s.selected.len() != 1 { s.hint = "Select one transfer."; return }
         let .Some(i) = chosen(s) else { s.hint = "Select one finished transfer."; return }
         let r = s.rows[i].clone()
-        if !r.finished || r.failed || !r.name.starts_with("/") { s.hint = "Finish the download first."; return }
+        if !is_fetched(r) || !r.name.starts_with("/") { s.hint = "Finish the download first."; return }
         if op == "reveal" { finder(r.name, true); return }
-        if r.seeding { s.hint = "Stop seeding before moving files."; return }
+        if is_seeding(r) { s.hint = "Stop seeding before moving files."; return }
         let folder = choose(true)
         if folder.is_empty() { return }
         let path = std.path.join(folder, title(r))
@@ -380,7 +387,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     }
     if op == "save" {
         if !s.prefs.folder.starts_with("/") || !directory_exists(s.prefs.folder) { s.hint = "Choose an existing download folder."; return }
-        s.panel = ""
+        s.overlay = .None
         return
     }
     if op == "seed" { s.prefs.seed = !s.prefs.seed; return }
@@ -390,34 +397,19 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "menu-bar" { s.prefs.menu_bar = !s.prefs.menu_bar; return }
     if op == "auto-update" { s.prefs.auto_update = !s.prefs.auto_update; return }
     if op == "check-update" {
-        if s.updater.phase != "checking" && s.updater.phase != "installing" {
-            s.updater.phase = "checking"
-            s.updater.error = ""
-            s.updater.request_check = true
-            s.updater.request_manual = true
-            notify(mut s, "Checking for updates…")
-        }
+        if request_update(mut s.updater,.Check { manual: true }) { notify(mut s, "Checking for updates…") }
         return
     }
-    if op == "about" {
-        // These dialogs hold a draft that switching would lose.
-        if s.panel == "new" || s.panel == "open" || s.panel == "review" { s.hint = "Finish or cancel this dialog first."; return }
-        s.popover = ""
-        s.panel = "about"
+    if drafting(s) && (op == "about" || op == "open-update" || op == "new" || op == "settings") {
+        s.hint = "Finish or cancel this dialog first."
         return
     }
+    if op == "about" { s.overlay = .About; return }
     if op == "open-update" {
-        if !s.updater.available_version.is_empty() { s.panel = "update" }
+        if s.updater.release.is_some() { s.overlay = .Release }
         return
     }
-    if op == "install-update" {
-        if s.updater.phase != "installing" && !s.updater.available_version.is_empty() {
-            s.updater.phase = "installing"
-            s.updater.error = ""
-            s.updater.request_install = true
-        }
-        return
-    }
+    if op == "install-update" { let _ = request_update(mut s.updater,.Install); return }
     if op.starts_with("folder:") {
         let path = op[7..].clone()
         if s.collapsed.contains(path) {
@@ -426,10 +418,8 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         return
     }
     if op == "close" {
-        if !s.panel.is_empty() {
-            let was_review = s.panel == "review"
-            s.panel = ""
-            if was_review { s.metadata.clear() }
+        if dialog_open(s) {
+            s.overlay = .None
             if s.inspect { load_details(mut s) }
             return
         }
@@ -445,7 +435,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "density-dense" { s.prefs.compact = true; return }
     if op == "density-std" { s.prefs.compact = false; return }
     if op == "inspect" {
-        if s.panel == "review" { return }
+        if s.overlay is .Review { .. } { return }
         if inspector_visible(s) {
             s.inspect = false
             return
@@ -461,19 +451,20 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         return
     }
     if op == "all" {
-        if s.panel == "remove" { s.panel = "" }
+        close_for_selection(mut s)
         s.selected.clear()
         for index in visible(s) { s.selected.push(s.rows[index].token.clone()) }
-        if s.panel != "review" { load_details(mut s) }
+        load_details(mut s)
         return
     }
-    if op == "new" || op == "settings" { s.panel = op.clone(); s.target = s.prefs.folder.clone(); s.input = ""; return }
+    if op == "new" { open_magnet(mut s,""); return }
+    if op == "settings" { s.overlay = .Settings; return }
     if s.selected.is_empty() { s.hint = "Select a transfer first."; return }
     if op == "first" || op == "last" {
         let waiting = std.sync.Shared.with_mutex(live) { mut entries =>
             let queued: Vec<u64> = []
             for i in 0..s.rows.len() {
-                if !(entries.get(s.rows[i].key) ?? true) { queued.push(i) }
+                if (entries.get(s.rows[i].key) ?? .Running) is .Queued { queued.push(i) }
             }
             let has = false
             for j in queued { if s.selected.contains(s.rows[j].token) { has = true } }
@@ -486,46 +477,36 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         for selected in [op == "first", op == "last"] {
             for index in waiting {
                 if s.selected.contains(s.rows[index].token) == selected {
-                    s.running -= 1
                     enqueue(mut s, index, jobs, live)
                 }
             }
         }
         return
     }
-    if op == "remove" { s.panel = "remove"; return }
+    if op == "remove" { s.overlay = .Remove; return }
     let i = s.rows.len()
     while i > 0 {
         i -= 1
         if !s.selected.contains(s.rows[i].token) { continue }
         let key = s.rows[i].key
-        if op == "verify" && s.rows[i].finished && !s.rows[i].failed {
+        if op == "verify" && is_fetched(s.rows[i]) {
             let _ = jobs.try_send(Job { key: 0, cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
             notify(mut s, "Verification queued.")
         }
-        let flip = op == "toggle-seed" || (op == "seed-start" && !s.rows[i].seeding) || (op == "seed-stop" && s.rows[i].seeding)
-        if flip && s.rows[i].finished && !s.rows[i].failed {
-            if !s.rows[i].omitted.is_empty() { s.hint = "Only complete transfers can be seeded."; continue }
-            if !s.rows[i].seeding {
-                let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; continue }
-                if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; continue }
-            }
-            s.rows[i].seeding = !s.rows[i].seeding
-            s.rows[i].status = if s.rows[i].seeding { "Seeding" } else { "Complete" }
-            s.rows[i].last_upload = 0
-            s.rows[i].upload = 0
-        }
-        if op == "pause" && s.rows[i].seeding { s.rows[i].seeding = false; s.rows[i].status = "Complete"; s.rows[i].upload = 0 }
-        if op == "pause" { pause(mut s, live, key) }
-        if op == "start" && (s.rows[i].paused || s.rows[i].failed) && !s.rows[i].stopping {
+        if is_seeding(s.rows[i]) {
+            if op == "toggle-seed" || op == "seed-stop" || op == "pause" { stop_seeding(mut s.rows[i]) }
+        } else if is_fetched(s.rows[i]) {
+            if op == "toggle-seed" || op == "seed-start" { start_seeding(mut s, i) }
+        } else if op == "pause" { pause(mut s, live, key) }
+        if op == "start" && can_resume(s.rows[i]) {
             enqueue(mut s, i, jobs, live)
         }
         if op == "confirm" {
-            if s.rows[i].finished && !s.rows[i].failed { remove_cache(s, i); let _ = s.rows.try_remove(i) }
+            if is_fetched(s.rows[i]) { remove_cache(s, i); let _ = s.rows.try_remove(i) }
             else { cancel(mut s, live, key) }
         }
     }
-    if op == "confirm" { s.panel = ""; s.selected.clear() }
+    if op == "confirm" { s.overlay = .None; s.selected.clear() }
 }
 
 priv fn directory_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -534,6 +515,7 @@ priv fn directory_exists(path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn edit_selection(mut r: Update, index: u64, files: Vec<Member>, choice: FileChoice) {
+    if index >= files.len() || files[index].padding { return }
     let next = if choice is .Cycle {
         if r.omitted.contains(index) { FileChoice.Normal }
         else if r.priority.contains(index) { FileChoice.Skip }
@@ -568,14 +550,14 @@ test "range selection, navigation, bandwidth presets, and quick-toggle metadata 
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             let s = Desktop {
                 now_sec: 1000,
                 sort: 1,
                 rows: [
-                    Update { key: 1, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Alpha.iso", finished: true, done: 10, total: 10 },
-                    Update { key: 2, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "Beta.iso", paused: true },
-                    Update { key: 3, token: "cccccccccccccccccccccccccccccccc", name: "Gamma.iso", paused: true },
+                    Update { key: 1, stage: .Complete, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Alpha.iso", done: 10, total: 10 },
+                    Update { key: 2, stage: .Paused, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", name: "Beta.iso" },
+                    Update { key: 3, stage: .Paused, token: "cccccccccccccccccccccccccccccccc", name: "Gamma.iso" },
                 ],
             }
             act(mut s, .Select { token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", extend: false, range: false, context: false, x: 10.0, y: 10.0, clicks: 1 }, jobs, live)
@@ -588,8 +570,34 @@ test "range selection, navigation, bandwidth presets, and quick-toggle metadata 
             assert s.prefs.down == 5120 && s.toast_until == 1004
             // QuickToggle on finished row without cached metadata must refuse seeding instead of corrupting state
             act(mut s, .QuickToggle(1), jobs, live)
-            assert !s.rows[0].seeding && !s.hint.is_empty()
+            assert !is_seeding(s.rows[0]) && !s.hint.is_empty()
             std.sync.Shared.release_mutex(move live)
+        }
+    }
+}
+
+test "a dialog replaces an open menu and drafts are not replaced" {
+    provide { TestHost, Cocoa } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            // A magnet link can arrive from another app while a menu is open.
+            let s = Desktop { file: "list" }
+            toggle_menu(mut s,.Tracker,1.0,1.0)
+            open_magnet(mut s,"magnet:x")
+            act(mut s, .Command("close"), jobs, live)
+            assert s.overlay is .None
+            s.updater.release = .Some(Release { version: "9.0.0" })
+            for op in ["about", "settings", "new", "open-update"] {
+                let r = Desktop { file: "list", updater: s.updater.clone(),
+                    overlay: .Review { draft: Update { key: 0, omitted: [1] }, files: [] } }
+                act(mut r, .Command(op.clone()), jobs, live)
+                assert r.overlay is .Review { draft, .. } && draft.omitted == [1] && !r.hint.is_empty()
+                toggle_menu(mut r,.Tracker,1.0,1.0)
+                assert dialog_open(r)
+            }
         }
     }
 }

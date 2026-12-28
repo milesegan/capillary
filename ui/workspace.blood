@@ -21,17 +21,17 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
         vrule(mut v, "bsep", .Fixed(18.0))
 
         // Clickable Live Throughput Pill -> Bandwidth Popover
-        let bw_open = s.popover == "bw"
+        let bw_open = menu_open(s,.Bandwidth)
         let bw_st = ui.Style {
             bg: .Some(rgb(if bw_open { SURFACE } else { BG })), hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(SURFACE_HOVER)),
             border: .Some(rgb(if bw_open { BLUE } else { BORDER })), border_w: 1.0
         }
         let rates = "Down ${rate_full(total_down)}, up ${rate_full(total_up)}${if capped { ", capped" } else { "" }}"
-        dropdown_btn(mut v, "bw-pill", Dropdown { popover: "bw", label: "Bandwidth limits", value: rates, near_x: 190.0, near_y: 40.0 }, bw_st) { mut v =>
+        dropdown_btn(mut v, "bw-pill", Dropdown { menu: .Bandwidth, label: "Bandwidth limits", value: rates, near_x: 190.0, near_y: 40.0 }, bw_st) { mut v =>
             v.text("tdown", "↓ ${rate_full(total_down)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)))
             v.text("tdot", "·", v.style(font(13.0, ui.FACE_REGULAR, INK4)))
             v.text("tup", "↑ ${rate_full(total_up)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, GREEN, .Left)))
-            if v.width() >= 1024.0 || (s.updater.available_version.is_empty() && s.updater.phase != "installing") {
+            if v.width() >= 1024.0 || s.updater.release.is_none() {
                 dual_sparkline(mut v, "top-spark", s.down_history, s.up_history, 68.0, 16.0)
             }
             if capped {
@@ -47,16 +47,16 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
         toolbar_drag(mut v)
 
         // Update badge when a signed release is available or installing
-        if s.updater.phase == "installing" {
+        if s.updater.phase is .Installing {
             pill_btn(mut v, "upd-pill", "Updating…", .Hug, CONTROL_H, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
-        } else if !s.updater.available_version.is_empty() {
-            pill_btn(mut v, "upd-pill", "↑ v${s.updater.available_version}", .Hug, CONTROL_H, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
+        } else if s.updater.release is .Some(release) {
+            pill_btn(mut v, "upd-pill", "↑ v${release.version}", .Hug, CONTROL_H, BLUE_SOFT, BLUE, BLUE, .Command("open-update"))
         }
 
         // Primary & secondary controls
         icon_btn(mut v, "new", "plus", "Add Magnet…", false, ROSE_FILL, ROSE_HOVER, ROSE_INK, .Command("new"))
         pill_btn(mut v, "open", "Open…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("open"))
-        let set_on = s.panel == "settings"
+        let set_on = s.overlay is .Settings
         icon_btn(mut v, "settings-btn", "gearshape", "Settings", true, if set_on { SEG_SEL } else { SURFACE }, SURFACE_HOVER, if set_on { INK1 } else { INK2 }, .Command("settings"))
         let inspecting = inspector_visible(s)
         icon_btn(mut v, "inspect", "rectangle.bottomthird.inset.filled", "Toggle Inspector", true, if inspecting { ROW_SEL } else { SURFACE }, SURFACE_HOVER, if inspecting { BLUE } else { INK2 }, .Command("inspect"))
@@ -104,7 +104,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         }
 
         // Tracker filter popover trigger (anchored to trigger's actual x)
-        let tr_open = s.popover == "tracker"
+        let tr_open = menu_open(s,.Tracker)
         let tr_on = !s.tracker_filter.is_empty()
         let tr_label = if tr_on { short_tracker(s.tracker_filter) } else { "All Trackers" }
         let tr_st = ui.Style {
@@ -113,7 +113,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
             border: .Some(rgb(if tr_on || tr_open { BLUE } else { BORDER_STRONG })), border_w: 1.0
         }
         let near_x = v.width() * 0.48
-        dropdown_btn(mut v, "tracker-pop", Dropdown { popover: "tracker", label: "Tracker filter", value: tr_label.clone(), near_x, near_y: 85.0 }, tr_st) { mut v =>
+        dropdown_btn(mut v, "tracker-pop", Dropdown { menu: .Tracker, label: "Tracker filter", value: tr_label.clone(), near_x, near_y: 85.0 }, tr_st) { mut v =>
             v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if v.width() < 1000.0 { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
             icon(mut v, if tr_open { "chevron.up" } else { "chevron.down" }, ICON_SMALL, if tr_on { BLUE } else { INK2 })
         }
@@ -301,17 +301,17 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
     let stalled = is_stalled(row)
     let live_down = row.rate > 0
     let live_up = row.upload > 0
-    let done_mode = row.finished && !row.failed
-    let quiet = done_mode && !row.seeding
+    let done_mode = is_fetched(row)
+    let quiet = done_mode && !is_seeding(row)
     let row_h = if s.prefs.compact { 28.0f32 } else { 42.0f32 }
 
     let bg_st = if sel { rs.row_sel } else if pos % 2 == 1 { rs.row_alt } else { rs.row_plain }
     let rail_st = if sel { rs.rail_sel } else { rs.rail_clear }
-    let dot_st = if quiet { rs.dot_quiet } else if row.failed || stalled { rs.dot_amber } else if live_down { rs.dot_rose } else if row.seeding || live_up { rs.dot_green } else { rs.dot_muted }
-    let name_st = if sel { rs.name_sel } else if live_down || live_up || row.failed || stalled { rs.name_active } else { rs.name_idle }
+    let dot_st = if quiet { rs.dot_quiet } else if is_failed(row) || stalled { rs.dot_amber } else if live_down { rs.dot_rose } else if is_seeding(row) || live_up { rs.dot_green } else { rs.dot_muted }
+    let name_st = if sel { rs.name_sel } else if live_down || live_up || is_failed(row) || stalled { rs.name_active } else { rs.name_idle }
 
-    let can_toggle = !row.stopping && !row.cancelling && (!row.finished || row.failed || row.seeding)
-    let is_play = row.paused || row.failed
+    let can_toggle = !is_stopping(row) && !(row.stage is .Complete)
+    let is_play = is_paused(row) || is_failed(row)
 
     v.col_ix(row.key, ui.Box { gap: 0.0 }) { mut v =>
         v.row("row", ui.Box { h: .Fixed(row_h), align: .Center, gap: cols.gap, style: bg_st, pad: ui.Insets { left: 0.0, right: PANEL_INSET, top: 0.0, bottom: 0.0 } }) { mut v =>
@@ -326,7 +326,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                 v.stack("qtoggle", ui.Box { w: .Fixed(32.0), h: .Fixed(row_h) }) { mut v =>
                     let over = v.is_hovered(v.scope_id())
                     // Screen readers take the control's name from its text, so keep one that is not drawn.
-                    if can_toggle { v.text("name", if is_play { "Resume" } else if row.seeding { "Stop Seeding" } else { "Pause" }, rs.name_hidden) }
+                    if can_toggle { v.text("name", if is_play { "Resume" } else if is_seeding(row) { "Stop Seeding" } else { "Pause" }, rs.name_hidden) }
                     v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
                         if reveal {
                             let highlight = if over { rs.quick_btn } else { ui.StyleId.none() }
@@ -344,7 +344,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                 if s.prefs.compact {
                     v.row("dense-name", ui.Box { w: .Fill, align: .Center, gap: ITEM_GAP }) { mut v =>
                         v.text_box("title", title(row), .Fill, .Fixed(LINE_H), name_st)
-                        if row.failed {
+                        if is_failed(row) {
                             v.row("err-b", ui.Box { w: .Hug, h: .Fixed(BADGE_H), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("err-t", if cols.narrow || row.status.len() > 24 { "Error" } else { row.status }, rs.badge_amber_txt)
                             }
@@ -352,7 +352,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                             v.row("stl-b", ui.Box { w: .Hug, h: .Fixed(BADGE_H), align: .Center, style: rs.badge_amber_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("stl-t", "Stalled", rs.badge_amber_txt)
                             }
-                        } else if row.paused {
+                        } else if is_paused(row) {
                             v.row("pau-b", ui.Box { w: .Hug, h: .Fixed(BADGE_H), align: .Center, style: rs.badge_muted_bg }.with_pad_xy(6.0, 0.0)) { mut v =>
                                 v.text("pau-t", "Paused", rs.badge_muted_txt)
                             }
@@ -363,7 +363,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                 } else {
                     v.col("std-name", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                         v.text_box("title", title(row), .Fill, .Fixed(LINE_H), name_st)
-                        v.text_box("sub", row.status, .Fill, .Fixed(LINE_H_SMALL), if row.failed || stalled { rs.meta_left_amber } else { rs.meta_left_ink3 })
+                        v.text_box("sub", row.status, .Fill, .Fixed(LINE_H_SMALL), if is_failed(row) || stalled { rs.meta_left_amber } else { rs.meta_left_ink3 })
                     }
                 }
             }
@@ -379,7 +379,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                 let bar_w = cols.progress - ITEM_GAP - cols.reading
                 let pct = if done_mode { 100u64 } else if row.total == 0 { 0u64 } else { std.num.min(100, row.done * 100 / row.total) }
                 let fill_w = bar_w * pct.to_f64().to_f32() / 100.0
-                let p_st = if live_down { rs.tnum_ink1_med } else if row.paused || quiet { rs.tnum_ink3 } else { rs.tnum_ink2 }
+                let p_st = if live_down { rs.tnum_ink1_med } else if is_paused(row) || quiet { rs.tnum_ink3 } else { rs.tnum_ink2 }
                 v.row("ptrack", ui.Box { w: .Fixed(bar_w), h: .Fixed(5.0), style: if sel { rs.track_sel } else if stalled { rs.track_stalled } else { rs.track } }) { mut v =>
                     v.rect("pfill", ui.Box { w: .Fixed(fill_w), h: .Fill, style: fill_st })
                     if Palette.motion() { v.spring_size() }
@@ -398,7 +398,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
             v.text_box("up", rate_short(row.upload), .Fixed(cols.up), .Fixed(LINE_H), if live_up { rs.tnum_green_med } else { rs.tnum_ink4 })
 
             // Ratio
-            let r_st = if row.sent == 0 { rs.tnum_ink4 } else if live_up { rs.tnum_ink1_med } else if quiet || row.paused { rs.tnum_ink3 } else { rs.tnum_ink2 }
+            let r_st = if row.sent == 0 { rs.tnum_ink4 } else if live_up { rs.tnum_ink1_med } else if quiet || is_paused(row) { rs.tnum_ink3 } else { rs.tnum_ink2 }
             v.text_box("ratio", if row.sent == 0 { "—" } else { ratio_text(row.sent, row.done) }, .Fixed(cols.ratio), .Fixed(LINE_H), r_st)
 
             // Peers: connected/discovered
@@ -542,13 +542,12 @@ priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         }
 
         // Layer 1: Floating Popovers (Bandwidth, Tracker, Context Menu, Columns)
-        let show_pop = !s.popover.is_empty() && s.panel.is_empty()
-        let pop_alpha = overlay_opacity(mut v, "popover-opacity", show_pop)
-        if show_pop { popover_layer(s, mut v, pop_alpha) }
+        let pop_alpha = overlay_opacity(mut v, "popover-opacity", s.overlay is .Menu { .. })
+        if s.overlay is .Menu { menu } { popover_layer(s, menu, mut v, pop_alpha) }
 
         // Layer 2: Centered Overlay Modals (Add Magnet, Review Files, Remove, Settings)
-        let modal_alpha = overlay_opacity(mut v, "modal-opacity", !s.panel.is_empty())
-        if !s.panel.is_empty() { dialog(s, mut v, modal_alpha) }
+        let modal_alpha = overlay_opacity(mut v, "modal-opacity", dialog_open(s))
+        if dialog_open(s) { dialog(s, mut v, modal_alpha) }
 
         // Layer 3: Non-Disruptive Floating Toast Pill
         toast_layer(s, mut v)
@@ -557,12 +556,12 @@ priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     let cmd = ui.Mods { cmd: true }
     let shift = ui.Mods { shift: true }
     v.key(.Escape, ui.Mods {}, .Command("close"))
-    if s.panel.is_empty() {
+    if !dialog_open(s) {
         v.key(.Char(110), cmd, .Command("new"))
         v.key(.Char(111), cmd, .Command("open"))
         v.key(.Char(105), cmd, .Command("inspect"))
         v.key(.Char(44), cmd, .Command("settings"))
-        if s.popover.is_empty() {
+        if s.overlay is .None {
             v.key(.Char(97), cmd, .Command("all"))
             v.key(.Char(112), cmd, .Command("space"))
             v.key(.Up, ui.Mods {}, .Nav { delta: -1, extend: false })
@@ -589,10 +588,7 @@ test "Telemetry Deck renders cleanly across 200 rows, themes, popovers, modals, 
             upload: if i % 8 == 1 { 512 } else { 0 },
             sent: 250000,
             peers: if !fin && i < 6 { 3 } else { 0 },
-            finished: fin,
-            seeding: i % 8 == 1,
-            paused: i % 10 == 4,
-            failed: i % 25 == 8,
+            stage: if i % 25 == 8 { .Failed } else if i % 10 == 4 { .Paused } else if i % 8 == 1 { .Seeding } else if fin { .Complete } else { .Downloading },
             added: 99000 - i * 60,
             history: [100, 400, 1200, 900, 2000],
         })
@@ -612,14 +608,16 @@ test "Telemetry Deck renders cleanly across 200 rows, themes, popovers, modals, 
     }
     s.selected.push(s.rows[1].token.clone())
     s.deck_expanded = true
-    for pop in ["bw", "tracker", "columns", "context", ""] {
-        s.popover = pop.clone()
+    let menus: Vec<Menu> = [.Bandwidth, .Tracker, .Columns, .Context]
+    for menu in menus {
+        s.overlay = .Menu { menu }
         let v = ui.View.new<Action>(256, 1080.0, 714.0)
         draw(s, mut v)
         assert v.node_count() > 100
     }
-    for pan in ["new", "open", "review", "remove", "settings", "about"] {
-        s.panel = pan.clone()
+    let dialogs: Vec<Overlay> = [.None, .Magnet, .TorrentFile, .Review { draft: Update { key: 0 }, files: [] }, .Remove, .Settings, .About]
+    for dialog in dialogs {
+        s.overlay = dialog.clone()
         s.hint = "Toast test"
         let v = ui.View.new<Action>(256, 1080.0, 714.0)
         draw(s, mut v)
@@ -635,7 +633,7 @@ test "row clicks select across the full width and anchor the context menu at the
     provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
-        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
         defer std.sync.Shared.release_mutex(move live)
         for compact in [true, false] {
             let s = showcase_state("list")
@@ -668,7 +666,7 @@ test "row clicks select across the full width and anchor the context menu at the
                 }
                 assert s.selected == [row.token.clone()]
                 assert s.menu_x == x.to_f32() && s.menu_y == y.to_f32()
-                assert (s.popover == "context") == (pos == 1)
+                assert menu_open(s,.Context) == (pos == 1)
                 let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
             }
             let card = base.child("ctx-pop").child("pop-pos").child("pop-row").child("pop-card")
@@ -690,11 +688,11 @@ test "row clicks select across the full width and anchor the context menu at the
                         cmds
                     })
             }
-            assert s.popover == "context" && s.selected == group
+            assert menu_open(s,.Context) && s.selected == group
             act(mut s, .Command("close"), jobs, live)
-            assert s.popover.is_empty() && s.selected == group
+            assert s.overlay is .None && s.selected == group
 
-            s.popover = "context"
+            s.overlay = .Menu { menu: .Context }
             s.menu_x = 1160.0
             s.menu_y = 700.0
             let edge = ui.Scene.open<Action>(256, 1180.0, 740.0)
@@ -711,12 +709,12 @@ test "inline pause and resume stay clickable across hover changes without select
             for compact in [true, false] {
                 let jobs = std.sync.Channel.new<Job>(0)
                 defer std.sync.Channel.release(move jobs)
-                let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+                let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
                 defer std.sync.Shared.release_mutex(move live)
-                let s = Desktop { file: "list", prefs: Preferences { compact }, serial: 1, running: 1,
+                let s = Desktop { file: "list", prefs: Preferences { compact }, serial: 1,
                     rows: [Update { key: 1, token: "item", name: "Sample", status: "Queued",
                         link: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789" }] }
-                std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, false) }
+                std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, .Queued) }
                 let scene = ui.Scene.open<Action>(256, 1080.0, 714.0)
                 let sh = ui.Window.headless(.Dark)
                 let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -742,7 +740,7 @@ test "inline pause and resume stay clickable across hover changes without select
                             assert box.x == rect.x + 5.0 && box.y == rect.y + (rect.h - 22.0) / 2.0
                         }
                     }
-                    assert s.rows[0].paused == pause && s.selected.is_empty()
+                    assert is_paused(s.rows[0]) == pause && s.selected.is_empty()
                 }
                 assert jobs.try_recv().is_ok() && jobs.try_recv().is_err()
             }
@@ -774,7 +772,7 @@ test "a finished transfer stays at full progress whatever its ratio" {
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     let finished: u64 = 0
     for r in s.rows {
-        if !r.finished || r.failed { continue }
+        if !is_fetched(r) { continue }
         let track = ui.Id.root().child("root").child("deck-app").child("transfers").index(r.key).child("row").child("prog-cell").child("ptrack")
         let .Some(whole) = scene.rect_of(track) else { assert false; return }
         let .Some(fill) = scene.rect_of(track.child("pfill")) else { assert false; return }
@@ -814,7 +812,7 @@ test "clearing search keeps the field in place and ready for typing" {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
-            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
             let s = showcase_state("default")
             s.query = "big"
@@ -869,7 +867,7 @@ test "dropdowns open below the button from the pointer and the keyboard" {
     provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
-        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
         defer std.sync.Shared.release_mutex(move live)
         let app = ui.Id.root().child("root").child("deck-app")
         for bandwidth in [true, false] {
@@ -878,7 +876,7 @@ test "dropdowns open below the button from the pointer and the keyboard" {
             let sh = ui.Window.headless(.Dark)
             let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
             let target = if bandwidth { app.child("top-strip").child("bw-pill") } else { app.child("filter-bar").child("tracker-pop") }
-            let name = if bandwidth { "bw" } else { "tracker" }
+            let menu: Menu = if bandwidth { .Bandwidth } else { .Tracker }
             let .Some(rect) = scene.rect_of(target) else { assert false; return }
             assert rect.h == CONTROL_H
             let x = rect.x + rect.w / 2.0
@@ -904,7 +902,7 @@ test "dropdowns open below the button from the pointer and the keyboard" {
                         cmds
                     })
                     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-                    assert s.popover == name
+                    assert menu_open(s,menu)
                     assert s.menu_x == rect.x && s.menu_y == rect.y + rect.h + 4.0
                 }
             }
@@ -916,7 +914,7 @@ test "actions that cannot apply are disabled in the bulk bar and inspector" {
     provide { TestHost, Cocoa } {
         let jobs = std.sync.Channel.new<Job>(0)
         defer std.sync.Channel.release(move jobs)
-        let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
         defer std.sync.Shared.release_mutex(move live)
         let app = ui.Id.root().child("root").child("deck-app")
         let s = showcase_state("bulk")
@@ -959,7 +957,7 @@ test "menus and fields tell screen readers their name and state" {
 
     let host = tracker_counts(s)[0].0.clone()
     s.tracker_filter = host.clone()
-    s.popover = "tracker"
+    s.overlay = .Menu { menu: .Tracker }
     let trackers = ui.Scene.open<Action>(256, 1180.0, 740.0)
     let _ = trackers.step_with(s, mut sh, ui.OutlineText {}, draw)
     let card = root.child("tracker-pop").child("pop-pos").child("pop-row").child("pop-card")
@@ -993,7 +991,7 @@ test "bulk and inspector buttons keep their places when seeding does not apply" 
         // Pair the first download with a second one, then with a seeding transfer.
         s.selected = [s.rows[0].token.clone()]
         for r in s.rows {
-            if s.selected.len() == 1 && r.token != s.rows[0].token && r.seeding == seeding { s.selected.push(r.token.clone()) }
+            if s.selected.len() == 1 && r.token != s.rows[0].token && is_seeding(r) == seeding { s.selected.push(r.token.clone()) }
         }
         let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -1014,14 +1012,14 @@ test "update buttons are disabled while they are busy" {
     let root = ui.Id.root().child("root")
     for busy in [false, true] {
         let s = showcase_state("update")
-        if busy { s.updater.phase = "installing" }
+        if busy { s.updater.phase = .Installing }
         let scene = ui.Scene.open<Action>(256, 1180.0, 740.0)
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
         let go = root.child("update-modal").child("m-center").child("m-mid").child("m-card").child("up-foot").child("up-go")
         assert scene.a11y.speak(go).contains("dimmed") == busy
 
         let t = showcase_state("settings")
-        if busy { t.updater.phase = "checking" }
+        if busy { t.updater.phase = .Checking }
         let prefs = ui.Scene.open<Action>(256, 1180.0, 740.0)
         let _ = prefs.step_with(t, mut sh, ui.OutlineText {}, draw)
         let check = root.child("settings-modal").child("m-center").child("m-mid").child("m-card").child("set-body").child("upd-row").child("upd-chk")

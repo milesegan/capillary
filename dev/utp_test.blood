@@ -104,7 +104,7 @@ priv fn trade(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, incoming
     }
     // The other side still needs our acknowledgements, and perhaps a resend.
     let until = std.sys.Clock.now()+3000000000
-    while !state.udp.closed && std.sys.Clock.now() < until && !(state.udp.flight.is_empty()) { wait_utp(fd,mut p,mut state.udp,20000000)? }
+    while !(state.udp.link is .Closed { .. }) && std.sys.Clock.now() < until && !(state.udp.flight.is_empty()) { wait_utp(fd,mut p,mut state.udp,20000000)? }
     until = std.sys.Clock.now()+700000000
     while std.sys.Clock.now() < until { wait_utp(fd,mut p,mut state.udp,20000000)? }
 }

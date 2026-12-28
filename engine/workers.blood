@@ -5,46 +5,62 @@ priv const MAX_PEERS: u64 = 16
 // Further connections are for peers that want our pieces.
 priv const MAX_CONNECTIONS: u64 = 60
 
+// Whether more peers would make this download faster.
+@derive(Copy)
+priv enum Growth {
+    Measuring
+    // The target was just doubled. `before` is the speed it has to beat.
+    Trying { before: u64 }
+    Settled
+}
+
 // Sample blocks, not completed pieces: a single piece can be 16 MiB.
 @derive(Copy)
 priv struct Scaling {
     target: u64 = 4
-    previous: u64 = 0
-    settled: bool = false
+    growth: Growth = .Measuring
     draining: u64 = 0
     at: u64 = 0
     bytes: u64 = 0
+    // We held back requests ourselves during this sample.
     limited: bool = false
 }
 
 priv fn tune(mut s: Scaling, now: u64, remaining: u64, size: u64) {
     let elapsed = now-s.at
-    if elapsed < 1000000000 || s.settled { return }
+    if elapsed < 1000000000 || s.growth is .Settled { return }
     // Probe twice as many sources below 2 MiB/s per worker. Avoid growing
     // while pacing, or when there is little more than a second of work.
     let rate = s.bytes*1000000/(elapsed/1000)
-    if s.previous > 0 && rate < s.previous + s.previous/10 {
-        // A shared bottleneck: keep the smaller set instead of repeatedly
-        // connecting and disconnecting the same peers.
-        s.target /= 2
-        s.settled = true
-    } else if s.target == MAX_PEERS {
-        s.settled = true
-    } else if !s.limited && rate < s.target*2097152 && remaining > std.num.max(rate,size*s.target)
-        && size*s.target*2 <= 67108864 {
-        // Cap the first piece buffer of each worker at 64 MiB in aggregate.
-        s.previous = rate
-        s.target *= 2
-    } else {
-        s.previous = 0
+    // A sample that we slowed down ourselves says nothing about the peers.
+    let slower = if s.growth is .Trying { before } { rate < before+before/10 } else { false }
+    if !s.limited {
+        s.growth = if slower {
+            // A shared bottleneck: keep the smaller set instead of repeatedly
+            // connecting and disconnecting the same peers.
+            s.target /= 2
+            .Settled
+        } else if s.target == MAX_PEERS {
+            .Settled
+        } else if rate < s.target*2097152 && remaining > std.num.max(rate,size*s.target)
+            && size*s.target*2 <= 67108864 {
+            // Cap the first piece buffer of each worker at 64 MiB in aggregate.
+            s.target *= 2
+            .Trying { before: rate }
+        } else {
+            .Measuring
+        }
     }
     s.at = now
     s.bytes = 0
     s.limited = false
 }
 
+// Nothing is left to request, because every piece is here or the disk failed.
+priv fn ended(b: Book) -> bool { b.disk_error || b.done >= b.goal }
+
 priv fn swarm_finished(b: Book) -> bool {
-    b.disk_error || b.done >= b.goal ||
+    ended(b) ||
         (b.running == 1 && b.candidates.is_empty() && b.retries.is_empty() && b.spares.is_empty())
 }
 
@@ -68,11 +84,11 @@ priv fn has_work(b: Book, now: u64, size: u64) -> bool {
 // Keep a bounded number of slots available for late PEX and tracker
 // results even after the target settles. Never wait for another idle slot.
 priv fn follow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
-    updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+    updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !TransferControl.stopped() {
         let (stop,ready) = book.with { mut b =>
-            let finished = b.disk_error || b.done >= b.goal || b.running == 0
+            let finished = ended(b) || b.running == 0
             (finished,!finished && has_work(b,std.sys.Clock.now(),t.size))
         }
         if stop { return }
@@ -82,7 +98,7 @@ priv fn follow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: 
         }
         defer Traffic.release_peer()
         let claimed = book.with { mut b =>
-            if b.disk_error || b.done >= b.goal || b.running == 0 || !has_work(b,std.sys.Clock.now(),t.size) { return false }
+            if ended(b) || b.running == 0 || !has_work(b,std.sys.Clock.now(),t.size) { return false }
             b.running += 1
             true
         }
@@ -96,13 +112,13 @@ priv fn follow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: 
 // Each scope owns one helper. Only the innermost scope monitors demand.
 // The winning metadata lane already owns the first worker and its permit.
 priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
-    updates: std.sync.Channel<Update>, race: Mutex<Contest>, workers: u64, seeds: std.sync.Channel<SeedSocket>)
+    updates: std.sync.Channel<Event>, race: Mutex<Contest>, workers: u64, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let initial = std.num.clamp(m.parallel,1,4)
     if initial < 4 && workers >= initial { return }
     while !TransferControl.stopped() {
         let target = book.with { mut b =>
-            if b.disk_error || b.done >= b.goal || b.running == 0 { return 0u64 }
+            if ended(b) || b.running == 0 { return 0u64 }
             // Do not grade a larger pool while its connections are still
             // handshaking. Keep watching for new addresses after a dry spell.
             if initial == 4 && b.online >= b.scaling.target {
@@ -149,14 +165,14 @@ priv fn should_rotate(b: Book, bits: Vec<u8>, speed: u64, size: u64) -> bool {
     if remaining <= 4 || b.goal-b.done <= b.online*size { return false }
     // More peers than the target can unchoke us at once. That is a surplus
     // only after growth has shown that they share a bottleneck.
-    if (remaining <= b.scaling.target || !b.scaling.settled) &&
+    if (remaining <= b.scaling.target || !(b.scaling.growth is .Settled)) &&
         (b.scaling.draining > 0 || b.candidates.is_empty() || b.scaling.limited || speed*4*b.online >= b.rate.rate) { return false }
     covered_after_departure(b,bits,b.scaling.draining+1)
 }
 
 priv fn covered_after_departure(b: Book, bits: Vec<u8>, leaving: u64) -> bool {
     for i in 0..b.state.len() {
-        if b.state[i] <= 1 && b.rarity[i].to_u64() <= leaving && offered(bits,i) { return false }
+        if wanted(b.state[i]) && b.rarity[i].to_u64() <= leaving && offered(bits,i) { return false }
     }
     true
 }
@@ -172,7 +188,7 @@ test "worker growth measures useful bandwidth and respects the ceiling" {
     assert s.target == 16
     s.bytes = 8388608
     tune(mut s,3000000000,80000000,262144)
-    assert s.target == 16 && s.settled
+    assert s.target == 16 && s.growth is .Settled
 }
 
 test "fast, paced, large-piece and nearly finished swarms avoid expansion" {
@@ -188,14 +204,28 @@ test "fast, paced, large-piece and nearly finished swarms avoid expansion" {
     assert s.target == 4
 }
 
+test "our own speed limit does not count against new peers" {
+    let s = Scaling { bytes: 4194304 }
+    tune(mut s,1000000000,1000000000,262144)
+    assert s.target == 8
+    s.bytes = 1048576
+    s.limited = true
+    tune(mut s,2000000000,1000000000,262144)
+    assert s.target == 8 && !(s.growth is .Settled) && !s.limited && s.bytes == 0
+    // The comparison resumes with the first sample that we did not slow down.
+    s.bytes = 8388608
+    tune(mut s,3000000000,1000000000,262144)
+    assert s.target == 16
+}
+
 test "a shared bottleneck rolls back expansion and protects rare sources" {
-    let b = Book { state: [0,0], demand: [1,1], rarity: [1,8], goal: 100000000, online: 8 }
+    let b = Book { state: [MISSING,MISSING], demand: [1,1], rarity: [1,8], goal: 100000000, online: 8 }
     b.scaling.bytes = 4194304
     tune(mut b.scaling,1000000000,b.goal,262144)
     assert b.scaling.target == 8
     b.scaling.bytes = 4194304
     tune(mut b.scaling,2000000000,b.goal,262144)
-    assert b.scaling.target == 4 && b.scaling.settled
+    assert b.scaling.target == 4 && b.scaling.growth is .Settled
     assert !should_rotate(b,[192],512,262144)
     assert should_rotate(b,[64],512,262144)
     b.scaling.draining = 4
@@ -230,9 +260,9 @@ test "a busy download borrows spare lanes but leaves enough for the others" {
 test "cancelling a peer handshake returns the last global permit" {
     let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {}, peer_workers: GLOBAL_PEERS-1 })
     defer std.sync.Shared.release_mutex(move shared)
-    let live = std.sync.Shared.new_mutex<Map<u64,bool>>(Map.new())
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
-    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1,true) }
+    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, .Running) }
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
         MacRename, std.tasks.PoolTasks, Traffic.Meter(shared.share()), TransferControl.Tracked(live.share(),1) } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
@@ -240,7 +270,7 @@ test "cancelling a peer handshake returns the last global permit" {
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
         let seeds = std.sync.Channel.new<SeedSocket>(32)
         defer drain_seeds(move seeds)
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
         let m = Magnet { hash: Vec.filled<u8>(20,0), trackers: [] }
         let p = watch(listener)?
@@ -263,7 +293,7 @@ test "cancelling a peer handshake returns the last global permit" {
 }
 
 test "only slow redundant helpers rotate when replacements are available" {
-    let b = Book { state: [0,1], demand: [1,1], rarity: [8,8], goal: 100000000, online: 8,
+    let b = Book { state: [MISSING,.Assigned { alone: false }], demand: [1,1], rarity: [8,8], goal: 100000000, online: 8,
         scaling: Scaling { target: 8 }, rate: MeterSample { rate: 8192 } }
     assert !should_rotate(b,[],100,262144)
     b.candidates.push(std.sys.SocketAddr.localhost(6881))
@@ -274,12 +304,12 @@ test "only slow redundant helpers rotate when replacements are available" {
     b.scaling = Scaling { target: 4 }
     b.candidates.clear()
     assert !should_rotate(b,[],100,262144)
-    b.scaling.settled = true
+    b.scaling.growth = .Settled
     assert should_rotate(b,[],100,262144)
 }
 
 test "a draining helper stays when the other source disconnects" {
-    let b = Book { state: [0], demand: [1], rarity: [2], online: 6,
+    let b = Book { state: [MISSING], demand: [1], rarity: [2], online: 6,
         scaling: Scaling { draining: 1 } }
     assert covered_after_departure(b,[128],b.scaling.draining)
     register_peer(mut b,[128],false)
@@ -288,7 +318,7 @@ test "a draining helper stays when the other source disconnects" {
 
 test "late addresses wake a settled swarm and spent candidates do not fill the queue" {
     let b = Book { state: [], demand: [], rarity: [], goal: 1000000, online: 1,
-        scaling: Scaling { target: 4, settled: true } }
+        scaling: Scaling { target: 4, growth: .Settled } }
     for i in 0..128 { b.candidates.push(std.sys.SocketAddr.localhost((5000+i).to_u16())) }
     for _ in 0..128 { assert next_address(mut b,0).is_some() }
     assert !has_work(b,0,1000)
@@ -350,7 +380,7 @@ test "waiting peers leave room for others up to the connection limit" {
 }
 
 test "a download keeps meeting peers after it has enough senders" {
-    let b = Book { state: [0,0], demand: [1,1], rarity: [1,1], goal: 1000000, running: 4, online: 4,
+    let b = Book { state: [MISSING,MISSING], demand: [1,1], rarity: [1,1], goal: 1000000, running: 4, online: 4,
         candidates: [std.sys.SocketAddr.localhost(6881)] }
     assert has_work(b,0,1000)
     // A seed set aside is only dialed again when a sender is missing.

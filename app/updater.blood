@@ -8,7 +8,7 @@ priv const BUNDLE_NAME: str = "Capillary.app"
 priv const DEFAULT_APP_PATH: str = "/Applications/Capillary.app"
 priv const CHECK_INTERVAL_SECS: u64 = 86400
 
-@derive(Copy)
+@derive(Copy, Eq, Hash)
 priv enum UpdateReq {
     Check { manual: bool }
     Install
@@ -23,16 +23,50 @@ priv enum UpdateEvent {
     Failed { manual: bool, message: str }
 }
 
+@derive(Eq, Hash)
+priv enum UpdatePhase {
+    Idle
+    Checking
+    UpToDate
+    Available
+    Installing
+    // Ready to restart into this app.
+    Installed { app: str }
+    Failed { message: str }
+}
+
+@derive(Eq, Hash)
+priv struct Release {
+    version: str
+    notes: str = ""
+    url: str = ""
+}
+
+@derive(Eq, Hash)
 priv struct UpdaterState {
-    phase: str = ""
-    available_version: str = ""
-    release_notes: str = ""
-    release_url: str = ""
-    error: str = ""
-    relaunch_app: str = ""
-    request_check: bool = false
-    request_manual: bool = false
-    request_install: bool = false
+    phase: UpdatePhase = .Idle
+    // The newer version we know of. It outlasts a failed download or another check.
+    release: Option<Release> = .None
+    // For the worker to pick up.
+    request: Option<UpdateReq> = .None
+}
+
+priv fn updating(u: UpdaterState) -> bool { u.phase is .Checking || u.phase is .Installing }
+
+// Show the new phase at once. The worker confirms it later.
+priv fn request_update(mut u: UpdaterState, req: UpdateReq) -> bool {
+    match req {
+        .Check { .. } => {
+            if updating(u) || u.phase is .Installed { .. } { return false }
+            u.phase = .Checking
+        }
+        .Install => {
+            if u.phase is .Installing || u.phase is .Installed { .. } || u.release.is_none() { return false }
+            u.phase = .Installing
+        }
+    }
+    u.request = .Some(req)
+    true
 }
 
 priv fn bundle_destination(app_path: str) -> self_update.Destination {
@@ -207,45 +241,39 @@ priv fn update_worker(
 }
 
 priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
+    // The app is about to restart into the new version. Nothing may stop that.
+    if s.updater.phase is .Installed { .. } { return }
     match move ev {
         .Checking => {
-            s.updater.phase = "checking"
-            s.updater.error = ""
+            // The daily check may have started before the user pressed Install.
+            if !(s.updater.phase is .Installing) { s.updater.phase = .Checking }
         }
         .UpToDate { manual } => {
-            s.updater.phase = "up-to-date"
-            s.updater.available_version = ""
-            s.updater.release_notes = ""
-            s.updater.release_url = ""
-            s.updater.error = ""
+            s.updater.phase = .UpToDate
+            s.updater.release = .None
+            if s.overlay is .Release { s.overlay = .None }
             if manual { notify(mut s, "Capillary v$APP_VERSION is up to date.") }
         }
         .Available { version, notes, url } => {
-            s.updater.phase = "available"
-            s.updater.available_version = version.clone()
-            s.updater.release_notes = move notes
-            s.updater.release_url = move url
-            s.updater.error = ""
+            s.updater.release = .Some(Release { version: version.clone(), notes: move notes, url: move url })
+            if s.updater.phase is .Installing { return }
+            s.updater.phase = .Available
             notify(mut s, "Capillary v$version is available.")
         }
         .Installing { version } => {
-            s.updater.phase = "installing"
-            s.updater.error = ""
+            s.updater.phase = .Installing
             notify(mut s, "Downloading and verifying Capillary v$version…")
         }
         .Installed { version, app_path } => {
-            s.updater.phase = "installed"
-            s.updater.relaunch_app = move app_path
-            s.updater.error = ""
+            s.updater.phase = .Installed { app: move app_path }
             notify(mut s, "Updated to Capillary v$version. Restarting…")
         }
         .Failed { manual, message } => {
             if manual {
-                s.updater.phase = "error"
-                s.updater.error = message.clone()
+                s.updater.phase = .Failed { message: message.clone() }
                 toast(mut s, message)
-            } else if s.updater.phase == "checking" {
-                s.updater.phase = ""
+            } else if s.updater.phase is .Checking {
+                s.updater.phase = .Idle
             }
         }
     }
@@ -313,15 +341,22 @@ test "updater config and state transitions handle automatic and manual flows" {
     // Silent background error does not surface a toast
     apply_update_event(mut s, .Checking)
     apply_update_event(mut s, .Failed { manual: false, message: "offline" })
-    assert s.updater.phase.is_empty() && s.hint.is_empty()
+    assert s.updater.phase is .Idle && s.hint.is_empty()
     // Manual error shows toast and error state
     apply_update_event(mut s, .Failed { manual: true, message: "offline" })
-    assert s.updater.phase == "error" && s.hint == "offline"
-    // Available -> Installing -> Installed sets relaunch_app
+    assert s.updater.phase is .Failed { message } && message == "offline" && s.hint == "offline"
+    // Available -> Installing -> Installed, which is final
     apply_update_event(mut s, .Available { version: "99.0.0", notes: "Faster DHT", url: "https://example.com" })
-    assert s.updater.phase == "available" && s.updater.available_version == "99.0.0"
+    assert s.updater.phase is .Available && s.updater.release is .Some(found) && found.version == "99.0.0"
+    // A check that was already running does not undo the user's Install
+    assert request_update(mut s.updater,.Install) && !request_update(mut s.updater,.Install)
+    apply_update_event(mut s, .Checking)
+    apply_update_event(mut s, .Available { version: "99.0.1", notes: "", url: "" })
+    assert s.updater.phase is .Installing && s.updater.release is .Some(newer) && newer.version == "99.0.1"
     apply_update_event(mut s, .Installed { version: "99.0.0", app_path: "/Applications/Capillary.app" })
-    assert s.updater.relaunch_app == "/Applications/Capillary.app"
+    apply_update_event(mut s, .Checking)
+    assert s.updater.phase is .Installed { app } && app == "/Applications/Capillary.app"
+    assert !request_update(mut s.updater,.Check { manual: true })
 }
 
 priv layer MockReleaseFetch(move json: str, move archive: Vec<u8>, move sums: str): self_update.Fetch {

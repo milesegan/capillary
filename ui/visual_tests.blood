@@ -24,10 +24,10 @@ priv fn visual_state(screen: str, theme: str, w: f32) -> Desktop {
     } else if screen == "limits" {
         s.tab = 4
     } else if screen == "open" {
-        s.panel = "open"
+        s.overlay = .TorrentFile
     } else if screen == "remove-multi" {
         s.selected = [s.rows[0].token.clone(), s.rows[1].token.clone(), s.rows[2].token.clone()]
-        s.panel = "remove"
+        s.overlay = .Remove
     } else if screen == "settings-general" {
         s.settings_tab = 0
     } else if screen == "settings-bandwidth" {

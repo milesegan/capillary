@@ -20,6 +20,16 @@ priv const UTP_SILENCE: u64 = 20000000000
 priv const UTP_KEEPALIVE: u64 = 25000000000
 priv const CLOCK: u64 = 4294967296
 
+@derive(Copy, Eq)
+priv enum Fate {
+    // Nobody knows yet.
+    InFlight
+    // Due to be sent again.
+    Lost
+    // The remote has it, although an earlier one is missing.
+    Held
+}
+
 // Sent, but not yet acknowledged.
 priv struct Packet {
     seq: u64
@@ -27,9 +37,7 @@ priv struct Packet {
     bytes: Vec<u8>
     at: u64 = 0
     sends: u64 = 0
-    // The remote has it, although an earlier one is missing.
-    held: bool = false
-    lost: bool = false
+    fate: Fate = .InFlight
 }
 
 // Received ahead of a missing packet.
@@ -38,12 +46,17 @@ priv struct Early {
     bytes: Vec<u8>
 }
 
+@derive(Copy)
+priv enum UtpLink {
+    // The connection runs over TCP.
+    Off
+    Greeting
+    Open
+    Closed { why: PeerError }
+}
+
 priv struct Utp {
-    enabled: bool = false
-    open: bool = false
-    closed: bool = false
-    // Closed because the peer stopped answering, not because it said so.
-    silent: bool = false
+    link: UtpLink = .Off
     remote: Option<std.sys.SocketAddr> = .None
     id: u64 = 0
     seq: u64 = 1
@@ -139,12 +152,12 @@ priv fn emit(fd: std.os.Fd, mut u: Utp, kind: u8, seq: u64, bytes: [u8]) needs {
 }
 
 priv fn hang_up(fd: std.os.Fd, mut u: Utp) needs { std.sys.Net, std.sys.Clock } {
-    if u.enabled && u.open && !u.closed { emit(fd,mut u,1,u.seq,[]) }
+    if u.link is .Open { emit(fd,mut u,1,u.seq,[]) }
 }
 
 priv fn outstanding(u: Utp) -> u64 {
     let n: u64 = 0
-    for item in u.flight { if !item.held && !item.lost { n += item.bytes.len() } }
+    for item in u.flight { if item.fate is .InFlight { n += item.bytes.len() } }
     n
 }
 
@@ -198,8 +211,9 @@ priv fn acknowledge(mut u: Utp, through: u64, held: [u8], delay: u64, bare: bool
     let acked: u64 = 0
     let arrived = false
     while !u.flight.is_empty() && ahead(through,u.flight[0].seq) < 32768 {
-        let Packet { seq: _, kind: _, bytes, at, sends, held: counted, lost: _ } = u.flight.try_remove(0) ?? Packet { seq: 0, kind: 0, bytes: [] }
+        let Packet { seq: _, kind: _, bytes, at, sends, fate } = u.flight.try_remove(0) ?? Packet { seq: 0, kind: 0, bytes: [] }
         arrived = true
+        let counted = fate is .Held
         if !counted { acked += bytes.len() }
         // An answer to a repeated packet may belong to either copy.
         if sends == 1 && !counted {
@@ -218,9 +232,8 @@ priv fn acknowledge(mut u: Utp, through: u64, held: [u8], delay: u64, bare: bool
             let one: u8 = 1
             if held[i/8] & (one << (i%8).to_u8()) == 0 { continue }
             let at = ahead(through+2+i,first)
-            if at >= u.flight.len() || u.flight[at].held { continue }
-            u.flight[at].held = true
-            u.flight[at].lost = false
+            if at >= u.flight.len() || u.flight[at].fate is .Held { continue }
+            u.flight[at].fate = .Held
             acked += u.flight[at].bytes.len()
             arrived = true
         }
@@ -236,14 +249,14 @@ priv fn acknowledge(mut u: Utp, through: u64, held: [u8], delay: u64, bare: bool
     let missing = false
     for k in 0..u.flight.len() {
         let i = u.flight.len()-1-k
-        if u.flight[i].held { later += 1; continue }
-        if u.flight[i].lost || later < 3 { continue }
+        if u.flight[i].fate is .Held { later += 1; continue }
+        if u.flight[i].fate is .Lost || later < 3 { continue }
         if u.flight[i].sends > 1 && now-u.flight[i].at < u.rtt+4*u.jitter { continue }
-        u.flight[i].lost = true
+        u.flight[i].fate = .Lost
         missing = true
     }
-    if u.repeats == 3 && !u.flight.is_empty() && !u.flight[0].lost && !u.flight[0].held {
-        u.flight[0].lost = true
+    if u.repeats == 3 && !u.flight.is_empty() && u.flight[0].fate is .InFlight {
+        u.flight[0].fate = .Lost
         missing = true
     }
     if missing { shrink(mut u,now) }
@@ -255,12 +268,12 @@ priv fn take_packet(mut u: Utp, b: [u8], now: u64) {
     let kind = b[0]/16
     let id = word(b,0)%65536
     if id != u.id {
-        if kind == 3 && id == (u.id+(if u.remote.is_some() { 65535 } else { 1 }))%65536 { u.closed = true }
+        if kind == 3 && id == (u.id+(if u.remote.is_some() { 65535 } else { 1 }))%65536 { close_link(mut u,.HungUp) }
         // Our answer to its first packet was lost.
         if kind == 4 && u.remote.is_some() && id == (u.id+65535)%65536 { u.owed += 2 }
         return
     }
-    if kind == 3 { u.closed = true }
+    if kind == 3 { close_link(mut u,.HungUp) }
     if kind >= 3 { return }
     let ext = b[1]
     let at: u64 = 20
@@ -275,9 +288,9 @@ priv fn take_packet(mut u: Utp, b: [u8], now: u64) {
     }
     let seq = word(b,16)/65536
     let through = word(b,16)%65536
-    if !u.open {
+    if u.link is .Greeting {
         if kind != 2 || u.flight.is_empty() || through != u.flight[0].seq { return }
-        u.open = true
+        u.link = .Open
         u.ack = (seq+65535)%65536
     }
     u.heard = now
@@ -306,20 +319,25 @@ priv fn take_packet(mut u: Utp, b: [u8], now: u64) {
             let _ = u.early.swap_remove(next) ?? Early { seq: 0, bytes: [] }
         }
     }
-    if u.fin is .Some(last) && last == u.ack { u.closed = true }
+    if u.fin is .Some(last) && last == u.ack { close_link(mut u,.HungUp) }
 }
 
-priv fn closed_by(u: Utp) -> PeerError { if u.silent { .Silent } else { .HungUp } }
+// The first reason is the one that counts.
+priv fn close_link(mut u: Utp, why: PeerError) {
+    if !(u.link is .Closed { .. }) { u.link = .Closed { why } }
+}
+
+priv fn check_link(u: Utp) fails { PeerError } { if u.link is .Closed { why } { fail why } }
 
 priv fn expire(mut u: Utp, now: u64) {
-    if u.flight.is_empty() || u.closed { return }
-    if now-std.num.max(u.heard,u.progress) >= UTP_SILENCE || now-u.progress >= 3*UTP_SILENCE { u.closed = true; u.silent = true; return }
+    if u.flight.is_empty() || u.link is .Closed { .. } { return }
+    if now-std.num.max(u.heard,u.progress) >= UTP_SILENCE || now-u.progress >= 3*UTP_SILENCE { close_link(mut u,.Silent); return }
     let oldest = now
-    for item in u.flight { if !item.held && !item.lost { oldest = std.num.min(oldest,item.at) } }
+    for item in u.flight { if item.fate is .InFlight { oldest = std.num.min(oldest,item.at) } }
     if now-oldest < u.timeout { return }
-    for i in 0..u.flight.len() { if !u.flight[i].held { u.flight[i].lost = true } }
+    for i in 0..u.flight.len() { if !(u.flight[i].fate is .Held) { u.flight[i].fate = .Lost } }
     // A lost greeting says nothing about the speed of the link.
-    if u.open {
+    if u.link is .Open {
         u.ceiling = std.num.max(UTP_WINDOW_MIN,u.window/2)
         u.window = UTP_PAYLOAD
     }
@@ -330,12 +348,12 @@ priv fn expire(mut u: Utp, now: u64) {
 priv fn resend(fd: std.os.Fd, mut u: Utp) needs { std.sys.Net, std.sys.Clock } {
     let used = outstanding(u)
     for i in 0..u.flight.len() {
-        if !u.flight[i].lost { continue }
+        if !(u.flight[i].fate is .Lost) { continue }
         if used > 0 && used+u.flight[i].bytes.len() > u.window { return }
         used += u.flight[i].bytes.len()
         let bytes = u.flight[i].bytes.clone()
         emit(fd,mut u,u.flight[i].kind,u.flight[i].seq,bytes)
-        u.flight[i].lost = false
+        u.flight[i].fate = .InFlight
         u.flight[i].sends += 1
         u.flight[i].at = u.wrote
     }
@@ -352,7 +370,7 @@ priv fn send_new(fd: std.os.Fd, mut u: Utp, kind: u8, bytes: [u8]) needs { std.s
 priv fn may_send(u: Utp, size: u64, now: u64) -> bool {
     // A full remote may never tell us that it has room again, so keep asking.
     if u.flight.is_empty() { return u.room >= size || now-u.wrote >= 1000000000 }
-    for item in u.flight { if item.lost { return false } }
+    for item in u.flight { if item.fate is .Lost { return false } }
     u.flight.len() < 2048 && outstanding(u)+size <= std.num.min(u.window,u.room)
 }
 
@@ -368,28 +386,29 @@ priv fn absorb(fd: std.os.Fd, mut u: Utp) needs { std.sys.Net, std.sys.Clock } {
         } else {
             match try std.sys.Net.recv_upto(fd,mut packet,65536) {
                 .Ok(_) => ()
-                .Err(e) => { if !(e.kind is .WouldBlock) { u.closed = true }; break }
+                .Err(e) => { if !(e.kind is .WouldBlock) { close_link(mut u,.HungUp) }; break }
             }
         }
         take_packet(mut u,packet,std.sys.Clock.now())
-        if u.open && u.owed >= 2 { emit(fd,mut u,2,u.seq,[]) }
+        // Only data is owed an answer, even when it was the last of it.
+        if u.owed >= 2 { emit(fd,mut u,2,u.seq,[]) }
     }
     let now = std.sys.Clock.now()
-    if u.open && (u.owed > 0 || now-u.wrote >= UTP_KEEPALIVE) { emit(fd,mut u,2,u.seq,[]) }
+    if u.owed > 0 || (u.link is .Open && now-u.wrote >= UTP_KEEPALIVE) { emit(fd,mut u,2,u.seq,[]) }
     expire(mut u,now)
-    if !u.closed { resend(fd,mut u) }
+    if !(u.link is .Closed { .. }) { resend(fd,mut u) }
 }
 
 priv fn wait_utp(fd: std.os.Fd, mut p: std.sys.Poller, mut u: Utp, nanos: u64)
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
     let events: Vec<std.sys.PollEvent> = []
-    if nanos > 0 && !u.closed { let _ = std.sys.Poll.wait(mut p,mut events,.Some(nanos)) catch { std.sys.IoError { .. } => fail .Local } }
+    if nanos > 0 && !(u.link is .Closed { .. }) { let _ = std.sys.Poll.wait(mut p,mut events,.Some(nanos)) catch { std.sys.IoError { .. } => fail .Local } }
     absorb(fd,mut u)
 }
 
 priv fn start_utp(fd: std.os.Fd, mut u: Utp, id: [u8]) needs { std.sys.Net, std.sys.Clock } fails { PeerError } {
     std.sys.Net.set_nonblocking(fd,true) catch { std.sys.IoError { .. } => fail .Local }
-    u = Utp { enabled: true, id: (word(id,8)+std.sys.Clock.now()/1000)%65536 }
+    u = Utp { link: .Greeting, id: (word(id,8)+std.sys.Clock.now()/1000)%65536 }
     send_new(fd,mut u,4,[])
 }
 
@@ -405,8 +424,8 @@ priv fn await_answer(mut p: std.sys.Poller, udp: std.os.Fd, mut u: Utp, until: u
         for event in events { if event.token.raw == 2 { return .Tcp } }
         if refused { continue }
         absorb(udp,mut u)
-        if u.open { return .Utp }
-        if u.closed {
+        if u.link is .Open { return .Utp }
+        if u.link is .Closed { .. } {
             if !tcp { return .Nobody }
             refused = true
             std.sys.Poll.deregister_fd(mut p,udp.borrow()) catch { std.sys.IoError { .. } => fail .Local }
@@ -449,7 +468,7 @@ priv fn reach(addr: std.sys.SocketAddr, id: [u8], mut u: Utp) -> std.os.Fd from 
                 connected = (try std.sys.Net.connect_finish(tcp)).is_ok()
                 if !connected {
                     std.sys.Poll.deregister_fd(mut p,tcp.borrow()) catch { std.sys.IoError { .. } => fail .Local }
-                    answer = if u.closed { .Nobody } else { await_answer(mut p,udp,mut u,until,false)? }
+                    answer = if u.link is .Closed { .. } { .Nobody } else { await_answer(mut p,udp,mut u,until,false)? }
                 }
             }
             if connected {
@@ -465,7 +484,7 @@ priv fn reach(addr: std.sys.SocketAddr, id: [u8], mut u: Utp) -> std.os.Fd from 
     }
     if !(answer is .Utp) {
         if TransferControl.stopped() { fail .Stopped }
-        if u.closed { fail closed_by(u) }
+        check_link(u)?
         fail .Silent
     }
     udp
@@ -474,13 +493,13 @@ priv fn reach(addr: std.sys.SocketAddr, id: [u8], mut u: Utp) -> std.os.Fd from 
 // Wait for something to read. Over uTP this also keeps our own packets moving.
 priv fn wire_ready(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, nanos: u64) -> bool
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
-    if !state.udp.enabled {
+    if state.udp.link is .Off {
         let events: Vec<std.sys.PollEvent> = []
         let count = std.sys.Poll.wait(mut p,mut events,.Some(nanos)) catch { std.sys.IoError { .. } => fail .Local }
         return count > 0
     }
-    if unread(state.udp) == 0 && !state.udp.closed { wait_utp(fd,mut p,mut state.udp,nanos)? }
-    unread(state.udp) > 0 || state.udp.closed
+    if unread(state.udp) == 0 { wait_utp(fd,mut p,mut state.udp,nanos)? }
+    unread(state.udp) > 0 || state.udp.link is .Closed { .. }
 }
 
 priv fn wire_wait(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, seconds: u64)
@@ -512,7 +531,7 @@ priv fn wire_write(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, byt
 // The encryption handshake reads and writes below the cipher.
 priv fn raw_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u64) -> Vec<u8>
     needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
-    if !state.udp.enabled { return exact(fd,mut p,n)? }
+    if state.udp.link is .Off { return exact(fd,mut p,n)? }
     if state.udp.pos > 65536 && state.udp.pos > state.udp.buffer.len()/2 {
         state.udp.buffer = state.udp.buffer.slice(state.udp.pos,state.udp.buffer.len())
         state.udp.pos = 0
@@ -520,7 +539,7 @@ priv fn raw_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u6
     let grew = std.sys.Clock.now()
     while unread(state.udp) < n {
         if TransferControl.stopped() { fail .Stopped }
-        if state.udp.closed { fail closed_by(state.udp) }
+        check_link(state.udp)?
         let before = state.udp.buffer.len()
         wait_utp(fd,mut p,mut state.udp,100000000)?
         let now = std.sys.Clock.now()
@@ -537,12 +556,12 @@ priv fn raw_read(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, n: u6
 
 priv fn raw_write(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, data: [u8])
     needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { PeerError } {
-    if !state.udp.enabled { std.sys.Net.send(fd,data) catch { std.sys.IoError { .. } => fail .HungUp }; return }
+    if state.udp.link is .Off { std.sys.Net.send(fd,data) catch { std.sys.IoError { .. } => fail .HungUp }; return }
     absorb(fd,mut state.udp)
     let at: u64 = 0
     while at < data.len {
         if TransferControl.stopped() { fail .Stopped }
-        if state.udp.closed { fail closed_by(state.udp) }
+        check_link(state.udp)?
         let end = std.num.min(at+UTP_PAYLOAD,data.len)
         if !may_send(state.udp,end-at,std.sys.Clock.now()) {
             wait_utp(fd,mut p,mut state.udp,20000000)?
@@ -567,7 +586,7 @@ priv fn test_packet(kind: u8, seq: u64, through: u64, held: [u8], body: [u8]) ->
 }
 
 test "uTP puts packets back in order across wraparound and ignores strangers" {
-    let u = Utp { id: 9, ack: 65534, open: true }
+    let u = Utp { id: 9, ack: 65534, link: .Open }
     take_packet(mut u,test_packet(0,1,0,[],[44]),1)
     take_packet(mut u,test_packet(0,0,0,[],[43]),1)
     assert u.buffer.is_empty() && u.early.len() == 2 && held_packets(u) == [3,0,0,0]
@@ -575,7 +594,7 @@ test "uTP puts packets back in order across wraparound and ignores strangers" {
     stranger[3] = 8
     take_packet(mut u,stranger,1)
     take_packet(mut u,[1,2,3],1)
-    assert u.buffer.is_empty() && !u.closed
+    assert u.buffer.is_empty() && u.link is .Open
     take_packet(mut u,test_packet(0,65535,0,[],[42]),1)
     take_packet(mut u,test_packet(0,0,0,[],[43]),1)
     assert u.buffer == [42,43,44] && u.ack == 1 && u.early.is_empty()
@@ -586,17 +605,17 @@ test "uTP puts packets back in order across wraparound and ignores strangers" {
     assert u.ack == 1
     // The stream ends only once everything before the end has arrived.
     take_packet(mut u,test_packet(1,3,0,[],[]),1)
-    assert !u.closed
+    assert u.link is .Open
     take_packet(mut u,test_packet(0,2,0,[],[45]),1)
-    assert u.closed && u.buffer == [42,43,44,45]
+    assert u.link is .Closed { why } && why is .HungUp && u.buffer == [42,43,44,45]
 }
 
 test "uTP resends only what is missing and slows down once per loss" {
-    let u = Utp { id: 9, open: true, seq: 8, window: 20000, rtt: 50000000, jitter: 1000000, cut: 0 }
+    let u = Utp { id: 9, link: .Open, seq: 8, window: 20000, rtt: 50000000, jitter: 1000000, cut: 0 }
     for i in 0..6 { u.flight.push(Packet { seq: i+2, kind: 0, bytes: Vec.filled<u8>(1300,0), at: 1, sends: 1 }) }
     // Packet 2 arrived, 3 did not, 4 to 6 did.
     take_packet(mut u,test_packet(2,1,2,[7,0,0,0],[]),1000000000)
-    assert u.flight.len() == 5 && u.flight[0].lost && u.flight[1].held && !u.flight[4].lost
+    assert u.flight.len() == 5 && u.flight[0].fate is .Lost && u.flight[1].fate is .Held && !(u.flight[4].fate is .Lost)
     assert u.window < 20000 && outstanding(u) == 1300
     let reduced = u.window
     take_packet(mut u,test_packet(2,1,2,[7,0,0,0],[]),1001000000)
@@ -609,7 +628,7 @@ test "uTP resends only what is missing and slows down once per loss" {
 }
 
 test "uTP backs off when delay builds up and gives up on a silent peer" {
-    let u = Utp { open: true, window: 100000, ceiling: 100000 }
+    let u = Utp { link: .Open, window: 100000, ceiling: 100000 }
     adjust_window(mut u,1300,50000,true,1)
     assert u.window > 100000 || u.floors == [50000]
     let before = u.window
@@ -621,8 +640,10 @@ test "uTP backs off when delay builds up and gives up on a silent peer" {
     u.heard = 1000
     u.progress = 1000
     expire(mut u,1000+u.timeout)
-    assert u.flight[0].lost && u.window == UTP_PAYLOAD && !u.closed
+    assert u.flight[0].fate is .Lost && u.window == UTP_PAYLOAD && u.link is .Open
     expire(mut u,1000+UTP_SILENCE)
-    assert u.closed && closed_by(u) is .Silent
-    assert closed_by(Utp { closed: true }) is .HungUp
+    assert u.link is .Closed { why } && why is .Silent
+    // A late reset does not change why we gave up.
+    close_link(mut u,.HungUp)
+    assert u.link is .Closed { why: first } && first is .Silent
 }

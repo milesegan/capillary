@@ -6,11 +6,11 @@ priv fn silent_dial() -> u64
     let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move server)
     let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
-    let updates = std.sync.Channel.new<Update>(0)
+    let updates = std.sync.Channel.new<Event>(0)
     defer std.sync.Channel.release(move updates)
     let seeds = std.sync.Channel.new<SeedSocket>(1)
     defer drain_seeds(move seeds)
-    let book = Mutex.new(Book { state: [0], demand: [1], rarity: [0], goal: 1 })
+    let book = Mutex.new(Book { state: [MISSING], demand: [1], rarity: [0], goal: 1 })
     defer { let _ = Mutex.into_inner(move book) }
     let before = std.sys.Clock.now()
     extra(addr,Magnet { hash: Vec.filled<u8>(20,0), trackers: [] },Vec.filled<u8>(20,1),book,Transfer { key: 1, path: "" },[],[],updates,seeds)
@@ -32,11 +32,11 @@ test "a peer that hangs up is offered encryption once" {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
         let seeds = std.sync.Channel.new<SeedSocket>(1)
         defer drain_seeds(move seeds)
-        let book = Mutex.new(Book { state: [0], demand: [1], rarity: [0], goal: 1 })
+        let book = Mutex.new(Book { state: [MISSING], demand: [1], rarity: [0], goal: 1 })
         defer { let _ = Mutex.into_inner(move book) }
         let p = watch(server)?
         defer release(mut p)
@@ -69,9 +69,9 @@ test "a file we cannot read does not count against the peer that asked for it" {
         defer std.sys.Net.close_quiet(move remote)
         let p = watch(fd)?
         defer release(mut p)
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
-        let book = Mutex.new(Book { state: [2], demand: [1], rarity: [1], goal: 4 })
+        let book = Mutex.new(Book { state: [.Verified], demand: [1], rarity: [1], goal: 4 })
         defer { let _ = Mutex.into_inner(move book) }
         let t = Transfer { key: 1, path: "moved-away", size: 4, total: 4, files: FileIdentities { ids: ["1/2/3"] } }
         let state = Session { sharing: true }
@@ -80,7 +80,7 @@ test "a file we cannot read does not count against the peer that asked for it" {
         let answer: Option<Vec<u8>> = try receive_duplex(fd,mut p,mut state,0,book,t,Vec.filled<u8>(20,0),updates)
         assert answer.is_some()
         // Asking again neither fails nor reads the file again.
-        assert state.cached_index == 0 && state.cached_piece.is_empty()
+        assert state.cache is .Unreadable { index: 0 }
         std.sys.Net.send(remote,[0,0,0,13,6,0,0,0,0,0,0,0,0,0,0,0,4])?
         let again: Option<Vec<u8>> = try receive_duplex(fd,mut p,mut state,0,book,t,Vec.filled<u8>(20,0),updates)
         assert again.is_some()
@@ -99,7 +99,7 @@ priv fn attempt(cache: str, greet: bool) -> bool
     let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move server)
     let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
-    let updates = std.sync.Channel.new<Update>(0)
+    let updates = std.sync.Channel.new<Event>(0)
     defer std.sync.Channel.release(move updates)
     let seeds = std.sync.Channel.new<SeedSocket>(1)
     defer drain_seeds(move seeds)
@@ -163,9 +163,9 @@ test "quitting ends a peer lookup without trying the remaining routers" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let file = "${std.r#test.TempDir.path(tmp)}/list"
         let info = fixture_info(fixture_data(),false)
-        let row = Update { key: 1, token: "seed", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}", finished: true, seeding: true }
+        let row = Update { key: 1, stage: .Seeding, token: "seed", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}" }
         std.sys.Fs.write(cache_path(Desktop { file: file.clone() },row.token),info)?
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
         let seeds = std.sync.Channel.new<SeedSocket>(1)
         defer drain_seeds(move seeds)

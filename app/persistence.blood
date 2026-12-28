@@ -57,7 +57,9 @@ priv fn write_private(path: str, data: [u8]) needs { std.sys.Fs } fails { std.sy
 
 priv fn store_list(s: Desktop) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = std.sys.AtomicFile.create(s.file, 384)?
-    file.write_all(std.json.encode(s.rows)) catch {
+    let rows: Vec<SavedRow> = []
+    for r in s.rows { rows.push(save_row(r)) }
+    file.write_all(std.json.encode(rows)) catch {
         e => {
             std.sys.AtomicFile.abort(move file)
             fail e
@@ -172,30 +174,30 @@ test "discard corrupt or incomplete data from the first bad piece" {
 test "reopen history and only enqueue unfinished active rows" {
     let jobs = std.sync.Channel.new<Job>(0)
     defer std.sync.Channel.release(move jobs)
-    let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
     let link = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=udp://localhost:9876"
     let old = Desktop { file: "list.json", rows: [
         Update { key: 5, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", link: link.clone(), done: 4, total: 8 },
-        Update { key: 6, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", link: link.clone(), paused: true, stopping: true },
-        Update { key: 7, token: "cccccccccccccccccccccccccccccccc", finished: true, status: "Complete" },
+        Update { key: 6, stage: .Pausing, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", link: link.clone() },
+        Update { key: 7, stage: .Complete, token: "cccccccccccccccccccccccccccccccc", status: "Complete" },
     ] }
     let s = Desktop { file: "list.json" }
     provide { std.sys.MemFs } {
         store_list(old)?
         restore(mut s, jobs, live)?
     }
-    assert s.rows.len() == 3 && s.running == 1
+    assert s.rows.len() == 3 && running(s) == 1
     assert s.rows[0].done == 4 && s.rows[0].total == 8
-    assert s.rows[1].paused && !s.rows[1].stopping
-    assert s.rows[2].finished
+    assert is_paused(s.rows[1]) && !is_stopping(s.rows[1])
+    assert is_ended(s.rows[2])
     let .Ok(job) = jobs.try_recv() else { assert false; return }
     assert job.key == s.rows[0].key
     assert jobs.try_recv().is_err()
     pause(mut s, live, job.key)
-    assert s.running == 0 && s.rows[0].paused
+    assert running(s) == 0 && is_paused(s.rows[0])
     provide { std.sys.MemFs } { enqueue(mut s, 0, jobs, live) }
-    assert s.running == 1 && !s.rows[0].paused
+    assert running(s) == 1 && !is_paused(s.rows[0])
     assert !claim(live, job.key)
     assert claim(live, s.rows[0].key)
 }

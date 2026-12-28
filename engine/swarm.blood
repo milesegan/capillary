@@ -1,7 +1,25 @@
 namespace capillary
 
-// States: missing, assigned, verified, excluded. The mutex protects only
-// scheduling and counters. Hashing, socket and file I/O run outside the lock.
+// How far a piece has come. When a copy with blocks from several peers fails
+// its hash, one peer must supply all of the next copy (`alone`), so that a bad
+// one gives itself away.
+@derive(Copy, Eq)
+priv enum Piece {
+    Missing { alone: bool }
+    Assigned { alone: bool }
+    // Every block is here, but the hash is not checked yet.
+    Verifying { alone: bool }
+    Verified
+    // Only in files that the user skipped.
+    Excluded
+}
+
+priv const MISSING: Piece = .Missing { alone: false }
+
+priv fn wanted(piece: Piece) -> bool { !(piece is .Verified || piece is .Excluded) }
+
+// The mutex protects only scheduling and counters. Hashing, socket and file
+// I/O run outside the lock.
 priv struct Book {
     // The winning lane is initially the only live worker. Waiting helpers
     // hold neither a global peer permit nor a place in this count.
@@ -13,7 +31,7 @@ priv struct Book {
     attempts: Map<str,u64> = Map.new()
     verified: Vec<u64> = []
     proofs: Vec<u8> = []
-    state: Vec<u8>
+    state: Vec<Piece>
     // Priority is 0..2 and at most MAX_CONNECTIONS peer workers register per download.
     demand: Vec<u8>
     rarity: Vec<u8>
@@ -28,9 +46,6 @@ priv struct Book {
     limit: u64 = MAX_CONNECTIONS
     parts: Vec<Part> = []
     opened: u64 = 0
-    // Pieces that failed their hash with blocks from several peers. One peer
-    // must supply all of the next copy, so that a bad one gives itself away.
-    suspects: Vec<u64> = []
     // Numbers each connection, to tell the sources of a piece apart.
     joined: u64 = 0
     scaling: Scaling = Scaling {}
@@ -51,23 +66,25 @@ priv fn offered(bits: Vec<u8>, i: u64) -> bool {
 }
 
 priv fn assign(mut b: Book, bits: Vec<u8>) -> Option<u64> {
-    if b.disk_error || b.done == b.goal { return .None }
+    let .Some(index) = choose_piece(mut b,bits) else { return .None }
+    if b.state[index] is .Missing { alone } { b.state[index] = .Assigned { alone } }
+    .Some(index)
+}
+
+priv fn choose_piece(mut b: Book, bits: Vec<u8>) -> Option<u64> {
+    if ended(b) { return .None }
     for item in b.parts {
-        if b.state[item.index] == 0 && offered(bits,item.index) {
-            b.state[item.index] = 1
-            return .Some(item.index)
-        }
+        if b.state[item.index] is .Missing { .. } && offered(bits,item.index) { return .Some(item.index) }
     }
     let best = b.state.len()
     for j in 0..b.state.len() {
         let i = (j+b.next)%b.state.len()
-        if b.state[i] != 0 || !offered(bits,i) { continue }
+        if !(b.state[i] is .Missing { .. }) || !offered(bits,i) { continue }
         if best == b.state.len() || b.demand[i] > b.demand[best] ||
             (b.demand[i] == b.demand[best] && b.rarity[i] < b.rarity[best]) { best = i }
         if b.demand[i] == 2 && b.rarity[i] == 1 { break }
     }
     if best == b.state.len() { return .None }
-    b.state[best] = 1
     b.next = best + 1
     .Some(best)
 }
@@ -83,7 +100,7 @@ priv fn register_peer(mut b: Book, bits: Vec<u8>, add: bool) {
 
 priv fn playbook(t: Transfer, m: Magnet, size: u64, count: u64) -> Book {
     let initial: u8 = if t.members.is_empty() { 1 } else { 0 }
-    let b = Book { file_done: Vec.filled<u64>(t.members.len(),0), state: Vec.filled<u8>(count, 0),
+    let b = Book { file_done: Vec.filled<u64>(t.members.len(),0), state: Vec.filled<Piece>(count, MISSING),
         rarity: Vec.filled<u8>(count, 0), demand: Vec.filled<u8>(count, initial) }
     if !t.omitted.is_empty() { b.proofs = Vec.filled<u8>(32*count,0) }
     let offset: u64 = 0
@@ -100,7 +117,7 @@ priv fn playbook(t: Transfer, m: Magnet, size: u64, count: u64) -> Book {
         offset = end
     }
     for i in 0..count {
-        if b.demand[i] == 0 { b.state[i] = 3 }
+        if b.demand[i] == 0 { b.state[i] = .Excluded }
         else { b.goal += wire_length(t,i) }
     }
     b
@@ -112,11 +129,11 @@ priv fn scan_saved(mut b: Book, t: Transfer, hashes: [u8]) needs { MacRename, st
         if TransferControl.stopped() { break }
         let at = offset_for(t,i)
         let n = wire_length(t,i)
-        if b.state[i] == 3 { continue }
+        if b.state[i] is .Excluded { continue }
         let ok = read_piece(t,at,n,mut buf)? && check_data(t,hashes,i,buf)
         if ok {
             if !t.omitted.is_empty() { put_proof(mut b,i,selected_proof(t,at,buf)) }
-            b.state[i] = 2
+            b.state[i] = .Verified
             b.verified.push(i)
             let ready = record_piece(mut b,t,at,n)
             for j in ready { finish_file(t,j)? }
@@ -133,7 +150,7 @@ priv struct RetryPeer {
 // Only a peer that delivered verified data earns a retry. Back off after
 // repeated disconnects, and never retry a deliberately retired connection.
 priv fn retry_peer(mut b: Book, endpoint: str, now: u64) {
-    if b.disk_error || b.done >= b.goal || b.retries.len() >= 32 { return }
+    if ended(b) || b.retries.len() >= 32 { return }
     let count = b.attempts.get(endpoint) ?? 0
     if count >= 2 { return }
     let .Ok(addr) = try std.sys.SocketAddr.parse(endpoint) else { return }
@@ -176,10 +193,59 @@ priv fn next_address(mut b: Book, now: u64) -> Option<std.sys.SocketAddr> {
     .Some(addr)
 }
 
-priv fn release_peer(book: Mutex<Book>, bits: Vec<u8>, peer: Session, endpoint: str, active: bool) {
+// Start downloading from a peer that was waiting.
+priv fn start_turn(mut b: Book, mut state: Session) {
+    register_peer(mut b,state.bits,true)
+    state.turn = .Sending { bits: state.bits.clone() }
+}
+
+// Let a peer finish what we asked for, then leave.
+priv fn retire(mut b: Book, mut state: Session) {
+    match std.mem.replace(mut state.turn,.Waiting) {
+        .Sending { bits } => { state.turn = .Retiring { bits: move bits }; b.scaling.draining += 1 }
+        other => { state.turn = move other }
+    }
+}
+
+// Keep a retiring peer after all.
+priv fn retain(mut b: Book, mut state: Session) {
+    match std.mem.replace(mut state.turn,.Waiting) {
+        .Retiring { bits } => { state.turn = .Sending { bits: move bits }; b.scaling.draining -= 1 }
+        other => { state.turn = move other }
+    }
+}
+
+priv fn end_turn(mut b: Book, mut state: Session) {
+    match std.mem.replace(mut state.turn,.Waiting) {
+        .Waiting => ()
+        .Sending { bits } => register_peer(mut b,bits,false)
+        .Retiring { bits } => { b.scaling.draining -= 1; register_peer(mut b,bits,false) }
+    }
+}
+
+test "every way out of a turn returns what the peer was counted for" {
+    let b = Book { state: [MISSING,MISSING], demand: [1,1], rarity: [0,0], goal: 2 }
+    let s = Session { bits: [128] }
+    start_turn(mut b,mut s)
+    // A piece announced during the turn was never counted.
+    mark_piece(mut s.bits,1)
+    assert b.online == 1 && b.rarity == [1,0]
+    retire(mut b,mut s)
+    retire(mut b,mut s)
+    assert b.scaling.draining == 1 && b.online == 1
+    retain(mut b,mut s)
+    assert b.scaling.draining == 0 && s.turn is .Sending { .. }
+    retire(mut b,mut s)
+    end_turn(mut b,mut s)
+    end_turn(mut b,mut s)
+    assert b.scaling.draining == 0 && b.online == 0 && b.rarity == [0,0]
+    retire(mut b,mut s)
+    assert s.turn is .Waiting && b.scaling.draining == 0
+}
+
+priv fn release_peer(book: Mutex<Book>, mut peer: Session, endpoint: str) {
     book.with { mut b =>
-        if peer.retiring { b.scaling.draining -= 1 }
-        if active { register_peer(mut b, bits, false) }
+        end_turn(mut b,mut peer)
         let _ = b.connections.remove(endpoint)
         if !peer.private_swarm { offer_peers(mut b,peer.pex); merge(mut b.pex, peer.pex) }
     }
@@ -194,7 +260,7 @@ priv const KEEPALIVE: u64 = 60000000000
 priv const SURPLUS_GRACE: u64 = 5000000000
 
 priv fn useful(b: Book, bits: Vec<u8>) -> bool {
-    for i in 0..b.state.len() { if b.state[i] <= 1 && offered(bits,i) { return true } }
+    for i in 0..b.state.len() { if wanted(b.state[i]) && offered(bits,i) { return true } }
     false
 }
 
@@ -215,7 +281,7 @@ priv fn should_yield(b: Book, waited: u64, crowded: bool) -> bool {
 // Hold a connection that cannot send us anything yet. Returns true once it
 // can, or false when the download ends or another peer should get the slot.
 priv fn await_turn(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>,
-    t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>) -> bool
+    t: Transfer, hashes: [u8], updates: std.sync.Channel<Event>) -> bool
     needs { Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs } fails { PeerError, std.Malformed } {
     let started = std.sys.Clock.now()
     let heard = started
@@ -229,7 +295,7 @@ priv fn await_turn(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         let now = std.sys.Clock.now()
         let crowded = Traffic.crowded()
         let (leave,go) = book.with { mut b =>
-            if b.disk_error || b.done >= b.goal { return (true,false) }
+            if ended(b) { return (true,false) }
             if state.unchoked && b.online < b.scaling.target && useful(b,state.bits) { return (false,true) }
             // A peer that is taking pieces from us has earned its place.
             let idle = now-std.num.max(started,state.served)
@@ -255,7 +321,7 @@ priv fn await_turn(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
 }
 
 test "a choked peer keeps its slot until its turn passes and an untried peer needs it" {
-    let b = Book { state: [0], demand: [1], rarity: [1], goal: 1, running: MAX_CONNECTIONS }
+    let b = Book { state: [MISSING], demand: [1], rarity: [1], goal: 1, running: MAX_CONNECTIONS }
     assert !should_yield(b,CHOKE_PATIENCE,false)
     b.candidates.push(std.sys.SocketAddr.localhost(6881))
     assert !should_yield(b,CHOKE_PATIENCE-1,false)
@@ -273,7 +339,7 @@ test "a choked peer keeps its slot until its turn passes and an untried peer nee
 }
 
 priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>,
-    t: Transfer, hashes: [u8], updates: std.sync.Channel<Update>, endpoint: str, helper_peer: bool = false)
+    t: Transfer, hashes: [u8], updates: std.sync.Channel<Event>, endpoint: str, helper_peer: bool = false)
     needs { MacRename, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
     defer flush_upload(mut state,t.key,updates)
     announce_verified(fd,mut p,mut state,book)?
@@ -281,19 +347,18 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
     // No bitfield means the peer has no pieces.
     let width = book.with { mut b => (b.state.len()+7)/8 }
     if state.bits.len() < width { state.bits.resize_u8(width,0) }
-    let bits: Vec<u8> = []
-    let active = false
-    let transport = if state.udp.enabled && !state.tx.s.is_empty() { "MSE/uTP" } else if state.udp.enabled { "uTP" } else if !state.tx.s.is_empty() { "MSE" } else { "TCP" }
+    let tcp = state.udp.link is .Off
+    let transport = if !tcp && !state.tx.s.is_empty() { "MSE/uTP" } else if !tcp { "uTP" } else if !state.tx.s.is_empty() { "MSE" } else { "TCP" }
     let client = state.remote.clone()
     book.with { mut b => b.connections.insert(endpoint.clone(),"$transport · $client") }
-    defer release_peer(book, bits, state, endpoint, active)
+    defer release_peer(book,mut state,endpoint)
     let holds: Vec<Hold> = []
     defer release_slots(book,holds)
     state.id = book.with { mut b => b.joined += 1; b.joined }
     let exchanged = false
     let downloaded: u64 = 0
     errdefer {
-        if downloaded > 0 && !state.retiring && !TransferControl.stopped() {
+        if downloaded > 0 && !(state.turn is .Retiring { .. }) && !TransferControl.stopped() {
             book.with { mut b => retry_peer(mut b,endpoint,std.sys.Clock.now()) }
         }
     }
@@ -308,24 +373,21 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
             }
         }
         announce_verified(fd,mut p,mut state,book)?
-        if !active {
+        if state.turn is .Waiting {
             if !await_turn(fd,mut p,mut state,book,t,hashes,updates)? {
                 if state.remote_seed { book.with { mut b => spare_peer(mut b,endpoint) } }
                 break
             }
-            bits = state.bits.clone()
-            book.with { mut b => register_peer(mut b, bits, true) }
-            active = true
+            book.with { mut b => start_turn(mut b,mut state) }
         }
         let next = next_piece(fd,mut p,mut state,book,t,hashes,updates,mut holds)?
         let .Some(item) = move next else {
-            if state.retiring { break }
+            if state.turn is .Retiring { .. } { break }
             // Choked, or out of pieces we need. Stay connected.
             book.with { mut b =>
-                register_peer(mut b, bits, false)
+                end_turn(mut b,mut state)
                 b.connections.insert(endpoint.clone(),"$transport · $client")
             }
-            active = false
             continue
         }
         let i = item.index
@@ -333,11 +395,12 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
         let buf = move item.bytes
         let n = buf.len()
         if !check_data(t,hashes,i,buf) {
+            let mixed = item.sources is .Several
             book.with { mut b =>
-                b.state[i] = 0
-                if item.mixed && !b.suspects.contains(i) { b.suspects.push(i) }
+                let before = if b.state[i] is .Verifying { alone } { alone } else { false }
+                b.state[i] = .Missing { alone: mixed || before }
             }
-            if item.mixed { continue }
+            if mixed { continue }
             downloaded = 0
             fail std.Malformed { at: 0 }
         }
@@ -359,14 +422,13 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
                 offer_peers(mut b,additional)
             }
             b.connections.insert(endpoint.clone(),"$transport · $client · ↓ $speed KiB/s")
-            b.state[i] = 2
+            b.state[i] = .Verified
             b.verified.push(i)
             put_proof(mut b,i,proof)
             ready = record_piece(mut b,t,at,n)
-            if helper_peer && !state.retiring && (b.online > b.scaling.target || now-started >= 3000000000)
+            if helper_peer && state.turn is .Sending { .. } && (b.online > b.scaling.target || now-started >= 3000000000)
                 && should_rotate(b,state.bits,speed,t.size) {
-                state.retiring = true
-                b.scaling.draining += 1
+                retire(mut b,mut state)
             }
             let instant = std.sys.Clock.now()
             if instant-b.reported < 250000000 && b.done != b.goal { return }
@@ -387,7 +449,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
         announce_verified(fd,mut p,mut state,book)?
         wire_write(fd,mut p,mut state,[3])?
         state.handoff = true
-        state.cached_piece = []
+        state.cache = .Empty
     }
 }
 
@@ -395,7 +457,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
 priv enum Reached { Nothing, Socket, Peer }
 
 // Some clients hang up on a plain handshake. Offer those encryption once.
-priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let reached: Reached = .Nothing
     // `pump_peer` has already recorded a disk failure in the book.
@@ -408,7 +470,7 @@ priv fn extra(addr: std.sys.SocketAddr, m: Magnet, id: [u8], book: Mutex<Book>, 
     }
 }
 
-priv fn extra_peer(addr: std.sys.SocketAddr, encrypted: bool, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>, mut reached: Reached)
+priv fn extra_peer(addr: std.sys.SocketAddr, encrypted: bool, m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>, mut reached: Reached)
     needs { MacRename, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
     let session = Session { private_swarm: (number(info,"private") ?? 0) == 1 }
     let fd = reach(addr,id,mut session.udp)?
@@ -428,12 +490,12 @@ priv fn extra_peer(addr: std.sys.SocketAddr, encrypted: bool, m: Magnet, id: [u8
     finish_socket(move fd,move session,t.key,seeds)
 }
 
-priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !TransferControl.stopped() {
-        if (book.with { mut b => b.scaling.settled && b.online >= b.scaling.target && worker_room(b) <= b.running-1 }) { return }
+        if (book.with { mut b => b.scaling.growth is .Settled && b.online >= b.scaling.target && worker_room(b) <= b.running-1 }) { return }
         let (candidate,source): (Option<std.sys.SocketAddr>,Option<str>) = book.with { mut b =>
-            if b.disk_error || b.done == b.goal { return (.None,.None) }
+            if ended(b) { return (.None,.None) }
             let host = backup_tracker(mut b,t.size)
             if host.is_some() { return (.None,host) }
             (next_address(mut b,std.sys.Clock.now()),.None)
@@ -453,7 +515,7 @@ priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], 
 }
 
 test "rarest eligible piece first and no duplicate assignments" {
-    let b = Book { state: [0,0,0], demand: [1,1,1], rarity: [2,1,1], goal: 9 }
+    let b = Book { state: [MISSING,MISSING,MISSING], demand: [1,1,1], rarity: [2,1,1], goal: 9 }
     assert assign(mut b, [192]) == .Some(1)
     assert assign(mut b, [192]) == .Some(0)
     assert assign(mut b, [192]).is_none()
@@ -565,7 +627,7 @@ priv const FEW_CANDIDATES: u64 = 64
 // A backup is claimed once, outside the connection loop's critical section.
 // Other workers keep dialing while the tracker responds.
 priv fn backup_tracker(mut b: Book, size: u64) -> Option<str> {
-    if b.disk_error || b.done >= b.goal || b.goal-b.done <= 8*size { return .None }
+    if ended(b) || b.goal-b.done <= 8*size { return .None }
     if b.refreshing || b.candidates.len() >= FEW_CANDIDATES { return .None }
     let .Some(host) = b.backups.try_remove(0) else { return .None }
     b.refreshing = true

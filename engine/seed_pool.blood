@@ -1,16 +1,23 @@
 namespace capillary
 
-// A zero key denotes a newly accepted socket. A download hands off both
-// the descriptor and the exact stream position (including MSE and uTP).
+@derive(Copy)
+priv enum SeedOrigin {
+    // A peer that has yet to say which torrent it wants.
+    Accepted
+    // Left over from the download with this key.
+    Downloaded { key: u64, expires: u64 }
+}
+
+// A download hands off both the descriptor and the exact stream position
+// (including MSE and uTP).
 priv linear struct SeedSocket {
     fd: std.os.Fd
-    key: u64
-    expires: u64 = 0
+    origin: SeedOrigin
     state: Session
 }
 
 priv fn close_seed(move job: SeedSocket) needs { std.sys.Net, std.sys.Clock } {
-    let SeedSocket { fd, key: _, expires: _, state } = move job
+    let SeedSocket { fd, origin: _, state } = move job
     hang_up(fd,mut state.udp)
     std.sys.Net.close_quiet(move fd)
 }
@@ -30,7 +37,7 @@ priv fn queue_seed(seeds: std.sync.Channel<SeedSocket>, move job: SeedSocket) ne
 priv fn finish_socket(move fd: std.os.Fd, move state: Session, key: u64, seeds: std.sync.Channel<SeedSocket>)
     needs { std.sys.Net, std.sys.Clock } {
     let keep = state.handoff
-    let job = SeedSocket { fd: move fd, key, state: move state, expires: std.sys.Clock.now()+120000000000 }
+    let job = SeedSocket { fd: move fd, origin: .Downloaded { key, expires: std.sys.Clock.now()+120000000000 }, state: move state }
     if keep { queue_seed(seeds,move job) } else { close_seed(move job) }
 }
 
@@ -40,15 +47,21 @@ priv struct SeedTarget {
     addr: std.sys.SocketAddr
 }
 
+@derive(Copy)
+priv enum Dial { Now, From { time: u64 }, Underway }
+
 // An address the seeder knows, and when it may be dialed next.
 @derive(Copy)
 priv struct SeedPeer {
     target: SeedTarget
-    after: u64 = 0
+    dial: Dial = .Now
+}
+
+priv fn due(peer: SeedPeer, now: u64) -> bool {
+    match peer.dial { .Now => true, .From { time } => time <= now, .Underway => false }
 }
 
 priv const SEED_PEERS: u64 = 4096
-priv const DIALING: u64 = std.u64.MAX
 // How long to leave a peer alone, in seconds, after each kind of attempt.
 priv const REST_SEED: u64 = 14400
 priv const REST_UNREACHABLE: u64 = 900
@@ -63,7 +76,7 @@ priv fn offer_seeds(mut l: Library, key: u64, addresses: Vec<std.sys.SocketAddr>
             // Drop stopped torrents and resting addresses. Trackers repeat them.
             let live: Set<u64> = Set.new()
             for row in l.rows { let _ = live.insert(row.key) }
-            l.peers = l.peers.filter { p => p.after == DIALING || (p.after <= now && live.contains(p.target.key)) }
+            l.peers = l.peers.filter { p => p.dial is .Underway || (due(p,now) && live.contains(p.target.key)) }
             if l.peers.len() >= SEED_PEERS { return }
         }
         if !l.peers.any({ p => p.target.key == key && p.target.addr == addr }) {
@@ -80,8 +93,8 @@ priv fn take_seed(mut l: Library, now: u64) -> Option<SeedTarget> {
         let at = (l.turn+step)%count
         for i in 0..l.peers.len() {
             let peer = l.peers[i]
-            if peer.target.key != l.rows[at].key || peer.after > now { continue }
-            l.peers[i].after = DIALING
+            if peer.target.key != l.rows[at].key || !due(peer,now) { continue }
+            l.peers[i].dial = .Underway
             l.turn = at+1
             return .Some(peer.target)
         }
@@ -89,10 +102,10 @@ priv fn take_seed(mut l: Library, now: u64) -> Option<SeedTarget> {
     .None
 }
 
-priv fn rest_seed(mut l: Library, target: SeedTarget, after: u64) {
+priv fn rest_seed(mut l: Library, target: SeedTarget, dial: Dial) {
     for i in 0..l.peers.len() {
         let known = l.peers[i].target
-        if known.key == target.key && known.addr == target.addr { l.peers[i].after = after; return }
+        if known.key == target.key && known.addr == target.addr { l.peers[i].dial = dial; return }
     }
 }
 
@@ -108,7 +121,7 @@ test "the seeder shares dials between torrents and rests each address" {
     let .Some(third) = take_seed(mut l,10) else { assert false; return }
     assert first.key == 1 && second.key == 2 && third.key == 1 && third.addr == b
     assert take_seed(mut l,10).is_none()
-    rest_seed(mut l,second,20)
+    rest_seed(mut l,second,.From { time: 20 })
     offer_seeds(mut l,2,[a],15)
     assert take_seed(mut l,19).is_none()
     let .Some(again) = take_seed(mut l,20) else { assert false; return }
@@ -120,7 +133,7 @@ test "the seeder shares dials between torrents and rests each address" {
     let .Some(recommended) = take_seed(mut l,20) else { assert false; return }
     assert recommended.addr == d
     // A stopped torrent is never dialed.
-    rest_seed(mut l,first,0)
+    rest_seed(mut l,first,.Now)
     l.rows.clear()
     assert take_seed(mut l,30).is_none()
 }
@@ -177,7 +190,7 @@ test "handoff waits for publication and rejects failed or stopped transfers" {
     assert seed_status(l,7) is .Pending
     l.pending.clear()
     assert seed_status(l,7) is .Stopped
-    l.rows.push(Update { key: 7, finished: true, seeding: true })
+    l.rows.push(Update { key: 7, stage: .Seeding })
     assert seed_status(l,7) is .Ready
     l.quitting = true
     assert seed_status(l,7) is .Stopped
@@ -191,12 +204,12 @@ priv fn retained_ready(mut job: SeedSocket) -> bool needs { std.sys.Net, std.sys
     wire_ready(job.fd,mut p,mut job.state,100000000)?
 }
 
-priv fn serve_socket(move job: SeedSocket, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
+priv fn serve_socket(move job: SeedSocket, lib: Mutex<Library>, updates: std.sync.Channel<Event>, id: [u8])
     needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { PeerError, std.Malformed, std.sys.IoError } {
-    let SeedSocket { fd, key, expires: _, state } = move job
+    let SeedSocket { fd, origin, state } = move job
     defer std.sys.Net.close_quiet(move fd)
     defer hang_up(fd,mut state.udp)
-    if key == 0 { return upload_stream(fd,lib,updates,id)? }
+    let .Downloaded { key, .. } = origin else { return upload_stream(fd,lib,updates,id)? }
     let .Some(pair) = seed_row(lib,key) else { return }
     let (r,path) = move pair
     let p = watch(fd)?
@@ -208,7 +221,7 @@ priv fn serve_socket(move job: SeedSocket, lib: Mutex<Library>, updates: std.syn
 @derive(Copy)
 priv enum DialResult { Unreachable, Refused, Quiet, Leecher, Seed }
 
-priv fn dial_seed(target: SeedTarget, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8], encrypted: bool) -> DialResult
+priv fn dial_seed(target: SeedTarget, lib: Mutex<Library>, updates: std.sync.Channel<Event>, id: [u8], encrypted: bool) -> DialResult
     needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
     let .Some(pair) = seed_row(lib,target.key) else { return .Unreachable }
     let (r,path) = move pair
@@ -291,15 +304,15 @@ priv const SEED_INBOUND: u64 = 8
 priv const SEED_OUTBOUND: u64 = 32
 priv const SEED_OUTBOUND_MIN: u64 = 8
 
-priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>,
+priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>,
     id: [u8], outbound: bool, spare: bool = false)
     needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
     if !outbound {
         while !seeds.is_closed() {
             let .Ok(job) = seeds.recv_timeout(1000000000) else { continue }
-            if job.key != 0 {
-                let status = lib.with { mut l => seed_status(l,job.key) }
-                if status is .Stopped || std.sys.Clock.now() >= job.expires { close_seed(move job); continue }
+            if job.origin is .Downloaded { key, expires } {
+                let status = lib.with { mut l => seed_status(l,key) }
+                if status is .Stopped || std.sys.Clock.now() >= expires { close_seed(move job); continue }
                 if status is .Pending {
                     std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
                     queue_seed(seeds,move job)
@@ -310,7 +323,7 @@ priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seed
             }
             // The download worker may still own the last permit during handoff.
             if !Traffic.try_peer() {
-                if job.key == 0 { close_seed(move job) }
+                if job.origin is .Accepted { close_seed(move job) }
                 else {
                     std.sys.Clock.sleep(std.time.Duration { ns: 50000000 })
                     queue_seed(seeds,move job)
@@ -336,7 +349,7 @@ priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seed
             continue
         }
         if !Traffic.try_peer() {
-            lib.with { mut l => rest_seed(mut l,target,0) }
+            lib.with { mut l => rest_seed(mut l,target,.Now) }
             std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
             continue
         }
@@ -351,11 +364,11 @@ priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seed
             .Unreachable => REST_UNREACHABLE
             .Refused => REST_UNREACHABLE
         }
-        lib.with { mut l => rest_seed(mut l,target,now_seconds()+rest) }
+        lib.with { mut l => rest_seed(mut l,target,.From { time: now_seconds()+rest }) }
     }
 }
 
-priv fn seed_workers(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>,
+priv fn seed_workers(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>,
     id: [u8], count: u64)
     needs { std.tasks.Tasks, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
     if count == 1 { return seed_worker(lib,updates,seeds,id,false) }
@@ -366,7 +379,7 @@ priv fn seed_workers(lib: Mutex<Library>, updates: std.sync.Channel<Update>, see
     }
 }
 
-priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
+priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
     needs { std.tasks.Tasks, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     let stop = std.sync.Shared.new_mutex<bool>(false)
     defer std.sync.Shared.release_mutex(move stop)

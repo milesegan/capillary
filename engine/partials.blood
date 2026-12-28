@@ -242,7 +242,7 @@ test "offline downloads create the selected tree before discovery and cancellati
         m.trackers.clear()
         let seeds = std.sync.Channel.new<SeedSocket>(32)
         defer drain_seeds(move seeds)
-        let updates = std.sync.Channel.new<Update>(0)
+        let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
         assert download(m,"",dir,1,cache,updates,seeds)? == 1
         assert std.sys.Fs.exists("$dir/Fixture/nested/middle.bin.part")?
