@@ -26,7 +26,13 @@ priv struct Book {
     online: u64 = 0
     waiting: u64 = 0
     limit: u64 = MAX_CONNECTIONS
-    partials: Vec<InFlight> = []
+    parts: Vec<Part> = []
+    opened: u64 = 0
+    // Pieces that failed their hash with blocks from several peers. One peer
+    // must supply all of the next copy, so that a bad one gives itself away.
+    suspects: Vec<u64> = []
+    // Numbers each connection, to tell the sources of a piece apart.
+    joined: u64 = 0
     scaling: Scaling = Scaling {}
     disk_error: bool = false
     rate: MeterSample = MeterSample {}
@@ -46,7 +52,7 @@ priv fn offered(bits: Vec<u8>, i: u64) -> bool {
 
 priv fn assign(mut b: Book, bits: Vec<u8>) -> Option<u64> {
     if b.disk_error || b.done == b.goal { return .None }
-    for item in b.partials {
+    for item in b.parts {
         if b.state[item.index] == 0 && offered(bits,item.index) {
             b.state[item.index] = 1
             return .Some(item.index)
@@ -281,8 +287,9 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
     let client = state.remote.clone()
     book.with { mut b => b.connections.insert(endpoint.clone(),"$transport · $client") }
     defer release_peer(book, bits, state, endpoint, active)
-    let pending: Vec<InFlight> = []
-    defer release_slots(book,pending)
+    let holds: Vec<Hold> = []
+    defer release_slots(book,holds)
+    state.id = book.with { mut b => b.joined += 1; b.joined }
     let exchanged = false
     let downloaded: u64 = 0
     errdefer {
@@ -310,7 +317,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
             book.with { mut b => register_peer(mut b, bits, true) }
             active = true
         }
-        let next = next_piece(fd,mut p,mut state,book,t,hashes,updates,mut pending)?
+        let next = next_piece(fd,mut p,mut state,book,t,hashes,updates,mut holds)?
         let .Some(item) = move next else {
             if state.retiring { break }
             // Choked, or out of pieces we need. Stay connected.
@@ -326,8 +333,11 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
         let buf = move item.bytes
         let n = buf.len()
         if !check_data(t,hashes,i,buf) {
-            book.with { mut b => b.state[i] = 0 }
-            if item.inherited { continue }
+            book.with { mut b =>
+                b.state[i] = 0
+                if item.mixed && !b.suspects.contains(i) { b.suspects.push(i) }
+            }
+            if item.mixed { continue }
             downloaded = 0
             fail std.Malformed { at: 0 }
         }
@@ -339,7 +349,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
             }
         }
         let proof = if t.omitted.is_empty() { Vec.new<u8>() } else { selected_proof(t,at,buf) }
-        downloaded += n
+        downloaded = state.received
         let now = std.sys.Clock.now()
         let speed = sample_speed(mut meter,now,downloaded)
         let additional = std.mem.take(mut state.pex)
@@ -364,6 +374,7 @@ priv fn pump_peer(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book
             let rate = sample_speed(mut b.rate,instant,b.done)
             progress(t,b,endpoint,rate,updates) ?? ()
         }
+        if (book.with { mut b => b.done == b.goal }) { TransferControl.complete() }
         // Only the worker that accounts for the last verified byte renames the file.
         for j in ready {
             finish_file(t,j) catch {

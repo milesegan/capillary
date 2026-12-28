@@ -109,7 +109,7 @@ Build each revision (for example, `blood build --release -o /tmp/capillary-basel
 python3 dev/bench_swarm.py --runs 3 /tmp/capillary-baseline /tmp/capillary-adaptive
 ```
 
-The benchmark alternates client order and verifies every output byte. Every profile uses a private torrent with 256 KiB pieces:
+The benchmark alternates client order and verifies every output byte. Every profile uses a private torrent with 256 KiB pieces. Pass `--profile NAME` to run just one:
 
 - `churn` — 16 MiB, 4 peers at 1 MiB/s each; 3 disconnect after sending 1 MiB and accept reconnections.
 - `outage` — 4 MiB, 1 peer at 1 MiB/s that disconnects after 1 MiB to verify reconnection.
@@ -118,12 +118,17 @@ The benchmark alternates client order and verifies every output byte. Every prof
 - `mixed` — 32 MiB, 20 peers; the first 4 payload connections run at 0.5 MiB/s and later connections run at 4 MiB/s.
 - `shared` — 32 MiB, 20 peers sharing a combined 4 MiB/s cap.
 - `fast` — 64 MiB, 20 peers at 8 MiB/s per connection.
+- `tail` — 8 MiB, 4 peers at 4 MiB/s, except one that sends 16 KiB/s.
+- `stall` — 8 MiB, 4 peers at 4 MiB/s; one stops answering halfway through a piece.
+- `silent` — 8 MiB, 4 peers at 4 MiB/s, plus 4 that accept a connection and never answer.
+- `corrupt` — 8 MiB, 4 peers at 1 MiB/s; one sends bad data.
 
-The CSV reports end-to-end time, throughput, peak payload connections, connections at 75% of block requests, peak resident memory, and CPU seconds. Each run measures a single CLI download; the desktop worker budget is exercised separately by `blood test`.
+The CSV reports end-to-end time, throughput, peak payload connections, connections at 75% of block requests, peak resident memory, CPU seconds, and data sent more than once. Each run measures a single CLI download; the desktop worker budget is exercised separately by `blood test`.
 
 ## Engine Bounds & Internals
 
 - **Download workers:** Probes up to 16 addresses at once to find a first peer; starts at up to 4 sending peers per torrent and scales to 8 or 16 when additional sources help. Choked or idle peers stay connected without counting against that target and can yield after 35 seconds unless downloading from us. Up to 60 connections per torrent (16 reserved per download; extra connections borrowed from a shared pool that shrinks as **Simultaneous downloads** rises), within a 160-worker app-wide peer budget (leaving 16 free during expansion). **Simultaneous downloads** defaults to 10. Peers that sent verified data get up to two retries after disconnecting.
+- **Finishing:** A piece starts with one peer, but a peer with nothing else to fetch shares its remaining blocks. Once no untouched pieces remain, a block that has waited a second is also requested from another peer, and the slower request is cancelled. A piece that fails its hash with blocks from several peers is fetched again from one peer, which identifies a bad source. When the last piece is verified, other connections get half a second to wind down.
 - **Transport:** Races TCP and uTP in parallel per address, preferring TCP when both answer. uTP implements selective acknowledgments, retransmissions, and LEDBAT congestion control in both directions. Incoming uTP is unsupported; DHT is read-only; NAT-PMP is optional.
 - **Seeding:** Keeps live download connections, accepts incoming TCP peers, and dials peers from trackers, PEX, and (for public torrents) DHT. Backs off known seeds for 4 hours, unreachable addresses for 15 minutes, and interested peers for 1 minute. Runs up to 8 retained/incoming and 32 outbound workers (8 outbound when the 160-peer budget runs low).
 - **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, up to 209,715 pieces per transfer. BitTorrent v2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.

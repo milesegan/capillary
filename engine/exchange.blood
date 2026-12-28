@@ -57,6 +57,8 @@ priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
     let started = std.sys.Clock.now()
     for frame in 0..512 {
         if kind == 0 && frame > 0 { return [] }
+        // While blocks are due, return as soon as the peer goes quiet.
+        if kind == 7 && frame > 0 && !wire_ready(fd,mut p,mut state,0)? { return [] }
         if TransferControl.stopped() || std.sys.Clock.now()-started >= 12000000000 { break }
         let msg = receive(fd,mut p,mut state,kind,true)?
         if msg.is_empty() { continue }
@@ -180,7 +182,7 @@ test "a peer that chokes mid-download stays connected and is asked again" {
         pump_peer(fd,mut p,mut state,book,t,hashes,updates,"local")?
         book.with { mut b =>
             assert b.done == 6 && b.online == 0 && b.waiting == 0
-            assert b.rarity == [0,0] && b.partials.is_empty()
+            assert b.rarity == [0,0] && b.parts.is_empty()
         }
     }
 }

@@ -37,7 +37,10 @@ priv struct Session {
     remote_seed: bool = false
     // When we last sent this peer a block.
     served: u64 = 0
-    // Requests dropped by a choke that the remote may still answer.
+    id: u64 = 0
+    // Block data accepted from this peer.
+    received: u64 = 0
+    // Requests cancelled or dropped by a choke that the remote may still answer.
     stale: u64 = 0
 }
 

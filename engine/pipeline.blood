@@ -1,132 +1,284 @@
 namespace capillary
 
-// Track outstanding requests across piece boundaries. Each TCP connection
-// owns its slots until verification or disconnect.
-priv struct InFlight {
-    index: u64
-    bytes: Vec<u8>
-    seen: Vec<bool>
-    sent: u64 = 0
-    got: u64 = 0
-    // Some blocks came from an earlier connection, so a bad hash does not
-    // identify the peer that completed the piece.
-    inherited: bool = false
+priv const BLOCK: u64 = 16384
+
+@derive(Copy)
+priv struct Block {
+    seen: bool = false
+    // Connections that still owe us this block, and when we last asked.
+    asked: u64 = 0
+    at: u64 = 0
 }
 
-// Partial pieces outlive a choke or disconnect. Otherwise a slow peer that
-// is choked before finishing a large piece would never make progress.
-priv const PARTIAL_BYTES: u64 = 33554432
+// A piece in progress. The book owns its data, so several connections can
+// fill it, and it outlives a peer that chokes or disconnects.
+priv struct Part {
+    id: u64
+    index: u64
+    bytes: Vec<u8>
+    blocks: Vec<Block>
+    got: u64 = 0
+    holders: u64 = 0
+    // With blocks from several peers, a bad hash does not identify the culprit.
+    source: u64 = 0
+    mixed: bool = false
+}
 
-priv fn take_partial(mut b: Book, index: u64) -> Option<InFlight> {
-    for j in 0..b.partials.len() {
-        if b.partials[j].index == index { return b.partials.try_remove(j) }
-    }
+// One connection's unanswered requests for a part.
+priv struct Hold {
+    part: u64
+    index: u64
+    size: u64
+    waiting: Vec<u64> = []
+}
+
+@derive(Copy)
+priv struct Ask {
+    part: u64
+    index: u64
+    offset: u64
+    size: u64
+}
+
+// Bounds the abandoned parts kept for the next peer.
+priv const PARTIAL_BYTES: u64 = 33554432
+// Give a peer this long to answer before asking another for the same block.
+priv const PATIENCE: u64 = 1000000000
+
+priv fn find_part(b: Book, id: u64) -> Option<u64> {
+    for j in 0..b.parts.len() { if b.parts[j].id == id { return .Some(j) } }
     .None
 }
 
-priv fn skip_seen(mut item: InFlight) {
-    while item.sent < item.seen.len() && item.seen[item.sent] { item.sent += 1 }
+// The first block that nobody has been asked for.
+priv fn free_block(part: Part) -> Option<u64> {
+    for j in 0..part.blocks.len() { if !part.blocks[j].seen && part.blocks[j].asked == 0 { return .Some(j) } }
+    .None
 }
 
-priv fn unanswered(pending: Vec<InFlight>) -> u64 {
+priv fn unanswered(holds: Vec<Hold>) -> u64 {
     let n: u64 = 0
-    for item in pending {
-        for j in 0..item.sent { if !item.seen[j] { n += 1 } }
-    }
+    for hold in holds { n += hold.waiting.len() }
     n
 }
 
-priv fn release_slots(book: Mutex<Book>, pending: Vec<InFlight>) {
-    book.with { mut b =>
-        let held: u64 = 0
-        for item in b.partials { held += item.bytes.len() }
-        for item in pending {
-            if b.state[item.index] != 1 { continue }
-            b.state[item.index] = 0
-            if item.got == 0 || held+item.bytes.len() > PARTIAL_BYTES { continue }
-            held += item.bytes.len()
-            b.partials.push(InFlight { index: item.index, bytes: item.bytes.clone(), seen: item.seen.clone(), got: item.got, inherited: true })
-        }
-    }
+priv fn piece_ask(hold: Hold, slot: u64) -> Ask {
+    let offset = slot*BLOCK
+    Ask { part: hold.part, index: hold.index, offset, size: std.num.min(BLOCK,hold.size-offset) }
 }
 
-priv fn accept_block(mut pending: Vec<InFlight>, msg: Vec<u8>) -> Option<u64> fails { std.Malformed } {
+priv fn ask_block(mut b: Book, mut holds: Vec<Hold>, at: u64, slot: u64, now: u64) -> Ask {
+    b.parts[at].blocks[slot].asked += 1
+    b.parts[at].blocks[slot].at = now
+    let id = b.parts[at].id
+    for j in 0..holds.len() {
+        if holds[j].part != id { continue }
+        holds[j].waiting.push(slot)
+        return piece_ask(holds[j],slot)
+    }
+    b.parts[at].holders += 1
+    let hold = Hold { part: id, index: b.parts[at].index, size: b.parts[at].bytes.len(), waiting: [slot] }
+    let ask = piece_ask(hold,slot)
+    holds.push(move hold)
+    ask
+}
+
+// Open the piece just assigned to us, continuing any abandoned work.
+priv fn open_part(mut b: Book, index: u64, size: u64) -> u64 {
+    for j in 0..b.parts.len() { if b.parts[j].index == index { return j } }
+    b.opened += 1
+    b.parts.push(Part { id: b.opened, index, bytes: Vec.filled<u8>(size,0), blocks: Vec.filled<Block>((size+BLOCK-1)/BLOCK,Block {}) })
+    b.parts.len()-1
+}
+
+priv fn holding(holds: Vec<Hold>, id: u64) -> bool {
+    for hold in holds { if hold.part == id { return true } }
+    false
+}
+
+// Choose what to ask this peer for next: the rest of its own pieces, a new
+// piece, a share of another peer's piece, then a second copy of a late block.
+priv fn next_ask(mut b: Book, mut holds: Vec<Hold>, bits: Vec<u8>, t: Transfer, room: u64, now: u64) -> Option<Ask> {
+    for hold in holds {
+        let .Some(at) = find_part(b,hold.part) else { continue }
+        if free_block(b.parts[at]) is .Some(slot) { return .Some(ask_block(mut b,mut holds,at,slot,now)) }
+    }
+    if room == 0 { return .None }
+    if holds.len() >= room { return late_ask(mut b,mut holds,bits,false,now) }
+    if assign(mut b,bits) is .Some(index) {
+        let at = open_part(mut b,index,wire_length(t,index))
+        let .Some(slot) = free_block(b.parts[at]) else { return .None }
+        return .Some(ask_block(mut b,mut holds,at,slot,now))
+    }
+    if b.disk_error { return .None }
+    for at in 0..b.parts.len() {
+        if !shared_part(b,at,bits) { continue }
+        if free_block(b.parts[at]) is .Some(slot) { return .Some(ask_block(mut b,mut holds,at,slot,now)) }
+    }
+    late_ask(mut b,mut holds,bits,true,now)
+}
+
+priv fn shared_part(b: Book, at: u64, bits: Vec<u8>) -> bool {
+    let index = b.parts[at].index
+    b.state[index] == 1 && offered(bits,index) && !b.suspects.contains(index)
+}
+
+// With every piece taken, one slow peer would hold up the whole download.
+// Start from the end, since the first peer answers in order from the front.
+// Without room to join another part, help only with those we already hold.
+priv fn late_ask(mut b: Book, mut holds: Vec<Hold>, bits: Vec<u8>, join: bool, now: u64) -> Option<Ask> {
+    if b.parts.is_empty() || b.state.contains(0) { return .None }
+    let best: Option<(u64,u64)> = .None
+    let least = std.u64.MAX
+    for at in 0..b.parts.len() {
+        if !shared_part(b,at,bits) || (!join && !holding(holds,b.parts[at].id)) { continue }
+        let count = b.parts[at].blocks.len()
+        for back in 1..=count {
+            let slot = count-back
+            let block = b.parts[at].blocks[slot]
+            if block.seen || block.asked >= least || now < block.at+PATIENCE { continue }
+            if (holds.any { h => h.part == b.parts[at].id && h.waiting.contains(slot) }) { continue }
+            least = block.asked
+            best = .Some((at,slot))
+        }
+    }
+    let .Some((at,slot)) = best else { return .None }
+    .Some(ask_block(mut b,mut holds,at,slot,now))
+}
+
+// Take back a request that was never sent.
+priv fn withdraw(mut b: Book, mut holds: Vec<Hold>, ask: Ask) {
+    for hold in mut holds { if hold.part == ask.part { let _ = hold.waiting.pop() ?? 0 } }
+    if find_part(b,ask.part) is .Some(at) { b.parts[at].blocks[ask.offset/BLOCK].asked -= 1 }
+}
+
+priv fn release_hold(mut b: Book, hold: Hold) {
+    let .Some(at) = find_part(b,hold.part) else { return }
+    for slot in hold.waiting { b.parts[at].blocks[slot].asked -= 1 }
+    b.parts[at].holders -= 1
+    if b.parts[at].holders > 0 { return }
+    let index = b.parts[at].index
+    b.state[index] = 0
+    // Large pieces may outlast every peer's turn, so let the next one carry on.
+    // If the piece fails again with several sources, it becomes suspect again.
+    for j in 0..b.suspects.len() { if b.suspects[j] == index { let _ = b.suspects.try_remove(j); break } }
+    let kept: u64 = 0
+    for part in b.parts { if part.holders == 0 { kept += part.bytes.len() } }
+    if b.parts[at].got == 0 || kept > PARTIAL_BYTES { let _ = b.parts.try_remove(at) }
+}
+
+priv fn release_slots(book: Mutex<Book>, holds: Vec<Hold>) {
+    book.with { mut b => for hold in holds { release_hold(mut b,hold) } }
+}
+
+// Drop requests that another peer has answered, and parts with nothing left
+// for us to ask. Returns what to cancel.
+priv fn settle(mut b: Book, mut holds: Vec<Hold>) -> Vec<Ask> {
+    let answered: Vec<Ask> = []
+    let j: u64 = 0
+    while j < holds.len() {
+        let at = find_part(b,holds[j].part)
+        let k: u64 = 0
+        while k < holds[j].waiting.len() {
+            let slot = holds[j].waiting[k]
+            let done = if at is .Some(i) { b.parts[i].blocks[slot].seen } else { true }
+            if !done { k += 1; continue }
+            answered.push(piece_ask(holds[j],slot))
+            let _ = holds[j].waiting.try_remove(k)
+            if at is .Some(i) { b.parts[i].blocks[slot].asked -= 1 }
+        }
+        let more = if at is .Some(i) { free_block(b.parts[i]).is_some() } else { false }
+        if holds[j].waiting.is_empty() && !more {
+            release_hold(mut b,holds[j])
+            let _ = holds.try_remove(j)
+        } else { j += 1 }
+    }
+    answered
+}
+
+priv struct Accepted {
+    fresh: bool = false
+    whole: Option<Part> = .None
+}
+
+// The connection that completes a part takes it out of the book to verify.
+priv fn accept_block(mut b: Book, mut holds: Vec<Hold>, msg: Vec<u8>, source: u64) -> Accepted fails { std.Malformed } {
     if msg.len() <= 9 { fail std.Malformed { at: 0 } }
     let index = word(msg,1)
     let offset = word(msg,5)
-    let slot = offset/16384
-    for j in 0..pending.len() {
-        if pending[j].index != index { continue }
-        let size = pending[j].bytes.len()
-        if offset%16384 != 0 || slot >= pending[j].sent || pending[j].seen[slot] || offset >= size ||
-            msg.len()-9 != std.num.min(16384,size-offset) { fail std.Malformed { at: offset } }
-        pending[j].bytes.copy_from_slice(offset,msg,9,msg.len()-9)
-        pending[j].seen[slot] = true
-        pending[j].got += 1
-        if pending[j].got == pending[j].seen.len() { return .Some(j) }
-        return .None
+    let slot = offset/BLOCK
+    let size = msg.len()-9
+    let found: Option<(u64,u64)> = .None
+    for j in 0..holds.len() {
+        if holds[j].index != index { continue }
+        for k in 0..holds[j].waiting.len() { if holds[j].waiting[k] == slot { found = .Some((j,k)) } }
     }
-    fail std.Malformed { at: index }
+    let .Some((j,k)) = found else { fail std.Malformed { at: index } }
+    if offset%BLOCK != 0 || size != piece_ask(holds[j],slot).size { fail std.Malformed { at: offset } }
+    let _ = holds[j].waiting.try_remove(k)
+    let .Some(at) = find_part(b,holds[j].part) else { return Accepted {} }
+    b.parts[at].blocks[slot].asked -= 1
+    if b.parts[at].blocks[slot].seen { return Accepted {} }
+    b.parts[at].bytes.copy_from_slice(offset,msg,9,size)
+    b.parts[at].blocks[slot].seen = true
+    if b.parts[at].got == 0 { b.parts[at].source = source }
+    else if b.parts[at].source != source { b.parts[at].mixed = true }
+    b.parts[at].got += 1
+    if b.parts[at].got < b.parts[at].blocks.len() { return Accepted { fresh: true } }
+    let _ = holds.try_remove(j)
+    Accepted { fresh: true, whole: b.parts.try_remove(at) }
 }
 
 priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>, t: Transfer,
-    hashes: [u8], updates: std.sync.Channel<Update>, mut pending: Vec<InFlight>) -> Option<InFlight>
+    hashes: [u8], updates: std.sync.Channel<Update>, mut holds: Vec<Hold>) -> Option<Part>
     needs { std.sys.Fs, TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
-    let outstanding = unanswered(pending)
     // Keep roughly four default TCP windows across the swarm. Already sent
     // requests drain naturally before the smaller window takes effect.
     // A larger target can be blocked by the global budget or slow handshakes.
     let online = book.with { mut b => b.online }
     let window = if t.size < 65536 { 8u64 } else if online > 4 { std.num.min(state.window,256/online) } else { state.window }
     let cap: u64 = if t.size < 65536 || (t.size >= 1048576 && online > 4) { 1 } else { 8 }
+    // Time spent waiting on a peer that owes us blocks.
+    let quiet: u64 = 0
     while !TransferControl.stopped() {
+        let answered = book.with { mut b => settle(mut b,mut holds) }
+        for ask in answered {
+            send_request(fd,mut p,mut state,8,ask)?
+            // The block may already be on its way.
+            state.stale += 1
+        }
+        let outstanding = unanswered(holds)
         while outstanding < window {
-            if pending.is_empty() || pending[pending.len()-1].sent == pending[pending.len()-1].seen.len() {
-                if state.retiring || pending.len() >= cap { break }
-                let saved: Option<InFlight> = .None
-                let slot = book.with { mut b =>
-                    let found = assign(mut b,state.bits)
-                    if found is .Some(index) { saved = take_partial(mut b,index) }
-                    found
-                }
-                let .Some(i) = slot else { break }
-                if move saved is .Some(item) {
-                    skip_seen(mut item)
-                    pending.push(move item)
-                } else {
-                    let n = wire_length(t,i)
-                    pending.push(InFlight { index: i, bytes: Vec.filled<u8>(n,0), seen: Vec.filled<bool>((n+16383)/16384,false) })
-                }
+            let next = book.with { mut b =>
+                next_ask(mut b,mut holds,state.bits,t,if state.retiring { 0 } else { cap },std.sys.Clock.now())
             }
-            let j = pending.len()-1
-            let offset = pending[j].sent*16384
-            let n = std.num.min(16384,pending[j].bytes.len()-offset)
+            let .Some(ask) = next else { break }
             // A recovered peer must wait if a queued download took its slot.
             // Drain any outstanding replies before sleeping.
             if !Traffic.request_slot(t.key, std.sys.Clock.now()) {
-                book.with { mut b => b.scaling.limited = true }
+                book.with { mut b =>
+                    b.scaling.limited = true
+                    withdraw(mut b,mut holds,ask)
+                }
                 if outstanding > 0 { break }
                 if TransferControl.stopped() { return .None }
                 std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
                 continue
             }
             let before = std.sys.Clock.now()
-            let paced = pace(t.key,false,n,t.limit)?
+            let paced = pace(t.key,false,ask.size,t.limit)?
             if paced { book.with { mut b => b.scaling.limited = true } }
-            if !Traffic.request_slot(t.key, std.sys.Clock.now()) { continue }
-            let q = std.bytes.Bytes.new()
-            q.push_byte(6)
-            q.push_u32_be(pending[j].index.to_u32())
-            q.push_u32_be(offset.to_u32())
-            q.push_u32_be(n.to_u32())
-            wire_write(fd,mut p,mut state,q)?
-            pending[j].sent += 1
-            skip_seen(mut pending[j])
+            if !Traffic.request_slot(t.key, std.sys.Clock.now()) {
+                book.with { mut b => withdraw(mut b,mut holds,ask) }
+                continue
+            }
+            send_request(fd,mut p,mut state,6,ask)?
             outstanding += 1
             // Drain responses promptly when the limiter slows requests.
             if std.sys.Clock.now()-before >= 10000000 { break }
         }
         if outstanding == 0 {
+            quiet = 0
             if state.retiring {
                 // Availability can change while outstanding blocks drain.
                 let leave = book.with { mut b =>
@@ -138,8 +290,8 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
                 state.retiring = false
                 continue
             }
-            // Retain a usable connection while another peer owns the final
-            // pieces. A disconnect releases those assignments for retry.
+            // Retain a usable connection while other peers work on the final
+            // pieces. We may be asked to take over a late block.
             let wait = book.with { mut b =>
                 if b.disk_error || b.done == b.goal { return false }
                 for i in 0..b.state.len() {
@@ -155,80 +307,169 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
             }
             continue
         }
+        // Look up regularly: another peer may have answered for this one.
+        if !wire_ready(fd,mut p,mut state,100000000)? {
+            quiet += 100000000
+            if quiet >= 12000000000 { fail std.Malformed { at: 0 } }
+            continue
+        }
         let msg = receive_duplex(fd,mut p,mut state,7,book,t,hashes,updates)?
+        if msg.is_empty() { continue }
         if msg[0] == 0 {
             // A choke discards our requests. Let other peers have the pieces.
             state.stale += outstanding
-            release_slots(book,pending)
-            pending.clear()
+            release_slots(book,holds)
+            holds.clear()
             return .None
         }
-        let accepted: Option<Option<u64>> = try accept_block(mut pending,msg)
-        let .Some(completed) = accepted else {
+        quiet = 0
+        let accepted: Option<Accepted> = book.with { mut b => try accept_block(mut b,mut holds,msg,state.id) }
+        let .Some(block) = move accepted else {
             if state.stale == 0 { fail std.Malformed { at: 0 } }
             state.stale -= 1
             continue
         }
-        outstanding -= 1
-        book.with { mut b => b.scaling.bytes += msg.len()-9 }
+        if block.fresh {
+            state.received += msg.len()-9
+            book.with { mut b => b.scaling.bytes += msg.len()-9 }
+        }
         Traffic.received(t.key, std.sys.Clock.now())
-        if completed is .Some(j) { return pending.try_remove(j) }
+        if block.whole.is_some() { return move block.whole }
     }
     .None
 }
 
-test "pipeline accepts interleaved blocks and rejects duplicates" {
-    let pending: Vec<InFlight> = [
-        InFlight { index: 1, bytes: [0], seen: [false], sent: 1 },
-        InFlight { index: 2, bytes: [0], seen: [false], sent: 1 }]
-    let msg: Vec<u8> = [7,0,0,0,2,0,0,0,0,44]
-    assert accept_block(mut pending,msg)? == .Some(1)
-    assert pending[1].bytes[0] == 44
-    assert (try accept_block(mut pending,msg)).is_err()
+// A request is message 6 and its cancellation is message 8.
+priv fn send_request(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: u8, ask: Ask)
+    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
+    let q = std.bytes.Bytes.new()
+    q.push_byte(kind)
+    q.push_u32_be(ask.index.to_u32())
+    q.push_u32_be(ask.offset.to_u32())
+    q.push_u32_be(ask.size.to_u32())
+    wire_write(fd,mut p,mut state,q)?
 }
 
-test "disconnect releases only unverified reservations" {
-    let book = Mutex.new(Book { state: [1,2,1], demand: [1,1,1], rarity: [1,1,1] })
-    let pending: Vec<InFlight> = [
-        InFlight { index: 0, bytes: [], seen: [] },
-        InFlight { index: 1, bytes: [], seen: [] }]
-    release_slots(book,pending)
-    let end = Mutex.into_inner(move book)
-    assert end.state[0] == 0 && end.state[1] == 2 && end.state[2] == 1
+priv fn test_block(index: u8, slot: u8, size: u64, fill: u8) -> Vec<u8> {
+    let offset = slot.to_u64()*BLOCK
+    let msg: Vec<u8> = [7,0,0,0,index,0,0,(offset/256).to_u8(),0]
+    msg.push_bytes(Vec.filled<u8>(size,fill))
+    msg
 }
 
-test "short final block may arrive first but unsolicited data is rejected" {
-    let pending: Vec<InFlight> = [
-        InFlight { index: 7, bytes: Vec.filled<u8>(16385,0), seen: [false,false], sent: 1 }]
-    let last: Vec<u8> = [7,0,0,0,7,0,0,64,0,67]
-    assert (try accept_block(mut pending,last)).is_err()
-    pending[0].sent = 2
-    assert accept_block(mut pending,last)?.is_none()
-    assert pending[0].bytes[16384] == 67
-    let first: Vec<u8> = [7,0,0,0,7,0,0,0,0]
-    first.push_bytes(Vec.filled<u8>(16384,23))
-    assert accept_block(mut pending,first)? == .Some(0)
-    assert pending[0].bytes[16383] == 23 && pending[0].bytes[16384] == 67
+priv fn test_book(count: u64) -> Book {
+    Book { state: Vec.filled<u8>(count,0), demand: Vec.filled<u8>(count,1), rarity: Vec.filled<u8>(count,1), goal: count*40000 }
 }
 
-test "partial pieces survive a choke and only their missing blocks are requested" {
-    let b = Book { state: [1,1,0], demand: [1,1,1], rarity: [1,1,1], goal: 3 }
+priv fn ask_all(mut b: Book, mut holds: Vec<Hold>, t: Transfer, room: u64, now: u64) -> u64 {
+    let n: u64 = 0
+    while next_ask(mut b,mut holds,[],t,room,now).is_some() { n += 1 }
+    n
+}
+
+test "blocks may arrive in any order but unrequested data is rejected" {
+    let t = Transfer { key: 1, path: "", size: 40000, total: 40000 }
+    let b = test_book(1)
+    let holds: Vec<Hold> = []
+    let first = next_ask(mut b,mut holds,[],t,1,0)
+    assert first is .Some(ask) && ask.offset == 0 && ask.size == BLOCK
+    assert (try accept_block(mut b,mut holds,test_block(0,2,7232,3),1)).is_err()
+    assert ask_all(mut b,mut holds,t,1,0) == 2
+    assert (try accept_block(mut b,mut holds,test_block(0,2,7231,3),1)).is_err()
+    assert accept_block(mut b,mut holds,test_block(0,2,7232,3),1)?.whole.is_none()
+    assert (try accept_block(mut b,mut holds,test_block(0,2,7232,3),1)).is_err()
+    let _ = accept_block(mut b,mut holds,test_block(0,1,BLOCK,2),1)?
+    let end = accept_block(mut b,mut holds,test_block(0,0,BLOCK,1),1)?
+    let .Some(part) = move end.whole else { assert false; return }
+    assert part.bytes[0] == 1 && part.bytes[BLOCK] == 2 && part.bytes[39999] == 3 && !part.mixed
+    assert holds.is_empty() && b.parts.is_empty() && b.state[0] == 1
+}
+
+test "a partial piece survives a disconnect and only its missing blocks are requested" {
+    let t = Transfer { key: 1, path: "", size: 40000, total: 120000 }
+    let b = test_book(3)
+    let holds: Vec<Hold> = []
+    b.next = 1
+    assert ask_all(mut b,mut holds,t,2,0) == 6
+    let _ = accept_block(mut b,mut holds,test_block(1,1,BLOCK,7),1)?
     let book = Mutex.new(move b)
-    let pending: Vec<InFlight> = [
-        InFlight { index: 1, bytes: Vec.filled<u8>(40000,7), seen: [true,false,true], sent: 3, got: 2 },
-        InFlight { index: 0, bytes: Vec.filled<u8>(40000,0), seen: [false,false,false], sent: 1 }]
-    assert unanswered(pending) == 2
-    release_slots(book,pending)
+    release_slots(book,holds)
     let end = Mutex.into_inner(move book)
-    assert end.state == [0,0,0] && end.partials.len() == 1
+    assert end.state == [0,0,0] && end.parts.len() == 1
     // The partial piece comes first, ahead of untouched pieces.
-    assert assign(mut end,[224]) == .Some(1)
-    let .Some(item) = take_partial(mut end,1) else { assert false; return }
-    skip_seen(mut item)
-    assert item.inherited && item.sent == 1 && item.got == 2 && end.partials.is_empty()
-    item.sent += 1
-    skip_seen(mut item)
-    assert item.sent == 3
-    let resumed: Vec<InFlight> = [move item]
-    assert unanswered(resumed) == 1
+    let again: Vec<Hold> = []
+    assert ask_all(mut end,mut again,t,1,0) == 2
+    assert again.len() == 1 && again[0].index == 1 && again[0].waiting == [0,2]
+    let _ = accept_block(mut end,mut again,test_block(1,0,BLOCK,7),2)?
+    let last = accept_block(mut end,mut again,test_block(1,2,7232,7),2)?
+    let .Some(part) = move last.whole else { assert false; return }
+    assert part.mixed
+}
+
+test "idle peers share the last piece and then race for its late blocks" {
+    let t = Transfer { key: 1, path: "", size: 40000, total: 40000 }
+    let b = test_book(1)
+    let slow: Vec<Hold> = []
+    let fast: Vec<Hold> = []
+    assert next_ask(mut b,mut slow,[],t,1,0).is_some()
+    // Untouched blocks go first. A fresh request gets time to be answered.
+    assert ask_all(mut b,mut fast,t,1,0) == 2 && fast[0].waiting == [1,2]
+    let _ = accept_block(mut b,mut fast,test_block(0,1,BLOCK,5),2)?
+    let _ = accept_block(mut b,mut fast,test_block(0,2,7232,5),2)?
+    assert settle(mut b,mut fast).is_empty() && fast.is_empty()
+    assert next_ask(mut b,mut fast,[],t,1,PATIENCE-1).is_none()
+    assert next_ask(mut b,mut fast,[],t,1,PATIENCE) is .Some(late) && late.offset == 0
+    // Never ask the same peer twice.
+    assert next_ask(mut b,mut fast,[],t,2,PATIENCE*9).is_none()
+    let end = accept_block(mut b,mut fast,test_block(0,0,BLOCK,5),2)?
+    assert end.whole is .Some(part) && !part.mixed
+    // The slow peer's request is cancelled, and it may still answer.
+    let answered = settle(mut b,mut slow)
+    assert answered.len() == 1 && answered[0].size == BLOCK && slow.is_empty()
+    assert b.state[0] == 1 && b.parts.is_empty()
+}
+
+test "late blocks wait while whole pieces are missing" {
+    let t = Transfer { key: 1, path: "", size: 40000, total: 80000 }
+    let b = test_book(2)
+    let slow: Vec<Hold> = []
+    let limited: Vec<Hold> = []
+    assert ask_all(mut b,mut slow,t,1,0) == 3
+    // This peer only has the piece that is already taken.
+    assert next_ask(mut b,mut limited,[128],t,1,PATIENCE*2).is_none()
+    b.state[1] = 2
+    assert next_ask(mut b,mut limited,[128],t,1,PATIENCE*2).is_some()
+}
+
+test "a piece that failed with several sources is retried by one peer alone" {
+    let t = Transfer { key: 1, path: "", size: 40000, total: 40000 }
+    let b = test_book(1)
+    b.suspects.push(0)
+    let one: Vec<Hold> = []
+    let two: Vec<Hold> = []
+    assert next_ask(mut b,mut one,[],t,1,0).is_some()
+    assert next_ask(mut b,mut two,[],t,1,PATIENCE*2).is_none()
+    let _ = accept_block(mut b,mut one,test_block(0,0,BLOCK,5),1)?
+    // If that peer leaves early, its progress is kept for the others.
+    release_hold(mut b,one[0])
+    assert b.state[0] == 0 && b.parts[0].got == 1 && b.suspects.is_empty()
+    assert ask_all(mut b,mut two,t,1,0) == 2
+}
+
+test "a dropped racer leaves the other peer's work in place" {
+    let t = Transfer { key: 1, path: "", size: 40000, total: 40000 }
+    let b = test_book(1)
+    let slow: Vec<Hold> = []
+    let fast: Vec<Hold> = []
+    assert ask_all(mut b,mut slow,t,1,0) == 3
+    assert ask_all(mut b,mut fast,t,1,PATIENCE) == 3
+    release_hold(mut b,slow[0])
+    assert b.state[0] == 1 && b.parts[0].holders == 1 && b.parts[0].blocks[1].asked == 1
+    // A request for a part that was since replaced cannot fill the new one.
+    release_hold(mut b,fast[0])
+    assert b.state[0] == 0 && b.parts.is_empty()
+    let next: Vec<Hold> = []
+    assert next_ask(mut b,mut next,[],t,1,0).is_some()
+    assert !accept_block(mut b,mut slow,test_block(0,0,BLOCK,5),1)?.fresh
+    assert b.parts[0].got == 0 && settle(mut b,mut fast).len() == 3
 }

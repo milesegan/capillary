@@ -5,11 +5,14 @@ namespace capillary
 pub shareable service TransferControl {
     fn stopped() -> bool;
     fn commit() -> bool;
+    // Nothing more is needed from peers.
+    fn complete();
 }
 
 pub layer TransferControl.Unrestricted: TransferControl {
     fn stopped() -> bool { false }
     fn commit() -> bool { true }
+    fn complete() {}
 }
 
 pub layer TransferControl.Tracked(move live: std.sync.Shared<Mutex<Map<u64, bool>>>, move key: u64): TransferControl {
@@ -19,6 +22,18 @@ pub layer TransferControl.Tracked(move live: std.sync.Shared<Mutex<Map<u64, bool
     fn commit() -> bool {
         std.sync.Shared.with_mutex(live) { mut entries => entries.remove(key).is_some() }
     }
+    fn complete() {}
+}
+
+// Peers may keep a transfer waiting on a handshake or a late block. Once
+// nothing more is needed, allow a moment to hand connections over, then stop.
+pub layer TransferControl.UntilDone(move done: std.sync.Shared<Mutex<u64>>): TransferControl needs { TransferControl, std.sys.Clock } {
+    fn stopped() -> bool {
+        let at = std.sync.Shared.with_mutex(done) { mut v => v }
+        (at > 0 && std.sys.Clock.now()-at >= 500000000) || TransferControl.stopped()
+    }
+    fn commit() -> bool { TransferControl.commit() }
+    fn complete() { std.sync.Shared.with_mutex(done) { mut v => v = std.sys.Clock.now() } }
 }
 
 priv fn claim(live: std.sync.Shared<Mutex<Map<u64, bool>>>, key: u64) -> bool {

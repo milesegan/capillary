@@ -21,7 +21,8 @@ from contextlib import ExitStack
 HOST = "127.0.0.1"
 MIB = 1024 * 1024
 PIECE = 256 * 1024
-PROFILES = {"slow": (32, 0.5), "fast": (64, 8), "mixed": (32, 0.5), "shared": (32, 4), "churn": (16, 1), "outage": (4, 1), "choke": (32, 0.5)}
+PROFILES = {"slow": (32, 0.5), "fast": (64, 8), "mixed": (32, 0.5), "shared": (32, 4), "churn": (16, 1), "outage": (4, 1), "choke": (32, 0.5),
+            "tail": (8, 4), "stall": (8, 4), "silent": (8, 4), "corrupt": (8, 1)}
 
 
 def read(conn, size):
@@ -45,18 +46,22 @@ def run(binary, profile):
     hashes = b"".join(hashlib.sha1(p).digest() for p in pieces)
     info = (b"d6:lengthi%de4:name4:test12:piece lengthi%de6:pieces%d:" %
             (size * MIB, PIECE, len(hashes)) + hashes + b"7:privatei1ee")
-    peer_count = {"churn": 4, "outage": 1, "choke": 8}.get(profile, 20)
+    peer_count = {"churn": 4, "outage": 1, "choke": 8, "tail": 4, "stall": 4, "silent": 8, "corrupt": 4}.get(profile, 20)
     lock = threading.Lock()
-    active = peak = started = greeted = 0
+    active = peak = started = greeted = wasted = 0
+    served = set()
     shared_deadline = 0.0
     samples = []
     stop = threading.Event()
 
-    def seed(conn):
-        nonlocal active, peak, started, greeted, shared_deadline
+    def seed(conn, mute):
+        nonlocal active, peak, started, greeted, wasted, shared_deadline
         streaming = False
         with conn:
             try:
+                if mute:
+                    stop.wait()
+                    return
                 hello = read(conn, 68)
                 conn.sendall(hello[:48] + b"-BM0001-123456789012" + struct.pack("!IB", 1 + (len(pieces) + 7) // 8, 5)
                              + b"\xff" * ((len(pieces) + 7) // 8))
@@ -82,8 +87,14 @@ def run(binary, profile):
                             peak = max(peak, active)
                             # Make later candidates faster regardless of tracker shuffle.
                             rate = 4 if profile == "mixed" and started > 4 else speed
+                            if profile == "tail" and started == 2:
+                                rate = 1 / 64
+                            corrupt = profile == "corrupt" and started == 2
+                            stalls = profile == "stall" and started == 2
                         deadline = time.monotonic()
                     index, offset, length = struct.unpack("!III", msg[1:])
+                    if stalls and sent >= PIECE // 2:
+                        continue
                     with lock:
                         if profile == "shared":
                             deadline = shared_deadline
@@ -92,9 +103,12 @@ def run(binary, profile):
                             shared_deadline = deadline
                         samples.append(active)
                     time.sleep(max(0, deadline - time.monotonic()))
-                    conn.sendall(struct.pack("!IBII", length + 9, 7, index, offset)
-                                 + pieces[index][offset:offset + length])
+                    block = b"\xff" * length if corrupt else pieces[index][offset:offset + length]
+                    conn.sendall(struct.pack("!IBII", length + 9, 7, index, offset) + block)
                     sent += length
+                    with lock:
+                        wasted += length if (index, offset) in served else 0
+                        served.add((index, offset))
                     if profile == "choke" and sent % (2 * MIB) == 0:
                         conn.sendall(struct.pack("!IB", 1, 0))
                         drain(conn, 1)
@@ -108,7 +122,7 @@ def run(binary, profile):
                     with lock:
                         active -= 1
 
-    def accept(listener):
+    def accept(listener, mute):
         while not stop.is_set():
             try:
                 conn, _ = listener.accept()
@@ -116,7 +130,7 @@ def run(binary, profile):
                 continue
             except OSError:
                 return
-            threading.Thread(target=seed, args=(conn,), daemon=True).start()
+            threading.Thread(target=seed, args=(conn, mute), daemon=True).start()
 
     def announce():
         for payload in (struct.pack("!Q", 42), struct.pack("!III", 900, 0, peer_count) + peers):
@@ -128,13 +142,13 @@ def run(binary, profile):
         tracker = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
         tracker.bind((HOST, 0))
         peers = b""
-        for _ in range(peer_count):
+        for number in range(peer_count):
             listener = stack.enter_context(socket.socket())
             listener.bind((HOST, 0))
             listener.listen()
             listener.settimeout(.2)
             peers += socket.inet_aton(HOST) + struct.pack("!H", listener.getsockname()[1])
-            threading.Thread(target=accept, args=(listener,), daemon=True).start()
+            threading.Thread(target=accept, args=(listener, profile == "silent" and number >= 4), daemon=True).start()
         threading.Thread(target=announce, daemon=True).start()
         url = f"udp://{HOST}:{tracker.getsockname()[1]}/".encode()
         (folder / "test.torrent").write_bytes(b"d8:announce%d:" % len(url) + url + b"4:info" + info + b"e")
@@ -166,7 +180,7 @@ def run(binary, profile):
                     raise ValueError("incorrect output")
             if output.read(1):
                 raise ValueError("extra output")
-        print(f"{binary.name},{profile},{elapsed:.3f},{size / elapsed:.2f},{peak},{samples[3*len(samples)//4]},{rss / MIB:.2f},{cpu:.3f}", flush=True)
+        print(f"{binary.name},{profile},{elapsed:.3f},{size / elapsed:.2f},{peak},{samples[3*len(samples)//4]},{rss / MIB:.2f},{cpu:.3f},{wasted / MIB:.2f}", flush=True)
 
 
 if __name__ == "__main__":
@@ -175,7 +189,7 @@ if __name__ == "__main__":
     parser.add_argument("--runs", type=int, default=1)
     parser.add_argument("--profile", choices=PROFILES)
     args = parser.parse_args()
-    print("binary,profile,seconds,MiB/s,peak_payload_peers,peers_at_75pct_requests,peak_RSS_MiB,cpu_seconds", flush=True)
+    print("binary,profile,seconds,MiB/s,peak_payload_peers,peers_at_75pct_requests,peak_RSS_MiB,cpu_seconds,repeated_MiB", flush=True)
     for iteration in range(args.runs):
         for name in ([args.profile] if args.profile else PROFILES):
             for client in (args.binary if iteration % 2 == 0 else reversed(args.binary)):

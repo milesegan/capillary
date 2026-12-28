@@ -131,7 +131,10 @@ priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8]
     let race = Mutex.new(Contest { next: cursor })
     let base = t.clone()
     let count = if peers.len() <= 4 { 1u64 } else if m.parallel < 4 { std.num.max(1,m.parallel) } else { PROBES }
-    lanes(race,m,peers,id,base,updates,directory,seeds,count)
+    // A silent probe must not hold up a preview or a finished download.
+    let done = std.sync.Shared.new_mutex<u64>(0)
+    defer std.sync.Shared.release_mutex(move done)
+    provide { TransferControl.UntilDone(done.share()) } { lanes(race,m,peers,id,base,updates,directory,seeds,count) }
     let end = Mutex.into_inner(move race)
     if end.result is .Some(last) { t = last.clone() }
     (end.ok, end.next)
@@ -184,7 +187,7 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
     t.disk_error = false
     t.members = move plan.members
     t.total = total
-    if m.preview { return }
+    if m.preview { TransferControl.complete(); return }
     set_offsets(mut t)
     t.disk_error = true
     if !t.prepared { setup_parts(mut t)?; t.prepared = true }
@@ -205,6 +208,7 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
         t.disk_error = true
         if !b.proofs.is_empty() && !t.cache.is_empty() { write_private("${t.cache}.proofs", b.proofs)? }
         t.disk_error = false
+        TransferControl.complete()
         return
     }
     report(updates, t, "Waiting for seed", 0, false, false)
