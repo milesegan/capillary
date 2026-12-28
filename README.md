@@ -2,24 +2,18 @@
 
 A native macOS BitTorrent client written in [Blood](https://github.com/anomalyco/blood).
 
-Capillary implements its BitTorrent engine, high-density desktop UI, procedural icon generator, and loopback test peers in Blood, using Blood's GPU-accelerated `pkg/ui` toolkit with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
+Capillary implements its BitTorrent engine, GPU-accelerated desktop UI, and app icon generator in Blood, with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
 
 ![Capillary desktop UI showing public-domain BitTorrent transfers in progress](docs/screenshot.webp)
 
-## Highlights
+## Features
 
-### Desktop UI
-- **Sidebar-free, high-density transfer table** designed for hundreds of transfers, with **Compact** (28 pt) and **Standard** (42 pt) row densities, Dark / Light / System themes, and sortable columns (`Transfer`, `Progress`, `Size`, `Down`, `Up`, `Ratio`, `Peers`, `ETA`, plus toggleable `Added` and `Tracker` columns via `⋯`).
-- **Live telemetry header** with real-time download and upload throughput, a dual-series sparkline, and a clickable bandwidth popover for instant global speed caps and scheduled throttling.
-- **Fast filtering & bulk control** with status segments (`All`, `Active`, `Downloading`, `Seeding`, `Paused`, `Done`, `Errors`), a tracker host popover, live search, inline row play/pause on hover, a right-click context menu, and a contextual bulk-action bar when multiple transfers are selected.
-- **Docked Inspector** (`⌘I`) with collapsed and expanded heights, per-transfer speed trace, progress summary, quick actions, multi-select totals, and tabbed details (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**).
-- **Pre-download file review** for `.torrent` files (and magnets with **Choose files first** enabled), allowing per-file **High**, **Normal**, and **Skip** priorities before downloading.
-
-### BitTorrent Engine
-- **v1, v2, and hybrid** `.torrent` files and magnet links (hybrid torrents use their v1 representation).
-- **Peer discovery & transport:** UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only DHT lookup, Peer Exchange (PEX), pipelined piece requests with priority and rarest-first selection, outgoing uTP alongside TCP, and optional legacy MSE encryption.
-- **Resume & integrity:** Piece-level resume verification, visible `.part` files during downloads, selective file publication, manual verification, and automatic seeding with optional ratio and idle limits.
-- **CLI mode:** One-shot terminal downloads alongside the full desktop app.
+- **High-density transfer table** with Compact and Standard row densities, Dark / Light / System themes, sortable columns, status filters, tracker filtering, live search, and bulk selection.
+- **Live throughput & bandwidth controls** with real-time download/upload rates, sparklines, global speed caps, and scheduled throttling.
+- **Docked Inspector (`⌘I`)** with per-transfer speed traces, file priorities, connected peers, trackers, and per-transfer limits.
+- **Pre-download file selection** for `.torrent` files and magnets (when **Choose files first** is enabled), with per-file **High**, **Normal**, and **Skip** priorities.
+- **BitTorrent v1, v2, and hybrid** support over TCP and outgoing uTP, with UDP/HTTP(S) trackers, IPv4/IPv6 peers, read-only DHT, PEX, optional legacy MSE encryption, piece-level resume, and automatic seeding with ratio and idle limits.
+- **CLI mode** for one-shot terminal downloads.
 
 ## Requirements
 
@@ -29,9 +23,7 @@ Capillary implements its BitTorrent engine, high-density desktop UI, procedural 
 ## Build & Run
 
 ```sh
-blood check
-blood test
-blood lint
+blood check && blood test && blood lint
 blood build -o capillary
 
 mkdir -p Capillary.app/Contents/MacOS Capillary.app/Contents/Resources
@@ -43,16 +35,15 @@ codesign --force --sign - Capillary.app
 open Capillary.app
 ```
 
-You can drop `.torrent` files or magnet links directly onto the window, double-click `.torrent` files in Finder, click `magnet:` links in your browser, or open them via `⌘O` / `⌘N`.
+Drop `.torrent` files or magnet links onto the window, double-click `.torrent` files in Finder, click `magnet:` links in your browser, or use `⌘O` / `⌘N`.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `⌘N` | Add magnet link |
-| `⌘O` | Open `.torrent` file |
+| `⌘N` / `⌘O` | Add magnet link / Open `.torrent` file |
 | `⌘I` | Toggle Inspector |
-| `⌘,` | Open Settings (`General`, `Bandwidth`, `Network`, `Appearance`) |
+| `⌘,` | Open Settings |
 | `⌘P` | Pause or resume selected transfers |
 | `⌘A` | Select all visible transfers |
 | `⌘R` | Reveal completed transfer in Finder |
@@ -63,121 +54,20 @@ You can drop `.torrent` files or magnet links directly onto the window, double-c
 
 Double-clicking a finished transfer reveals it in Finder; double-clicking an active or paused transfer opens the Inspector.
 
-## Command-Line Usage
-
-Run the binary directly for a one-shot download (automatic resume and seeding are GUI features):
+## CLI
 
 ```sh
 ./capillary [--mse] '<magnet-link-or-torrent-file>' [output-path]
 ```
 
-- Pass a new directory name as `output-path` for multi-file torrents.
-- Existing output paths are never overwritten.
-- Run `./capillary --version` to print the version, or `./capillary --check-update` / `./capillary --update` to check for or install signed app bundle updates.
-- Run `./capillary --make-icon` to regenerate `Capillary.icns`.
+Run `./capillary --help` for all options. Existing output paths are never overwritten; automatic resume and seeding are GUI features.
 
-## Release Checklist
+## Storage & Notes
 
-Before tagging a Capillary release, run these checks from the repository root:
+- **App state** lives in `~/Library/Application Support/Capillary/` (migrated automatically on first launch from the earlier name, Perfusion). Single-instance locking uses `transfers.json`.
+- **Downloads** write directly to `.part` files in the destination folder and rename each file as soon as its pieces verify. Removing an unfinished transfer deletes its partial files; completed files always remain on disk.
+- **Experimental scope:** Incoming uTP is not supported, DHT is read-only, NAT-PMP port mapping is optional (**Settings → Network**), and MSE does not provide anonymity.
 
-- [ ] Bump the version in `package.blood`, `app/updater.blood`, and `Capillary.app/Contents/Info.plist` (`CFBundleShortVersionString` and `CFBundleVersion`).
-- [ ] Run `blood check`, `blood lint`, and `blood test`.
-- [ ] Run [`./scripts/visual-test`](#visual-regression-tests) against the reviewed local baselines. Investigate differences, fix regressions, and refresh references only for intentional changes. Rerun to confirm a pass.
-- [ ] Push the matching `vX.Y.Z` tag and confirm the GitHub Release workflow signs, notarizes, staples, and publishes the DMG, self-update archive, and `SHA256SUMS.txt`.
+## Development
 
-## UI Screenshots (Public-Domain Fixture)
-
-Render deterministic 2× Retina screenshots offscreen using a built-in fixture of public-domain transfers spanning active downloads, seeding, stalled, paused, queued, completed, and error states:
-
-```sh
-# Single screenshot (defaults: screenshot.png, view=default, 1180x740)
-./capillary --screenshot [output.png] [view] [width] [height]
-
-# Regenerate the README screenshot (PNG -> lossless WebP)
-./capillary --screenshot docs/screenshot.png default
-uv run --with pillow python3 -c "from PIL import Image; Image.open('docs/screenshot.png').save('docs/screenshot.webp', 'WEBP', lossless=True, quality=100, method=6)"
-rm docs/screenshot.png
-
-# Capture a full gallery into a directory (default: screenshots/)
-./capillary --screenshot-all [dir]
-```
-
-Available `view` presets: `default`, `light`, `system-light`, `list`, `expanded`, `files`, `peers`, `bw`, `bw-light`, `tracker`, `context`, `columns`, `bulk`, `new`, `remove`, `settings`, `appearance`, `update`, `review`, `empty`.
-
-## Visual Regression Tests
-
-Run `./scripts/visual-test` from the repository root on a Mac with Metal (`uv` installs `pillow` on demand). The suite renders the workspace (compact and standard row densities, full list, bulk selection, empty, no-match, and toast states), every Inspector tab (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**), all popovers (bandwidth limits, tracker filter, context menu, optional columns), and every modal (add magnet, open torrent, review files, single and multi-transfer remove confirmations, all four Settings tabs, and the update dialog) using the built-in public-domain fixture. Native macOS file dialogs and alerts are outside the captures.
-
-Each screen renders offscreen at 2× in light and dark mode at `1180 × 740` and `900 × 600` points (plus `system-light` over dark window defaults). Ordinary `blood test` runs skip captures unless `CAPILLARY_VISUAL_DIR` is set. Run `blood test` and `./scripts/visual-test` sequentially because concurrent Blood test runs can supersede one another.
-
-Git ignores `ui/baselines/` and the temporary captures in `build/`. In a fresh checkout, copy the reviewed `ui/baselines/` directory or run `./scripts/visual-test --update` on a known-good revision and inspect the images before switching to your changes.
-
-The script compares decoded RGBA pixels against `ui/baselines/` and exits nonzero on a mismatch. Look in the reported `build/visual-*` directory for the new screenshots and magenta `.diff.png` overlays marking changed pixels. Font or renderer updates can change pixels too—review differences before running `./scripts/visual-test --update` to refresh baselines. If a screen is removed or renamed, delete its obsolete PNGs explicitly.
-
-## Persistence & Storage
-
-- **App state:** Stored in `~/Library/Application Support/Capillary/` (transfer list, magnet/tracker metadata, preferences, cached torrent metadata, and selective verification digests). Keep this directory private. On first launch, Capillary migrates this folder from the app's earlier name, Perfusion.
-- **Partial data:** Downloads write directly to `.part` files in the chosen destination folder. Each file gets its final name as soon as its pieces verify, even while other files are still downloading. Capillary records file identities for resume and checks saved pieces against the torrent metadata. Only shared piece boundaries with skipped files need extra storage.
-- **Lifecycle:** Active and queued transfers automatically restart on launch; paused transfers remain paused. Removing an unfinished transfer deletes its partial files after confirmation. Completed files stay on disk, even when other files in the same torrent are unfinished.
-- **Single instance:** Enforced via a lock on `transfers.json`.
-
-## Protocol Scope & Limitations
-
-Capillary is an experimental client. Current scope and limits:
-
-- **Download workers:** Capillary probes up to 16 addresses at once to find a first peer. Downloads start with up to 4 sending peers per torrent and can scale to 8 or 16 when additional sources help. Peers that choke Capillary or have no needed pieces stay connected without counting against that target; after 35 seconds they can give way to untried addresses, unless they are downloading pieces from us.
-  - Each torrent can keep up to 60 connections (16 reserved per download, with busy torrents borrowing the rest from a shared pool that shrinks as **Simultaneous downloads** rises) and sets aside surplus seeds to make room for peers that need data.
-  - Partially received pieces are kept when a peer chokes or disconnects. Peer exchange, backup trackers, and (for public torrents) DHT supply fresh addresses before the current list runs out, and peers that sent verified data get up to two retries after disconnecting.
-  - Across the desktop app, downloads, metadata probes, and seeding share a 160-worker peer budget; download expansion always leaves 16 workers free. **Simultaneous downloads** separately controls active torrents and defaults to 10.
-- **Transport:** Capillary tries each address over TCP and uTP in parallel and keeps whichever responds first, preferring TCP when both answer. uTP implements selective acknowledgments, retransmissions, and LEDBAT congestion control in both directions so it yields when link queues build. Incoming uTP is not supported, DHT lookup is read-only, and NAT-PMP port mapping is optional (leave **NAT-PMP router IPv4** blank in **Settings → Network** to disable).
-- **Sharing while downloading:** Peers on active download connections can request pieces as soon as they pass verification. These uploads count toward the transfer ratio and respect upload limits. Automatic seeding controls sharing after completion.
-- **Seeding:** After completion, Capillary keeps live download connections, accepts incoming TCP peers, and dials peers discovered via trackers, peer exchange, and (for public torrents) DHT. Known seeds are backed off for 4 hours, unreachable addresses for 15 minutes, and interested peers are retried after 1 minute. Up to 8 retained or incoming connections and 32 outbound dials or uploads can run at once within the shared 160-peer budget (dropping to 8 outbound workers when that budget runs low). Configure automatic seeding, ratio limits, and idle limits in **Settings → General**, or start and stop seeding per completed transfer from the row context menu, bulk bar, or **Inspector → Limits**. Only complete downloads with cached metadata can be seeded.
-- **Torrent limits:** Metadata up to 4 MiB, piece length up to 16 MiB, and up to 209,715 pieces per transfer. BitTorrent v2 layer requests validate complete aligned batches against file roots (partial proof requests are unsupported). Symlink entries are rejected.
-- **MSE encryption:** **Require MSE encryption** (`--mse` on the CLI) allows only legacy encrypted peer sessions, over TCP or uTP. When disabled, Capillary still accepts encrypted peers and offers encryption to helper and seeding peers that close a plain handshake. MSE does not conceal tracker traffic, authenticate peers, or provide anonymity; leave it off to reach the most peers.
-- **Testing scope:** Unit tests and loopback fixtures exercise the production engine end to end; public swarm behavior, NAT-PMP routers, and third-party client interoperability require separate testing.
-
-## Local Loopback Fixtures
-
-In a fresh, empty directory, you can exercise the full transfer engine locally using the built-in test seeder:
-
-```sh
-client=/path/to/capillary
-"$client" --fixture swarm > magnet &
-seed=$!
-sleep 1
-"$client" "$(cat magnet)"
-wait "$seed"
-cmp expected.bin fixture.bin
-```
-
-Available fixture modes (run each in a separate empty directory):
-
-- `swarm` — standard v1 TCP swarm
-- `v2` — BitTorrent v2 transfer
-- `utp` — uTP transport fallback
-- `http` — HTTP tracker announce
-- `encrypted` — MSE encrypted session (pass `--mse` to the downloading client)
-- `multi torrent` — multi-file magnet + `sample.torrent` (verify `cat Fixture/first.bin Fixture/nested/middle.bin Fixture/last.bin` matches `expected.bin`, and `Fixture/nested/empty.txt` is empty)
-- `multi resume` — slow multi-file seeder that accepts reconnections for GUI pause/resume testing
-
-## Benchmarking Download Workers
-
-The scheduler samples received bytes once a second. Below 2 MiB/s per worker, it can double the worker target when more peers and remaining work are available. It skips expansion during rate limiting and whenever the first piece buffer per worker would exceed 64 MiB in total. After expanding, a throughput gain below 10% returns to the previous target. Surplus helpers finish outstanding requests before leaving, and the scheduler keeps peers that hold unique pieces. These thresholds are heuristics.
-
-Build each revision (for example, `blood build --release -o /tmp/capillary-baseline` and `blood build --release -o /tmp/capillary-adaptive`), then run the comparison on macOS with Python 3:
-
-```sh
-python3 dev/bench_swarm.py --runs 3 /tmp/capillary-baseline /tmp/capillary-adaptive
-```
-
-The benchmark alternates client order and verifies every output byte. Every profile uses a private torrent with 256 KiB pieces:
-
-- `churn` — 16 MiB, 4 peers at 1 MiB/s each; 3 disconnect after sending 1 MiB and accept reconnections.
-- `outage` — 4 MiB, 1 peer at 1 MiB/s that disconnects after 1 MiB to verify reconnection.
-- `choke` — 32 MiB, 8 peers at 0.5 MiB/s each; later connections wait 15 seconds before unchoking, and every peer chokes for 1 second after each 2 MiB.
-- `slow` — 32 MiB, 20 peers at 0.5 MiB/s per connection.
-- `mixed` — 32 MiB, 20 peers; the first 4 payload connections run at 0.5 MiB/s and later connections run at 4 MiB/s.
-- `shared` — 32 MiB, 20 peers sharing a combined 4 MiB/s cap.
-- `fast` — 64 MiB, 20 peers at 8 MiB/s per connection.
-
-The CSV reports end-to-end time, throughput, peak payload connections, connections at 75% of block requests, peak resident memory, and CPU seconds. Each run measures a single CLI download; the desktop worker budget is exercised separately by `blood test`.
+See [docs/development.md](docs/development.md) for visual regression tests (`./scripts/visual-test`), offscreen screenshots, loopback fixtures, benchmarks, engine limits, and the release checklist. See [docs/ui-style-guide.md](docs/ui-style-guide.md) before changing the UI.
