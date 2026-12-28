@@ -20,6 +20,9 @@ priv const UTP_SILENCE: u64 = 20000000000
 priv const UTP_KEEPALIVE: u64 = 25000000000
 priv const CLOCK: u64 = 4294967296
 
+// Sequence numbers wrap at 16 bits. Use `after` and `ahead` instead of + and -.
+priv type Seq = u64 where self < 65536
+
 @derive(Copy, Eq)
 priv enum Fate {
     // Nobody knows yet.
@@ -32,7 +35,7 @@ priv enum Fate {
 
 // Sent, but not yet acknowledged.
 priv struct Packet {
-    seq: u64
+    seq: Seq
     kind: u8
     bytes: Vec<u8>
     at: u64 = 0
@@ -42,7 +45,7 @@ priv struct Packet {
 
 // Received ahead of a missing packet.
 priv struct Early {
-    seq: u64
+    seq: Seq
     bytes: Vec<u8>
 }
 
@@ -59,13 +62,13 @@ priv struct Utp {
     link: UtpLink = .Off
     remote: Option<std.sys.SocketAddr> = .None
     id: u64 = 0
-    seq: u64 = 1
-    ack: u64 = 0
+    seq: Seq = 1
+    ack: Seq = 0
     delta: u64 = 0
     buffer: Vec<u8> = []
     pos: u64 = 0
     early: Vec<Early> = []
-    fin: Option<u64> = .None
+    fin: Option<Seq> = .None
     // Packets received since our last acknowledgement.
     owed: u64 = 0
     advertised: u64 = UTP_BUFFER
@@ -96,8 +99,12 @@ priv fn copied(b: [u8]) -> Vec<u8> {
     v
 }
 
-// How far `a` is ahead of `b`. Sequence numbers wrap at 16 bits.
-priv fn ahead(a: u64, b: u64) -> u64 { (a%65536+65536-b%65536)%65536 }
+// How far `a` is ahead of `b`.
+priv fn ahead(a: Seq, b: Seq) -> u64 { (a+65536-b)%65536 }
+
+priv fn after(a: Seq, n: u64) -> Seq { (a+n%65536)%65536 }
+
+priv fn before(a: Seq) -> Seq { after(a,65535) }
 
 priv fn unread(u: Utp) -> u64 { u.buffer.len()-u.pos }
 
@@ -120,7 +127,9 @@ priv fn held_packets(u: Utp) -> Vec<u8> {
     bits
 }
 
-priv fn encode_packet(u: Utp, kind: u8, seq: u64, bytes: [u8], now: u64) -> Vec<u8> {
+priv fn wire_seq(b: [u8], i: u64) -> Seq { (b[i].to_u64()*256+b[i+1].to_u64())%65536 }
+
+priv fn encode_packet(u: Utp, kind: u8, seq: Seq, bytes: [u8], now: u64) -> Vec<u8> {
     let b = std.bytes.Bytes.with_capacity(64+bytes.len)
     let held = if kind == 2 { held_packets(u) } else { Vec.new<u8>() }
     b.push_byte(kind*16+1)
@@ -141,7 +150,7 @@ priv fn encode_packet(u: Utp, kind: u8, seq: u64, bytes: [u8], now: u64) -> Vec<
 }
 
 // A datagram the system could not take is no different from a lost one.
-priv fn emit(fd: std.os.Fd, mut u: Utp, kind: u8, seq: u64, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } {
+priv fn emit(fd: std.os.Fd, mut u: Utp, kind: u8, seq: Seq, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let packet = encode_packet(u,kind,seq,bytes,now)
     if u.remote is .Some(to) { let _ = std.sys.Net.send_to(fd,to,packet) ?? 0 }
@@ -204,8 +213,8 @@ priv fn adjust_window(mut u: Utp, acked: u64, delay: u64, full: bool, now: u64) 
     }
 }
 
-priv fn acknowledge(mut u: Utp, through: u64, held: [u8], delay: u64, bare: bool, now: u64) {
-    let beyond = ahead(through,u.seq+65535)
+priv fn acknowledge(mut u: Utp, through: Seq, held: [u8], delay: u64, bare: bool, now: u64) {
+    let beyond = ahead(through,before(u.seq))
     if u.flight.is_empty() || (beyond > 0 && beyond < 32768) { return }
     let full = outstanding(u)+UTP_PAYLOAD >= u.window
     let acked: u64 = 0
@@ -231,7 +240,7 @@ priv fn acknowledge(mut u: Utp, through: u64, held: [u8], delay: u64, bare: bool
         for i in 0..held.len*8 {
             let one: u8 = 1
             if held[i/8] & (one << (i%8).to_u8()) == 0 { continue }
-            let at = ahead(through+2+i,first)
+            let at = ahead(after(through,2+i),first)
             if at >= u.flight.len() || u.flight[at].fate is .Held { continue }
             u.flight[at].fate = .Held
             acked += u.flight[at].bytes.len()
@@ -286,12 +295,12 @@ priv fn take_packet(mut u: Utp, b: [u8], now: u64) {
         ext = b[at]
         at = end
     }
-    let seq = word(b,16)/65536
-    let through = word(b,16)%65536
+    let seq = wire_seq(b,16)
+    let through = wire_seq(b,18)
     if u.link is .Greeting {
         if kind != 2 || u.flight.is_empty() || through != u.flight[0].seq { return }
         u.link = .Open
-        u.ack = (seq+65535)%65536
+        u.ack = before(seq)
     }
     u.heard = now
     u.delta = ((now/1000)%CLOCK+CLOCK-word(b,4))%CLOCK
@@ -364,7 +373,7 @@ priv fn send_new(fd: std.os.Fd, mut u: Utp, kind: u8, bytes: [u8]) needs { std.s
     emit(fd,mut u,kind,seq,bytes)
     if u.flight.is_empty() { u.progress = u.wrote }
     u.flight.push(Packet { seq, kind, bytes: copied(bytes), at: u.wrote, sends: 1 })
-    u.seq = (seq+1)%65536
+    u.seq = after(seq,1)
 }
 
 priv fn may_send(u: Utp, size: u64, now: u64) -> bool {
@@ -572,7 +581,7 @@ priv fn raw_write(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, data
     }
 }
 
-priv fn test_packet(kind: u8, seq: u64, through: u64, held: [u8], body: [u8]) -> Vec<u8> {
+priv fn test_packet(kind: u8, seq: Seq, through: Seq, held: [u8], body: [u8]) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_bytes([kind*16+1,if held.len == 0 { 0 } else { 1 },0,9])
     b.push_u32_be(1000)
@@ -612,7 +621,7 @@ test "uTP puts packets back in order across wraparound and ignores strangers" {
 
 test "uTP resends only what is missing and slows down once per loss" {
     let u = Utp { id: 9, link: .Open, seq: 8, window: 20000, rtt: 50000000, jitter: 1000000, cut: 0 }
-    for i in 0..6 { u.flight.push(Packet { seq: i+2, kind: 0, bytes: Vec.filled<u8>(1300,0), at: 1, sends: 1 }) }
+    for i in 0..6 { u.flight.push(Packet { seq: after(2,i), kind: 0, bytes: Vec.filled<u8>(1300,0), at: 1, sends: 1 }) }
     // Packet 2 arrived, 3 did not, 4 to 6 did.
     take_packet(mut u,test_packet(2,1,2,[7,0,0,0],[]),1000000000)
     assert u.flight.len() == 5 && u.flight[0].fate is .Lost && u.flight[1].fate is .Held && !(u.flight[4].fate is .Lost)

@@ -10,7 +10,8 @@ priv struct Transfer {
     resume: str = ""
     files: FileIdentities = FileIdentities {}
     limit: u64 = 0
-    size: u64 = 0
+    // A placeholder until the metadata is known.
+    size: PieceSize = 16384
     goal: u64 = 0
     extra_peers: Vec<std.sys.SocketAddr> = []
     cache: str = ""
@@ -173,7 +174,7 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
     skip(info, mut end, 0)?
     if end != info.len { fail std.Malformed { at: 0 } }
     state.private_swarm = (number(info, "private") ?? 0) == 1
-    let size = number(info, "piece length")?
+    let size = piece_size(info)?
     let received_layers = if !m.v2.is_empty() && m.layers.is_empty() {
         request_layers(fd, mut p, mut state, info, size)?
     } else { Vec.new<u8>() }
@@ -183,7 +184,7 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
     // Another probe got there first.
     let .Some((next,retry)) = move first else { fail PeerError.Stopped }
     let total = plan.total
-    if size == 0 || size > 16777216 || total == 0 { fail std.Malformed { at: 0 } }
+    if total == 0 { fail std.Malformed { at: 0 } }
     let hashes: [u8] = if plan.lengths.is_empty() { binary(info, "pieces")? } else { plan.digests.view_of() }
     let count = if plan.lengths.is_empty() { (total - 1) / size + 1 } else { plan.lengths.len() }
     if count > MAX_PIECES { fail std.Malformed { at: 0 } }
@@ -199,7 +200,7 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
     set_offsets(mut t)
     if !t.prepared { setup_parts(mut t)?; t.prepared = true }
     t.size = size
-    let b = playbook(t, m, size, count)
+    let b = playbook(t, m, count)
     t.goal = b.goal
     report(updates, t, .Checking, "Checking saved pieces")
     if t.scan_needed { scan_saved(mut b, t, hashes)? }

@@ -100,35 +100,35 @@ test "the block scheduler stays consistent and can always finish" {
 
 test "uTP delivers bytes in order whatever the network does" {
     verify.property(seed: 12, trials: 200) { mut t =>
-        let first = (65530+t.pick(12))%65536
+        let first = after(65530,t.pick(12))
         let n = 1+t.pick(12)
-        let u = Utp { id: 9, ack: (first+65535)%65536, link: .Open }
+        let u = Utp { id: 9, ack: after(first,65535), link: .Open }
         let sent: Vec<u8> = []
         for i in 0..n { sent.push(i.to_u8()) }
         for _ in 0..30 {
             let i = t.pick(n)
-            take_packet(mut u,test_packet(0,(first+i)%65536,0,[],[i.to_u8()]),1)
+            take_packet(mut u,test_packet(0,after(first,i),0,[],[i.to_u8()]),1)
         }
-        for i in 0..n { take_packet(mut u,test_packet(0,(first+i)%65536,0,[],[i.to_u8()]),1) }
-        u.buffer == sent && u.early.is_empty() && u.ack == (first+n-1)%65536
+        for i in 0..n { take_packet(mut u,test_packet(0,after(first,i),0,[],[i.to_u8()]),1) }
+        u.buffer == sent && u.early.is_empty() && u.ack == after(first,n-1)
     }
 }
 
 test "damaged uTP packets never trap" {
     verify.property(seed: 13, trials: 400) { mut t =>
-        let u = Utp { id: 9, ack: t.pick(65536), link: .Open, seq: t.pick(65536) }
+        let u = Utp { id: 9, ack: after(0,t.pick(65536)), link: .Open, seq: after(0,t.pick(65536)) }
         let count = t.pick(6)
         for i in 0..count {
-            u.flight.push(Packet { seq: (u.seq+i)%65536, kind: 0, bytes: Vec.filled<u8>(100,0), at: 1, sends: 1 })
+            u.flight.push(Packet { seq: after(u.seq,i), kind: 0, bytes: Vec.filled<u8>(100,0), at: 1, sends: 1 })
         }
-        u.seq = (u.seq+count)%65536
+        u.seq = after(u.seq,count)
         let now: u64 = 1
         for _ in 0..12 {
             now += t.pick(3000000000)
             let held: Vec<u8> = []
             for _ in 0..t.pick(3)*4 { held.push(t.pick(256).to_u8()) }
-            let seq = (u.ack+65530+t.pick(12))%65536
-            let through = (u.seq+65530+t.pick(12))%65536
+            let seq = after(u.ack,65530+t.pick(12))
+            let through = after(u.seq,65530+t.pick(12))
             let packet = test_packet(t.pick(5).to_u8(),seq,through,held,[1,2,3])
             for _ in 0..t.pick(4) { packet[t.pick(packet.len())] = t.pick(256).to_u8() }
             if t.pick(4) == 0 { packet = packet.slice(0,t.pick(packet.len())) }
@@ -217,7 +217,7 @@ test "accepted file lists stay inside their folder and never collide" {
 
 test "progress adds up to the chosen files for any layout" {
     verify.property(seed: 16, trials: 600) { mut t =>
-        let transfer = Transfer { key: 1, path: "", size: 1+t.pick(9) }
+        let transfer = Transfer { key: 1, path: "", size: PieceSize(1+t.pick(9)) }
         for i in 0..1+t.pick(6) {
             transfer.members.push(Member { relative: "f$i", length: t.pick(20), padding: t.pick(6) == 0 })
             if t.pick(3) == 0 { transfer.omitted.push(i) }
@@ -226,7 +226,7 @@ test "progress adds up to the chosen files for any layout" {
         for file in transfer.members { transfer.total += file.length }
         if transfer.total == 0 { return true }
         let count = (transfer.total-1)/transfer.size+1
-        let b = playbook(transfer,Magnet { hash: [], trackers: [], omitted: transfer.omitted.clone() },transfer.size,count)
+        let b = playbook(transfer,Magnet { hash: [], trackers: [], omitted: transfer.omitted.clone() },count)
         let order: Vec<u64> = []
         for i in 0..count { order.push(i) }
         let ready: Vec<u64> = []

@@ -2,7 +2,8 @@ namespace capillary
 
 priv fn wire_length(t: Transfer, i: u64) -> u64 {
     if !t.lengths.is_empty() { return t.lengths[i] }
-    std.num.min(t.size, t.total-i*t.size)
+    let size: u64 = t.size
+    std.num.min(size, t.total-i*size)
 }
 
 priv fn check_data(t: Transfer, hashes: [u8], i: u64, bytes: [u8]) -> bool {

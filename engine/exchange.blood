@@ -113,7 +113,7 @@ test "a peer requests a verified block while our next piece is outstanding" {
         let hashes: Vec<u8> = []
         hashes.push_bytes(std.crypto.sha1("abc"))
         hashes.push_bytes(std.crypto.sha1("def"))
-        let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },3,2))
+        let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },2))
         defer { let _ = Mutex.into_inner(move book) }
         let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)
@@ -170,7 +170,7 @@ test "a peer that chokes mid-download stays connected and is asked again" {
         let hashes: Vec<u8> = []
         hashes.push_bytes(std.crypto.sha1("abc"))
         hashes.push_bytes(std.crypto.sha1("def"))
-        let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },3,2))
+        let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },2))
         defer { let _ = Mutex.into_inner(move book) }
         let updates = std.sync.Channel.new<Event>(0)
         defer std.sync.Channel.release(move updates)

@@ -48,7 +48,7 @@ priv fn layers_map(layers: [u8]) -> Map<str,Vec<u8>> fails { std.Malformed } {
     table
 }
 
-priv fn tree_entry(b: [u8], mut p: u64, path: str, depth: u64, size: u64, layers: Map<str,Vec<u8>>, mut plan: Layout) fails { std.Malformed } {
+priv fn tree_entry(b: [u8], mut p: u64, path: str, depth: u64, size: PieceSize, layers: Map<str,Vec<u8>>, mut plan: Layout) fails { std.Malformed } {
     if p >= b.len || b[p] != 100 || depth > 64 || path.len() > 900 { fail std.Malformed { at: p } }
     p += 1
     let names = Set.new<str>()
@@ -80,9 +80,10 @@ priv fn tree_entry(b: [u8], mut p: u64, path: str, depth: u64, size: u64, layers
                     if std.enc.hex_str(merkle(layer.clone(),count,pad)) != std.enc.hex_str(root) { fail std.Malformed { at: p } }
                     plan.digests.push_bytes(layer)
                 }
+                let whole: u64 = size
                 for i in 0..(len+size-1)/size {
-                    plan.lengths.push(std.num.min(size,len-i*size))
-                    plan.widths.push(std.num.min(len,size))
+                    plan.lengths.push(std.num.min(whole,len-i*size))
+                    plan.widths.push(std.num.min(len,whole))
                 }
             }
             plan.members.push(Member { relative: path.clone(), length: len })
@@ -98,7 +99,7 @@ priv fn tree_entry(b: [u8], mut p: u64, path: str, depth: u64, size: u64, layers
     p += 1
 }
 
-priv fn tree_layout(info: [u8], size: u64, layers: [u8]) -> Layout fails { std.Malformed } {
+priv fn tree_layout(info: [u8], size: PieceSize, layers: [u8]) -> Layout fails { std.Malformed } {
     if size < 16384 || size & (size-1) != 0 { fail std.Malformed { at: 0 } }
     let plan = Layout {}
     let p = field(info,0,"file tree")?

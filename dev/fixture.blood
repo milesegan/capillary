@@ -131,7 +131,7 @@ priv fn greet_utp(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session)
     std.sys.Net.set_nonblocking(fd,true)?
     let now = std.sys.Clock.now()
     state.udp = Utp { link: .Open, remote: .Some(r.addr), id: (word(packet,0)+1)%65536, seq: 65530,
-        ack: word(packet,16)/65536, heard: now, progress: now }
+        ack: wire_seq(packet,16), heard: now, progress: now }
     emit(fd,mut state.udp,2,state.udp.seq,[])
 }
 
@@ -639,7 +639,7 @@ test "a download helper falls back to a uTP-only source while another peer is on
         let hashes = binary(info,"pieces")?
         let t = Transfer { key: 0, path: "$dir/file", resume: "$dir/state", size: 32768, total: data.len(), goal: data.len() }
         setup_parts(mut t)?
-        let b = playbook(t,m,t.size,4)
+        let b = playbook(t,m,4)
         b.online = 1
         b.candidates.push(addr)
         b.scaling.growth = .Settled

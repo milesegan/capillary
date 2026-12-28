@@ -98,7 +98,8 @@ priv fn register_peer(mut b: Book, bits: Vec<u8>, add: bool) {
     }
 }
 
-priv fn playbook(t: Transfer, m: Magnet, size: u64, count: u64) -> Book {
+priv fn playbook(t: Transfer, m: Magnet, count: u64) -> Book {
+    let size = t.size
     let initial: u8 = if t.members.is_empty() { 1 } else { 0 }
     let b = Book { file_done: Vec.filled<u64>(t.members.len(),0), state: Vec.filled<Piece>(count, MISSING),
         rarity: Vec.filled<u8>(count, 0), demand: Vec.filled<u8>(count, initial) }

@@ -56,9 +56,16 @@ priv fn piece_layers(data: Vec<u8>) -> Vec<u8> fails { std.Malformed } {
     data.slice(start,end)
 }
 
+// Offsets are divided by the piece length, so it is never zero.
+priv type PieceSize = u64 where self >= 1 && self <= 16777216
+
+priv fn piece_size(info: [u8]) -> PieceSize fails { std.Malformed } {
+    let .Some(size) = PieceSize.check(number(info, "piece length")?) else { fail std.Malformed { at: 0 } }
+    size
+}
+
 priv fn describe(info: [u8], layers: [u8]) -> Layout fails { std.Malformed } {
-    let size = number(info, "piece length")?
-    if size == 0 || size > 16777216 { fail std.Malformed { at: 0 } }
+    let size = piece_size(info)?
     if (number(info, "meta version") ?? 0) == 2 && (try field(info, 0, "pieces")).is_err() {
         return tree_layout(info, size, layers)?
     }
@@ -71,4 +78,9 @@ test "import the original info bytes and private flag" {
     let dict = "d6:lengthi3e4:name3:abc12:piece lengthi4e6:pieces20:abcdefghijklmnopqrst7:privatei1ee"
     let m = torrent(std.bytes.of_str("d8:announce16:udp://host:1234/4:info${dict}e"))?
     assert m.private_swarm && matches_hash(dict,m.hash) && m.trackers.len() == 1
+}
+
+test "piece lengths outside the supported range are refused" {
+    assert piece_size("d12:piece lengthi1ee")? == 1 && piece_size("d12:piece lengthi16777216ee")? == 16777216
+    assert (try piece_size("d12:piece lengthi0ee")).is_err() && (try piece_size("d12:piece lengthi16777217ee")).is_err()
 }

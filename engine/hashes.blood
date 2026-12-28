@@ -2,16 +2,16 @@ namespace capillary
 
 // Request complete piece layers in aligned batches. tree_layout authenticates
 // the assembled layer against the file root before scheduling any data.
-priv fn depth_for(size: u64) -> u64 {
+priv fn depth_for(size: PieceSize) -> u64 {
     let depth: u64 = 0
     let w: u64 = 16384
     while w < size { depth += 1; w *= 2 }
     depth
 }
 
-priv fn request_layers(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, info: [u8], size: u64)
+priv fn request_layers(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, info: [u8], size: PieceSize)
     -> Vec<u8> needs { TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { PeerError, std.Malformed } {
-    if size < 16384 || size > 16777216 || size & (size-1) != 0 { fail std.Malformed { at: 0 } }
+    if size < 16384 || size & (size-1) != 0 { fail std.Malformed { at: 0 } }
     let plan = Layout { collect: true }
     let pos = field(info,0,"file tree")?
     tree_entry(info,mut pos,"",0,size,Map.new(),mut plan)?
@@ -46,7 +46,7 @@ priv fn request_layers(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
     std.bytes.Bytes.into_vec(move layers)
 }
 
-priv fn hash_answer(q: [u8], layers: Vec<u8>, size: u64) -> Vec<u8> fails { std.Malformed } {
+priv fn hash_answer(q: [u8], layers: Vec<u8>, size: PieceSize) -> Vec<u8> fails { std.Malformed } {
     let start = word(q,37)
     let n = word(q,41)
     let map = layers_map(layers)?

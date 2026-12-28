@@ -288,7 +288,7 @@ test "a verified file finishes early and resume checks mixed final and partial p
         assert std.sys.Fs.stat("$root/first.bin.part")?.nlink == 1
         assert !std.sys.Fs.exists("$root/last.bin.part")?
         write_piece(t,0,data[0..32768])?
-        let b = playbook(t,m,t.size,4)
+        let b = playbook(t,m,4)
         scan_saved(mut b,t,hashes)?
         assert b.done == 32768
         assert std.sys.Fs.read("$root/first.bin")? == data.slice(0,7)
@@ -298,7 +298,7 @@ test "a verified file finishes early and resume checks mixed final and partial p
         setup_parts(mut t)?
         assert t.scan_needed
         write_piece(t,65536,data[65536..98304])?
-        let resumed = playbook(t,m,t.size,4)
+        let resumed = playbook(t,m,4)
         scan_saved(mut resumed,t,hashes)?
         assert resumed.done == 65536 && !std.sys.Fs.exists("$root/nested/middle.bin")?
         write_piece(t,32768,data[32768..65536])?
