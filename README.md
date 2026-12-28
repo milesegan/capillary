@@ -1,73 +1,42 @@
 # Capillary
 
-A native macOS BitTorrent client written in [Blood](https://github.com/anomalyco/blood).
+A fast, native BitTorrent client for Mac.
 
-Capillary implements its BitTorrent engine, GPU-accelerated desktop UI, and app icon generator in Blood, with minimal AppKit hooks for macOS file dialogs, drag-and-drop, Finder integration, menu bar status, and Dock progress.
+Capillary keeps your downloads clear and easy to manage in a single window—with live speed graphs, flexible file selection, bandwidth scheduling, and native Dark and Light modes.
 
-![Capillary desktop UI showing public-domain BitTorrent transfers in progress](docs/screenshot.webp)
+![Capillary on macOS showing downloads in progress](docs/screenshot.webp)
 
-## Features
+## Download
 
-- **High-density transfer table** with Compact and Standard row densities, Dark / Light / System themes, sortable columns, status filters, tracker filtering, live search, and bulk selection.
-- **Live throughput & bandwidth controls** with real-time download/upload rates, sparklines, global speed caps, and scheduled throttling.
-- **Docked Inspector (`⌘I`)** with per-transfer speed traces, file priorities, connected peers, trackers, and per-transfer limits.
-- **Pre-download file selection** for `.torrent` files and magnets (when **Choose files first** is enabled), with per-file **High**, **Normal**, and **Skip** priorities.
-- **BitTorrent v1, v2, and hybrid** support over TCP and outgoing uTP, with UDP/HTTP(S) trackers, IPv4/IPv6 peers, read-only DHT, PEX, optional legacy MSE encryption, piece-level resume, and automatic seeding with ratio and idle limits.
-- **CLI mode** for one-shot terminal downloads.
+1. Download the latest `.dmg` from [GitHub Releases](https://github.com/milesegan/capillary/releases).
+2. Open the disk image and drag **Capillary** into your **Applications** folder.
 
-## Requirements
+Requires a Mac with Apple Silicon (M1 or later) running macOS 15 or later. Capillary checks for signed updates automatically, or anytime from **Transfers → Check for Updates…**.
 
-- Apple Silicon macOS (`arm64`)
-- Blood toolchain (`v0.0.25` or compatible)
+## Highlights
 
-## Build & Run
-
-```sh
-blood check && blood test && blood lint
-blood build -o capillary
-
-mkdir -p Capillary.app/Contents/MacOS Capillary.app/Contents/Resources
-./capillary --make-icon
-mv Capillary.icns Capillary.app/Contents/Resources/
-cp capillary Capillary.app/Contents/MacOS/Capillary
-codesign --force --sign - Capillary.app
-
-open Capillary.app
-```
-
-Drop `.torrent` files or magnet links onto the window, double-click `.torrent` files in Finder, click `magnet:` links in your browser, or use `⌘O` / `⌘N`.
+- **Add downloads any way you like:** Drop `.torrent` files onto the window, double-click them in Finder, click `magnet:` links in your browser, or press `⌘N` to paste a link.
+- **Choose what to download:** Preview the files inside a torrent before starting and mark each file as **High**, **Normal**, or **Skip**.
+- **See everything at a glance:** Switch between **Compact** and **Standard** rows, sort by any column, search instantly, filter by status or tracker, and select multiple transfers to pause, resume, or remove them together.
+- **Keep your internet usable:** Click the live speed meter in the toolbar to set instant download or upload caps, or schedule caps for certain hours of the day.
+- **Dig into the details (`⌘I`):** Open the Inspector at the bottom of the window to check speed history, individual file progress, peers, and per-transfer limits without losing your place.
+- **Safe and reliable:** Downloads resume where they left off after a pause or restart, and removing a transfer from the list never deletes files you have already finished downloading.
 
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `⌘N` / `⌘O` | Add magnet link / Open `.torrent` file |
-| `⌘I` | Toggle Inspector |
+| `⌘N` | Add a magnet link |
+| `⌘O` | Open a `.torrent` file |
+| `⌘I` | Show or hide the Inspector |
 | `⌘,` | Open Settings |
 | `⌘P` | Pause or resume selected transfers |
 | `⌘A` | Select all visible transfers |
-| `⌘R` | Reveal completed transfer in Finder |
-| `↑` / `↓` | Move selection (`⇧↑` / `⇧↓` to extend) |
-| `⌘`-click / `⇧`-click | Multi-select or range-select transfers |
-| Right-click / `⌃`-click | Open transfer context menu |
-| `Esc` | Dismiss active popover, modal, or bulk selection |
+| `⌘R` | Reveal a completed download in Finder |
+| `Esc` | Close the current menu or dialog |
 
-Double-clicking a finished transfer reveals it in Finder; double-clicking an active or paused transfer opens the Inspector.
+Double-click a finished download to reveal it in Finder, or double-click an active transfer to open the Inspector.
 
-## CLI
+## Building from Source
 
-```sh
-./capillary [--mse] '<magnet-link-or-torrent-file>' [output-path]
-```
-
-Run `./capillary --help` for all options. Existing output paths are never overwritten; automatic resume and seeding are GUI features.
-
-## Storage & Notes
-
-- **App state** lives in `~/Library/Application Support/Capillary/` (migrated automatically on first launch from the earlier name, Perfusion). Single-instance locking uses `transfers.json`.
-- **Downloads** write directly to `.part` files in the destination folder and rename each file as soon as its pieces verify. Removing an unfinished transfer deletes its partial files; completed files always remain on disk.
-- **Experimental scope:** Incoming uTP is not supported, DHT is read-only, NAT-PMP port mapping is optional (**Settings → Network**), and MSE does not provide anonymity.
-
-## Development
-
-See [docs/development.md](docs/development.md) for visual regression tests (`./scripts/visual-test`), offscreen screenshots, loopback fixtures, benchmarks, engine limits, and the release checklist. See [docs/ui-style-guide.md](docs/ui-style-guide.md) before changing the UI.
+Capillary is written in [Blood](https://github.com/anomalyco/blood). See [docs/development.md](docs/development.md) for build instructions, CLI usage, tests, and technical details, and [docs/ui-style-guide.md](docs/ui-style-guide.md) for UI guidelines.

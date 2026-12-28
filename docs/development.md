@@ -1,6 +1,40 @@
 # Development & Testing
 
-This document covers local testing, visual regression tests, UI screenshots, loopback fixtures, benchmarks, release checks, and engine internals. For UI conventions, see the [Capillary UI style guide](ui-style-guide.md).
+This document covers building from source, CLI usage, local testing, visual regression tests, UI screenshots, loopback fixtures, benchmarks, engine internals, and release checks. For UI conventions, see the [Capillary UI style guide](ui-style-guide.md).
+
+## Requirements & Build
+
+- Apple Silicon macOS (`arm64`), macOS 15+
+- [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.25` or compatible)
+
+```sh
+blood check && blood test && blood lint
+blood build -o capillary
+
+mkdir -p Capillary.app/Contents/MacOS Capillary.app/Contents/Resources
+./capillary --make-icon
+mv Capillary.icns Capillary.app/Contents/Resources/
+cp capillary Capillary.app/Contents/MacOS/Capillary
+codesign --force --sign - Capillary.app
+
+open Capillary.app
+```
+
+## CLI Usage
+
+Run the binary directly for a one-shot terminal download (automatic resume and seeding are GUI features):
+
+```sh
+./capillary [--mse] '<magnet-link-or-torrent-file>' [output-path]
+```
+
+Run `./capillary --help` for all options (`--mse`, `--version`, `--check-update`, `--update`, `--make-icon`). Existing output paths are never overwritten.
+
+## Storage & Protocol Scope
+
+- **App state:** Stored in `~/Library/Application Support/Capillary/` (migrated automatically on first launch from the earlier name, Perfusion). Single-instance locking uses `transfers.json`.
+- **Partial data:** Downloads write directly to `.part` files in the destination folder and rename each file as soon as its pieces verify. Removing an unfinished transfer deletes its partial files; completed files always remain on disk.
+- **BitTorrent support:** v1, v2, and hybrid torrents (hybrid uses v1), UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only DHT, PEX, pipelined piece requests with priority and rarest-first selection, TCP and outgoing uTP, and optional legacy MSE encryption (does not provide anonymity).
 
 ## Checks
 
