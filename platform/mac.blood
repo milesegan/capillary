@@ -181,7 +181,12 @@ priv fn install_handlers() needs { Cocoa } {
 }
 
 priv fn menu_item(menu: u64, title: str, action: str, key: str) needs { Cocoa } {
-    let item = call(menu,c"addItemWithTitle:action:keyEquivalent:",ns(title),Cocoa.sel(c"capPerform:"),ns(key))
+    let item = call(menu,c"addItemWithTitle:action:keyEquivalent:",ns(title),0,ns(key))
+    route_item(item,action)
+}
+
+priv fn route_item(item: u64, action: str) needs { Cocoa } {
+    let _ = call(item,c"setAction:",Cocoa.sel(c"capPerform:"))
     let _ = call(item,c"setTarget:",call(app_object(),c"delegate"))
     let _ = call(item,c"setRepresentedObject:",ns("!$action"))
 }
@@ -269,6 +274,10 @@ priv fn setup_mac() -> u64 needs { Cocoa } {
     }
     let _ = call(view,c"registerForDraggedTypes:",types)
     let bar = call(app,c"mainMenu")
+    let own = call(call(bar,c"itemAtIndex:",0),c"submenu")
+    let about = call(own,c"insertItemWithTitle:action:keyEquivalent:atIndex:",ns("About Capillary"),0,ns(""),0)
+    route_item(about,"about")
+    let _ = call(own,c"insertItem:atIndex:",call(Cocoa.cls(c"NSMenuItem"),c"separatorItem"),1)
     let top = call(bar,c"insertItemWithTitle:action:keyEquivalent:atIndex:",ns("Transfers"),0,ns(""),1)
     let menu = call(call(Cocoa.cls(c"NSMenu"),c"alloc"),c"initWithTitle:",ns("Transfers"))
     menu_item(menu,"Add Magnet…","new","n")

@@ -17,7 +17,7 @@ Tokens and formatting live in [theme.blood](../ui/theme.blood), shared controls 
 
 - Choose by purpose, even when two tokens are equal. The parent owns the inset and the `gap`, so don't add insets to its first or last child.
 - Workspace: align the filter bar, table header, and inspector header and footer. Keep the title bar clear of the window controls and the status rail flush to the window edge.
-- Dialogs: align the title, labels and footer on the left, and the last field and trailing action on the right. Scroll long lists inside the body so actions stay reachable. Inset a list of padded rows by that much less, so row text lines up with the title.
+- Dialogs: align the title, labels and footer on the left, and the last field and trailing action on the right. Scroll long lists inside the body so actions stay reachable, at `DIALOG_LIST_H` for a full-height body. Dialogs that are mostly text are `DIALOG_TEXT_W` wide. Inset a list of padded rows by that much less, so row text lines up with the title.
 - Popovers: `pop_shell` supplies the padding, `PANEL_INSET` for forms and `MENU_PAD` for menus. Align headings with the text of the rows below. Recheck edge placement after changing a menu's size.
 
 ## Corners and shadows
@@ -40,7 +40,7 @@ Bars and switch tracks are capsules, dots and thumbs are circles. Build floating
 | Panel headings, selection count, primary buttons | 13 | Semibold |
 | Live rates | 13 | Semibold, except medium for upload in the table and regular in the selection summary |
 | Active percentages, ratios and ETAs | 13 | Medium |
-| Form labels (`form_label`), secondary buttons | 13 | Medium |
+| Form labels (`form_label`), project names in About, secondary buttons | 13 | Medium |
 | Transfer names | 13 | Regular when idle, medium when active, semibold when selected |
 | Body text, fields, toasts | 13 | Regular |
 | Metadata and column headers | 11 | Regular for details, medium for headers. Only table column headers are uppercase |

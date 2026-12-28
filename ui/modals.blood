@@ -20,6 +20,8 @@ priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, bo
             v.row("m-mid", ui.Box { h: .Hug }) { mut v =>
                 v.spacer("m-left", .Fill, .Fixed(1.0))
                 v.col("m-card", ui.Box { w: .Fixed(width), h: .Hug, style: card_st, gap: 0.0 }) { mut v =>
+                    // Keys set outside the dialog don't reach it.
+                    v.key(.Escape, ui.Mods {}, .Command("close"))
                     body(mut v)
                 }
                 v.spacer("m-right", .Fill, .Fixed(1.0))
@@ -145,9 +147,53 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     }
 }
 
+priv fn about(mut v: ui.View<Action>) needs { Palette } {
+    let band_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
+    v.row("ab-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: band_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
+        v.col("ab-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
+            v.text("ab-t", "Capillary", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+            v.text("ab-sub", "Version $APP_VERSION · © 2026 Miles Egan", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+        }
+    }
+    rule(mut v, "ab-r1", BORDER)
+    let head_st = v.style(font(13.0, ui.FACE_SEMIBOLD, INK1))
+    let name_st = v.style(font(13.0, ui.FACE_MEDIUM, INK1))
+    let body_st = v.style(font(13.0, ui.FACE_REGULAR, INK2))
+    v.scroll("ab-credits", ui.Box { h: .Fixed(DIALOG_LIST_H), gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
+        let sections = CREDITS.split("\n\n# ")
+        for i in 0..sections.len() {
+            v.col("ab-$i", ui.Box { gap: ITEM_GAP }) { mut v =>
+                let parts = sections[i].split("\n\n")
+                for j in 0..parts.len() {
+                    if i > 0 && j == 0 {
+                        v.text("p-$j", parts[j], head_st)
+                    } else if parts[j].starts_with("## ") {
+                        let end = parts[j].find("\n") ?? parts[j].len()
+                        v.col("p-$j", ui.Box { gap: TEXT_GAP }) { mut v =>
+                            v.text("name", parts[j][3..end], name_st)
+                            v.text_box("notice", parts[j][end..].trim(), .Fill, .Hug, body_st)
+                        }
+                    } else {
+                        v.text_box("p-$j", parts[j], .Fill, .Hug, body_st)
+                    }
+                }
+            }
+        }
+    }
+    rule(mut v, "ab-r2", BORDER)
+    v.row("ab-foot", ui.Box { align: .Center, style: band_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
+        space(mut v)
+        pill_btn(mut v, "ab-close", "Close", .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
+    }
+}
+
 priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette } {
     if s.panel == "settings" {
         modal_shell(mut v, alpha, "settings-modal", 650.0) { mut v => settings(s, mut v) }
+        return
+    }
+    if s.panel == "about" {
+        modal_shell(mut v, alpha, "about-modal", DIALOG_TEXT_W) { mut v => about(mut v) }
         return
     }
     if s.panel == "update" {
@@ -158,7 +204,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         } else {
             s.updater.release_notes.trim()
         }
-        modal_shell(mut v, alpha, "update-modal", 540.0) { mut v =>
+        modal_shell(mut v, alpha, "update-modal", DIALOG_TEXT_W) { mut v =>
             v.row("up-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("up-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("up-t", "Capillary v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
@@ -222,7 +268,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
                 pill_btn(mut v, "rv-skip", "Skip Optional", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("review-skip"))
             }
             rule(mut v, "rv-r1", BORDER)
-            v.scroll("rv-files", ui.Box { h: .Fixed(300.0), gap: ITEM_GAP }.with_pad_xy(DIALOG_INSET - ITEM_GAP, SECTION_GAP)) { mut v =>
+            v.scroll("rv-files", ui.Box { h: .Fixed(DIALOG_LIST_H), gap: ITEM_GAP }.with_pad_xy(DIALOG_INSET - ITEM_GAP, SECTION_GAP)) { mut v =>
                 file_tree(s, s.draft, mut v)
             }
             rule(mut v, "rv-r2", BORDER)
@@ -248,7 +294,6 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
     let is_magnet = s.panel == "new"
     modal_shell(mut v, alpha, "add-modal", 550.0) { mut v =>
         v.col("add-body", ui.Box { gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
-            v.key(.Escape, ui.Mods {}, .Command("close"))
             v.key(.Enter, ui.Mods {}, .Add)
             v.row("add-head", ui.Box { align: .Center }) { mut v =>
                 v.text("add-t", if is_magnet { "Add Magnet" } else { "Open Torrent" }, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
@@ -309,6 +354,35 @@ test "Add Magnet focuses the URL on each open and lets the user switch to the de
                 if i == 4 { assert s.panel.is_empty() }
             }
             assert !s.hint.is_empty() && scene.focused() == magnet_input_id()
+        }
+    }
+}
+
+test "Escape closes every dialog and About keeps an open draft" {
+    provide { std.sys.Host, Cocoa } {
+        provide { std.sys.MemFs } {
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let live = std.sync.Shared.new_mutex<Map<u64, bool>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            let s = Desktop { file: "list" }
+            act(mut s, .Command("about"), jobs, live)
+            assert s.panel == "about"
+            let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+            let sh = ui.Window.headless(.Dark)
+            for panel in ["about", "settings", "update", "remove", "review", "open", "new"] {
+                s.panel = panel.clone()
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                scene.input_with(mut s, .Key { key: .Escape }, draw, { mut state, move msg, move cmds =>
+                    handle_ui(mut state, move msg, mut cmds, jobs, live)
+                    cmds
+                })
+                assert s.panel.is_empty()
+            }
+            act(mut s, .Command("new"), jobs, live)
+            s.input = "magnet:?xt=urn:btih:abc"
+            act(mut s, .Command("about"), jobs, live)
+            assert s.panel == "new" && s.input == "magnet:?xt=urn:btih:abc" && !s.hint.is_empty()
         }
     }
 }

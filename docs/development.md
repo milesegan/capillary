@@ -4,7 +4,7 @@ This document covers building from source, CLI usage, local testing, visual regr
 
 ## Requirements & Build
 
-- Apple Silicon macOS (`arm64`), macOS 15+
+- Apple Silicon macOS (`arm64`), macOS 26+
 - [Blood](https://github.com/anomalyco/blood) toolchain (`v0.0.25` or compatible)
 
 ```sh
@@ -150,6 +150,7 @@ Finder draws the icon labels in black or white to suit the system theme, so keep
 Before tagging a Capillary release, run these checks from the repository root:
 
 - [ ] Bump the version in `package.blood`, `app/updater.blood`, and `Capillary.app/Contents/Info.plist` (`CFBundleShortVersionString` and `CFBundleVersion`).
+- [ ] If dependencies or the Blood version changed, update `app/credits.blood` from their licenses and Blood's `THIRD-PARTY-NOTICES.md`. The About dialog shows it.
 - [ ] Run `blood check`, `blood lint`, and `blood test`.
 - [ ] Run `./scripts/visual-test` against the reviewed local baselines. Investigate differences, fix regressions, and refresh references only for intentional changes. Rerun to confirm a pass.
 - [ ] Push the matching `vX.Y.Z` tag and confirm the release workflow publishes the signed, notarized DMG, self-update archive, and `SHA256SUMS.txt`.

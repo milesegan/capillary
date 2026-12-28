@@ -355,6 +355,8 @@ priv fn showcase_state(view: str) -> Desktop {
     } else if view == "settings" || view == "appearance" {
         if view == "appearance" { s.settings_tab = 3 }
         s.panel = "settings"
+    } else if view == "about" {
+        s.panel = "about"
     } else if view == "update" {
         s.updater.phase = "available"
         s.updater.available_version = "0.4.0"
@@ -423,7 +425,7 @@ priv fn screenshot_cli(args: Vec<str>) -> u8 needs { ui.WindowHost, std.sys.Fs, 
 }
 
 test "showcase fixture covers all transfer states and renders cleanly" {
-    for view in ["default", "light", "system-light", "bw-light", "appearance", "new", "remove", "context", "columns", "update", "list", "expanded", "files", "peers", "bw", "tracker", "bulk", "settings", "review", "empty"] {
+    for view in ["default", "light", "system-light", "bw-light", "appearance", "new", "remove", "context", "columns", "about", "update", "list", "expanded", "files", "peers", "bw", "tracker", "bulk", "settings", "review", "empty"] {
         let s = showcase_state(view)
         let v = ui.View.new<Action>(256, 1180.0, 740.0)
         draw(s, mut v)

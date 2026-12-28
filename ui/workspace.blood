@@ -618,7 +618,7 @@ test "Telemetry Deck renders cleanly across 200 rows, themes, popovers, modals, 
         draw(s, mut v)
         assert v.node_count() > 100
     }
-    for pan in ["new", "open", "review", "remove", "settings"] {
+    for pan in ["new", "open", "review", "remove", "settings", "about"] {
         s.panel = pan.clone()
         s.hint = "Toast test"
         let v = ui.View.new<Action>(256, 1080.0, 714.0)

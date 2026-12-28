@@ -399,6 +399,13 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         }
         return
     }
+    if op == "about" {
+        // These dialogs hold a draft that switching would lose.
+        if s.panel == "new" || s.panel == "open" || s.panel == "review" { s.hint = "Finish or cancel this dialog first."; return }
+        s.popover = ""
+        s.panel = "about"
+        return
+    }
     if op == "open-update" {
         if !s.updater.available_version.is_empty() { s.panel = "update" }
         return

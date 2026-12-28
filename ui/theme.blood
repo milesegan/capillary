@@ -2,6 +2,8 @@ namespace capillary
 
 priv const PANEL_INSET: f32 = 16.0
 priv const DIALOG_INSET: f32 = 22.0
+priv const DIALOG_TEXT_W: f32 = 540.0
+priv const DIALOG_LIST_H: f32 = 300.0
 priv const SECTION_GAP: f32 = 16.0
 priv const CONTROL_GAP: f32 = 10.0
 priv const ITEM_GAP: f32 = 8.0

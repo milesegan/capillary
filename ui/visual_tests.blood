@@ -75,7 +75,7 @@ test "render Capillary visual references" {
             "default", "list", "standard", "expanded", "files", "peers", "trackers", "limits",
             "bulk", "bw", "tracker", "context", "columns", "new", "open", "review",
             "remove", "remove-multi", "settings-general", "settings-bandwidth",
-            "settings-network", "settings-appearance", "update", "empty", "no-match", "toast",
+            "settings-network", "settings-appearance", "about", "update", "empty", "no-match", "toast",
         ]
         let captures = 0u64
         for theme in ["light", "dark"] {

@@ -11,7 +11,7 @@ Capillary keeps your downloads clear and easy to manage in a single window—wit
 1. Download the latest `.dmg` from [GitHub Releases](https://github.com/milesegan/capillary/releases).
 2. Open the disk image and drag **Capillary** into your **Applications** folder.
 
-Requires a Mac with Apple Silicon (M1 or later) running macOS 15 or later. Capillary checks for signed updates automatically, or anytime from **Transfers → Check for Updates…**.
+Requires a Mac with Apple Silicon (M1 or later) running macOS 26 or later. Capillary checks for signed updates automatically, or anytime from **Transfers → Check for Updates…**.
 
 ## Highlights
 
@@ -40,3 +40,7 @@ Double-click a finished download to reveal it in Finder, or double-click an acti
 ## Building from Source
 
 Capillary is written in [Blood](https://github.com/anomalyco/blood). See [docs/development.md](docs/development.md) for build instructions, CLI usage, tests, and technical details, and [docs/ui-style-guide.md](docs/ui-style-guide.md) for UI guidelines.
+
+## License
+
+Capillary is open source under the [MIT License](LICENSE).
