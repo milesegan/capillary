@@ -1,0 +1,85 @@
+namespace capillary
+
+priv fn visual_state(screen: str, theme: str) -> Desktop {
+    let base = match screen {
+        "settings-general" | "settings-bandwidth" | "settings-network" | "settings-appearance" => "settings",
+        "trackers" | "limits" | "open" | "no-match" | "toast" | "standard" | "remove-multi" => "default",
+        _ => screen,
+    }
+    let s = showcase_state(base)
+    s.reduce_motion = true
+    if screen == "system-light" {
+        s.prefs.theme = 2
+        s.system_light = true
+    } else {
+        s.prefs.theme = if theme == "light" { 1 } else { 0 }
+    }
+    if screen == "standard" {
+        s.prefs.compact = false
+        s.inspect = false
+        s.show_tracker = true
+    } else if screen == "trackers" {
+        s.tab = 3
+    } else if screen == "limits" {
+        s.tab = 4
+    } else if screen == "open" {
+        s.panel = "open"
+    } else if screen == "remove-multi" {
+        s.selected = [s.rows[0].token.clone(), s.rows[1].token.clone(), s.rows[2].token.clone()]
+        s.panel = "remove"
+    } else if screen == "settings-general" {
+        s.settings_tab = 0
+    } else if screen == "settings-bandwidth" {
+        s.settings_tab = 1
+    } else if screen == "settings-network" {
+        s.settings_tab = 2
+    } else if screen == "settings-appearance" {
+        s.settings_tab = 3
+    } else if screen == "no-match" {
+        s.query = "nonexistent"
+        s.selected.clear()
+        s.inspect = false
+    } else if screen == "toast" {
+        s.hint = "Download capped at 10.0 MiB/s."
+        s.confirmation = s.hint.clone()
+    } else if screen == "bw" {
+        s.prefs.start = 21
+        s.prefs.end = 6
+    }
+    s
+}
+
+priv fn capture_visual(dir: str, screen: str, size: str, theme: str) needs { ui.WindowHost } {
+    let small = size == "compact"
+    let w: f32 = if small { 900.0 } else { 1180.0 }
+    let h: f32 = if small { 600.0 } else { 740.0 }
+    let s = visual_state(screen, theme)
+    assert render_screenshot(move s, "$dir/$screen-$size-$theme.png", w, h)
+}
+
+test "render Capillary visual references" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let dir = std.sys.Env.var("CAPILLARY_VISUAL_DIR") ?? ""
+        if dir.is_empty() { return }
+        let screens = [
+            "default", "list", "standard", "expanded", "files", "peers", "trackers", "limits",
+            "bulk", "bw", "tracker", "context", "columns", "new", "open", "review",
+            "remove", "remove-multi", "settings-general", "settings-bandwidth",
+            "settings-network", "settings-appearance", "update", "empty", "no-match", "toast",
+        ]
+        let captures = 0u64
+        for theme in ["light", "dark"] {
+            for screen in screens {
+                for size in ["regular", "compact"] {
+                    capture_visual(dir, screen, size, theme)
+                    captures += 1
+                }
+            }
+        }
+        for size in ["regular", "compact"] {
+            capture_visual(dir, "system-light", size, "light")
+            captures += 1
+        }
+        assert captures == screens.len() * 4 + 2
+    }
+}

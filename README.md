@@ -76,6 +76,15 @@ Run the binary directly for a one-shot download (automatic resume and seeding ar
 - Run `./capillary --version` to print the version, or `./capillary --check-update` / `./capillary --update` to check for or install signed app bundle updates.
 - Run `./capillary --make-icon` to regenerate `Capillary.icns`.
 
+## Release Checklist
+
+Before tagging a Capillary release, run these checks from the repository root:
+
+- [ ] Bump the version in `package.blood`, `app/updater.blood`, and `Capillary.app/Contents/Info.plist` (`CFBundleShortVersionString` and `CFBundleVersion`).
+- [ ] Run `blood check`, `blood lint`, and `blood test`.
+- [ ] Run [`./scripts/visual-test`](#visual-regression-tests) against the reviewed local baselines. Investigate differences, fix regressions, and refresh references only for intentional changes. Rerun to confirm a pass.
+- [ ] Push the matching `vX.Y.Z` tag and confirm the GitHub Release workflow signs, notarizes, staples, and publishes the DMG, self-update archive, and `SHA256SUMS.txt`.
+
 ## Packaging, Notarization & Self-Update
 
 Capillary uses [blood-self-update](https://github.com/milesegan/blood-self-update) to check GitHub Releases once a day (and on demand via **Transfers → Check for Updates…** or **Settings → General**). Before replacing `Capillary.app`, the updater verifies both the release's `SHA256SUMS.txt` digest and the staged bundle's Apple Developer ID signature (`codesign --verify --deep --strict` pinned to the publisher Team ID), swaps the bundle atomically, and relaunches.
@@ -115,6 +124,16 @@ rm docs/screenshot.png
 ```
 
 Available `view` presets: `default`, `light`, `system-light`, `list`, `expanded`, `files`, `peers`, `bw`, `bw-light`, `tracker`, `context`, `columns`, `bulk`, `new`, `remove`, `settings`, `appearance`, `update`, `review`, `empty`.
+
+## Visual Regression Tests
+
+Run `./scripts/visual-test` from the repository root on a Mac with Metal (`uv` installs `pillow` on demand). The suite renders the workspace (compact and standard row densities, full list, bulk selection, empty, no-match, and toast states), every Inspector tab (**Overview**, **Files**, **Peers**, **Trackers**, **Limits**), all popovers (bandwidth limits, tracker filter, context menu, optional columns), and every modal (add magnet, open torrent, review files, single and multi-transfer remove confirmations, all four Settings tabs, and the update dialog) using the built-in public-domain fixture. Native macOS file dialogs and alerts are outside the captures.
+
+Each screen renders offscreen at 2× in light and dark mode at `1180 × 740` and `900 × 600` points (plus `system-light` over dark window defaults). Ordinary `blood test` runs skip captures unless `CAPILLARY_VISUAL_DIR` is set. Run `blood test` and `./scripts/visual-test` sequentially because concurrent Blood test runs can supersede one another.
+
+Git ignores `ui/baselines/` and the temporary captures in `build/`. In a fresh checkout, copy the reviewed `ui/baselines/` directory or run `./scripts/visual-test --update` on a known-good revision and inspect the images before switching to your changes.
+
+The script compares decoded RGBA pixels against `ui/baselines/` and exits nonzero on a mismatch. Look in the reported `build/visual-*` directory for the new screenshots and magenta `.diff.png` overlays marking changed pixels. Font or renderer updates can change pixels too—review differences before running `./scripts/visual-test --update` to refresh baselines. If a screen is removed or renamed, delete its obsolete PNGs explicitly.
 
 ## Persistence & Storage
 

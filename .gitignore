@@ -11,3 +11,5 @@
 
 /Capillary.app/Contents/MacOS/
 /Capillary.app/Contents/_CodeSignature/
+/build/
+/ui/baselines/

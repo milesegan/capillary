@@ -1,0 +1,85 @@
+#!/usr/bin/env -S uv run --with pillow python3
+"""Render Capillary fixtures and compare decoded Retina pixels."""
+
+import argparse
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+from PIL import Image, ImageChops
+
+APP = Path(__file__).resolve().parents[1]
+BASELINES = APP / "ui" / "baselines"
+
+
+def matches(actual: Path) -> bool:
+    expected = BASELINES / actual.name
+    if not expected.exists():
+        print(f"{actual.name} has no baseline")
+        return False
+    # Avoid decoding two Retina images for every unchanged screenshot.
+    if actual.read_bytes() == expected.read_bytes():
+        return True
+    before = Image.open(expected).convert("RGBA")
+    after = Image.open(actual).convert("RGBA")
+    if before.size != after.size:
+        print(f"{actual.name} changed from {before.size} to {after.size}")
+        return False
+    delta = ImageChops.difference(before, after)
+    if not delta.getbbox(alpha_only=False):
+        return True
+    # Highlight even single-level changes, including differences in alpha.
+    mask = delta.getchannel(0)
+    for channel in range(1, 4):
+        mask = ImageChops.lighter(mask, delta.getchannel(channel))
+    mask = mask.point(lambda value: 255 if value else 0)
+    print(f"{actual.name} differs at {mask.histogram()[255]} pixels")
+    overlay = after.convert("RGB")
+    overlay.paste("magenta", (0, 0, *after.size), mask)
+    overlay.save(actual.with_suffix(".diff.png"))
+    return False
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--update", action="store_true", help="replace reference images")
+    args = parser.parse_args()
+    if not args.update and not any(BASELINES.glob("*.png")):
+        raise SystemExit(
+            f"No local references in {BASELINES}. Copy reviewed baselines here or "
+            "run ./scripts/visual-test --update on a known-good revision first."
+        )
+    build = APP / "build"
+    build.mkdir(exist_ok=True)
+    output = Path(tempfile.mkdtemp(prefix="visual-", dir=build))
+    subprocess.run(
+        ["blood", "test", "ui/visual_tests.blood", "--timeout", "120"],
+        cwd=APP,
+        env=dict(os.environ, CAPILLARY_VISUAL_DIR=str(output), BLOOD_NO_VERDICT_CACHE="1"),
+        check=True,
+    )
+    images = sorted(output.glob("*.png"))
+    if not images:
+        raise SystemExit(f"No screenshots captured in {output}")
+    missing = {p.name for p in BASELINES.glob("*.png")} - {p.name for p in images}
+    if missing:
+        raise SystemExit(f"No capture for {', '.join(sorted(missing))}. See {output}")
+    if args.update:
+        BASELINES.mkdir(exist_ok=True)
+        for image in images:
+            shutil.copyfile(image, BASELINES / image.name)
+        print(f"Updated {len(images)} baselines in {BASELINES}")
+    else:
+        failures = sum(not matches(image) for image in images)
+        if failures:
+            print(f"{failures} failures. See captures and diffs in {output}")
+            return 1
+        print(f"All {len(images)} visual tests passed")
+    shutil.rmtree(output)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

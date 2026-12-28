@@ -132,9 +132,10 @@ With Reduce Motion on, `Palette.motion()` is false: use final values and skip tr
 
 ## Checking a change
 
-Run the checks in [AGENTS.md](../AGENTS.md), then render the affected [showcase views](../dev/showcase.blood) from a fresh build:
+Run the checks in [AGENTS.md](../AGENTS.md), then run `./scripts/visual-test` to compare 2× Retina captures across themes, densities and window widths against `ui/baselines/` (or render individual [showcase views](../dev/showcase.blood) from a fresh build):
 
 ```sh
+./scripts/visual-test
 blood build -o /tmp/capillary-preview
 /tmp/capillary-preview --screenshot /tmp/workspace.png default 1180 740
 /tmp/capillary-preview --screenshot /tmp/list.png list 900 600
