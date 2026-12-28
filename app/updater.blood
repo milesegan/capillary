@@ -1,11 +1,11 @@
-namespace perfusion
+namespace capillary
 
 priv const APP_VERSION: str = "0.2.0"
 priv const UPDATE_OWNER: str = "milesegan"
-priv const UPDATE_REPO: str = "perfusion"
+priv const UPDATE_REPO: str = "capillary"
 priv const APPLE_TEAM_ID: str = "6E78X6CEHB"
-priv const BUNDLE_NAME: str = "Perfusion.app"
-priv const DEFAULT_APP_PATH: str = "/Applications/Perfusion.app"
+priv const BUNDLE_NAME: str = "Capillary.app"
+priv const DEFAULT_APP_PATH: str = "/Applications/Capillary.app"
 priv const CHECK_INTERVAL_SECS: u64 = 86400
 
 @derive(Copy)
@@ -41,7 +41,7 @@ priv fn bundle_destination(app_path: str) -> self_update.Destination {
 
 priv fn update_config(app_path: str) -> self_update.Config {
     self_update.Config {
-        name: "perfusion",
+        name: "capillary",
         current_version: APP_VERSION,
         source: .Github { owner: UPDATE_OWNER, repo: UPDATE_REPO },
         platform: self_update.Platform { os: .MacOs, arch: .Aarch64 },
@@ -100,7 +100,7 @@ priv fn format_update_error(e: self_update.Error) -> str {
         .Untrusted { why: .Rejected { reason }, .. } => "Update verification failed: $reason.",
         .BadArchive { .. } => "Downloaded update archive is invalid.",
         .TooLarge { .. } => "Update archive exceeds size limit.",
-        .Io { .. } => "Could not replace Perfusion.app on disk.",
+        .Io { .. } => "Could not replace Capillary.app on disk.",
         _ => "Update failed (${std.text.show(e)}).",
     }
 }
@@ -168,11 +168,11 @@ priv fn update_worker(
             }
             .Install => {
                 let .Some(app_dir) = running_app_path() else {
-                    let _ = events.try_send(.Failed { manual: true, message: "In-app updates require running from Perfusion.app." })
+                    let _ = events.try_send(.Failed { manual: true, message: "In-app updates require running from Capillary.app." })
                     continue
                 }
                 if !self_update.can_replace(bundle_destination(app_dir)) {
-                    let _ = events.try_send(.Failed { manual: true, message: "Perfusion.app is not writable. Move it to /Applications first." })
+                    let _ = events.try_send(.Failed { manual: true, message: "Capillary.app is not writable. Move it to /Applications first." })
                     continue
                 }
                 let plan_opt: Option<self_update.Plan> = if cached_plan is .Some(p) {
@@ -218,7 +218,7 @@ priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
             s.updater.release_notes = ""
             s.updater.release_url = ""
             s.updater.error = ""
-            if manual { notify(mut s, "Perfusion v$APP_VERSION is up to date.") }
+            if manual { notify(mut s, "Capillary v$APP_VERSION is up to date.") }
         }
         .Available { version, notes, url } => {
             s.updater.phase = "available"
@@ -226,18 +226,18 @@ priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
             s.updater.release_notes = move notes
             s.updater.release_url = move url
             s.updater.error = ""
-            notify(mut s, "Perfusion v$version is available.")
+            notify(mut s, "Capillary v$version is available.")
         }
         .Installing { version } => {
             s.updater.phase = "installing"
             s.updater.error = ""
-            notify(mut s, "Downloading and verifying Perfusion v$version…")
+            notify(mut s, "Downloading and verifying Capillary v$version…")
         }
         .Installed { version, app_path } => {
             s.updater.phase = "installed"
             s.updater.relaunch_app = move app_path
             s.updater.error = ""
-            notify(mut s, "Updated to Perfusion v$version. Restarting…")
+            notify(mut s, "Updated to Capillary v$version. Restarting…")
         }
         .Failed { manual, message } => {
             if manual {
@@ -274,17 +274,17 @@ priv fn update_cli(install: bool) -> u8
         }
     }
     let .Some(plan) = move found.update else {
-        std.sys.Stdio.write_out("  Perfusion v$APP_VERSION is up to date.\n")?
+        std.sys.Stdio.write_out("  Capillary v$APP_VERSION is up to date.\n")?
         return 0
     }
     std.sys.Stdio.write_out("  Update available: v${plan.release.version} (current: v$APP_VERSION)\n")?
     if !install { return 0 }
     let .Some(app) = app_opt else {
-        std.sys.Stdio.eprintln("  Self-update installs macOS app bundles; run from Perfusion.app or download from https://github.com/$UPDATE_OWNER/$UPDATE_REPO/releases.")
+        std.sys.Stdio.eprintln("  Self-update installs macOS app bundles; run from Capillary.app or download from https://github.com/$UPDATE_OWNER/$UPDATE_REPO/releases.")
         return 1
     }
     if !self_update.can_replace(bundle_destination(app)) {
-        std.sys.Stdio.eprintln("  $app is not writable. Move Perfusion.app to /Applications first.")
+        std.sys.Stdio.eprintln("  $app is not writable. Move Capillary.app to /Applications first.")
         return 1
     }
     std.sys.Stdio.write_out("  Downloading and verifying v${plan.release.version}…\n")?
@@ -306,8 +306,8 @@ test "updater config and state transitions handle automatic and manual flows" {
     assert cfg.platform.triple() == "aarch64-apple-darwin"
     assert cfg.destination.path() == DEFAULT_APP_PATH
     assert codesign_requirement().contains(APPLE_TEAM_ID)
-    assert self_update.enclosing_app("/Applications/Perfusion.app/Contents/MacOS/Perfusion") == .Some("/Applications/Perfusion.app")
-    assert self_update.enclosing_app("/usr/local/bin/perfusion").is_none()
+    assert self_update.enclosing_app("/Applications/Capillary.app/Contents/MacOS/Capillary") == .Some("/Applications/Capillary.app")
+    assert self_update.enclosing_app("/usr/local/bin/capillary").is_none()
 
     let s = Desktop { now_sec: 1000 }
     // Silent background error does not surface a toast
@@ -320,8 +320,8 @@ test "updater config and state transitions handle automatic and manual flows" {
     // Available -> Installing -> Installed sets relaunch_app
     apply_update_event(mut s, .Available { version: "0.3.0", notes: "Faster DHT", url: "https://example.com" })
     assert s.updater.phase == "available" && s.updater.available_version == "0.3.0"
-    apply_update_event(mut s, .Installed { version: "0.3.0", app_path: "/Applications/Perfusion.app" })
-    assert s.updater.relaunch_app == "/Applications/Perfusion.app"
+    apply_update_event(mut s, .Installed { version: "0.3.0", app_path: "/Applications/Capillary.app" })
+    assert s.updater.relaunch_app == "/Applications/Capillary.app"
 }
 
 priv layer MockReleaseFetch(move json: str, move archive: Vec<u8>, move sums: str): self_update.Fetch {
@@ -380,25 +380,25 @@ priv fn make_ustar_entry(path: str, payload: [u8], mode_octal: str) -> Vec<u8> {
 
 priv fn make_test_bundle_targz(marker: str) -> Vec<u8> {
     let raw = std.bytes.Bytes.new()
-    raw.push_bytes(make_ustar_entry("Perfusion.app/Contents/Info.plist", std.bytes.of_str("<plist/>"), "0000644"))
-    raw.push_bytes(make_ustar_entry("Perfusion.app/Contents/MacOS/Perfusion", std.bytes.of_str(marker), "0000755"))
-    raw.push_bytes(make_ustar_entry("Perfusion.app/Contents/_CodeSignature/CodeResources", std.bytes.of_str("<sig/>"), "0000644"))
+    raw.push_bytes(make_ustar_entry("Capillary.app/Contents/Info.plist", std.bytes.of_str("<plist/>"), "0000644"))
+    raw.push_bytes(make_ustar_entry("Capillary.app/Contents/MacOS/Capillary", std.bytes.of_str(marker), "0000755"))
+    raw.push_bytes(make_ustar_entry("Capillary.app/Contents/_CodeSignature/CodeResources", std.bytes.of_str("<sig/>"), "0000644"))
     raw.push_bytes(Vec.filled<u8>(1024, 0))
     std.compress.gzip.compress(raw)
 }
 
 test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and codesign gate" {
     provide { std.sys.Host } {
-        let tar_name = "perfusion-v0.3.0-aarch64-apple-darwin.tar.gz"
+        let tar_name = "capillary-v0.3.0-aarch64-apple-darwin.tar.gz"
         let archive = make_test_bundle_targz("v0.3.0-binary")
         let sha = std.enc.hex_str(std.crypto.sha256(archive))
-        let sums = "$sha  $tar_name\n0000000000000000000000000000000000000000000000000000000000000000  Perfusion-0.3.0-arm64.dmg\n"
-        let json = r#"[{"tag_name":"v0.3.0","name":"Perfusion v0.3.0","body":"Release notes","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/perfusion/releases/tag/v0.3.0","assets":[{"name":"Perfusion-0.3.0-arm64.dmg","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/1/Perfusion-0.3.0-arm64.dmg"},{"name":"perfusion-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/2/perfusion-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/3/SHA256SUMS.txt"}]}]"#
+        let sums = "$sha  $tar_name\n0000000000000000000000000000000000000000000000000000000000000000  Capillary-0.3.0-arm64.dmg\n"
+        let json = r#"[{"tag_name":"v0.3.0","name":"Capillary v0.3.0","body":"Release notes","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v0.3.0","assets":[{"name":"Capillary-0.3.0-arm64.dmg","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/1/Capillary-0.3.0-arm64.dmg"},{"name":"capillary-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
 
-        let dir = std.r#test.TempDir.with_prefix("perfusion-upd-")?
+        let dir = std.r#test.TempDir.with_prefix("capillary-upd-")?
         defer std.r#test.TempDir.close_quiet(move dir)
-        let app_dir = std.path.join(std.r#test.TempDir.path(dir), "Perfusion.app")
-        let exe_path = std.path.join(app_dir, "Contents/MacOS/Perfusion")
+        let app_dir = std.path.join(std.r#test.TempDir.path(dir), "Capillary.app")
+        let exe_path = std.path.join(app_dir, "Contents/MacOS/Capillary")
         std.sys.Fs.make_dir_all(std.path.join(app_dir, "Contents/MacOS"))?
         std.sys.write_text(exe_path, "v0.1.0-original")?
         let cfg = update_config(app_dir)
@@ -441,13 +441,13 @@ test "end-to-end release discovery, SHA256SUMS verification, bundle staging, and
 
 test "update_worker checks releases, throttles automatic checks, and lets manual checks bypass" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let dir = std.r#test.TempDir.with_prefix("perfusion-worker-")?
+        let dir = std.r#test.TempDir.with_prefix("capillary-worker-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let support = std.r#test.TempDir.path(dir)
         let archive = make_test_bundle_targz("v0.3.0-binary")
         let sha = std.enc.hex_str(std.crypto.sha256(archive))
-        let sums = "$sha  perfusion-v0.3.0-aarch64-apple-darwin.tar.gz\n"
-        let json = r#"[{"tag_name":"v0.3.0","name":"Perfusion v0.3.0","body":"Faster peers","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/perfusion/releases/tag/v0.3.0","assets":[{"name":"perfusion-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/2/perfusion-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/3/SHA256SUMS.txt"}]}]"#
+        let sums = "$sha  capillary-v0.3.0-aarch64-apple-darwin.tar.gz\n"
+        let json = r#"[{"tag_name":"v0.3.0","name":"Capillary v0.3.0","body":"Faster peers","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v0.3.0","assets":[{"name":"capillary-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
 
         let reqs = std.sync.Channel.new<UpdateReq>(0)
         defer std.sync.Channel.release(move reqs)
@@ -491,18 +491,18 @@ test "update_worker checks releases, throttles automatic checks, and lets manual
 
 test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives" {
     provide { std.sys.Host } {
-        let dir = std.r#test.TempDir.with_prefix("perfusion-bsdtar-")?
+        let dir = std.r#test.TempDir.with_prefix("capillary-bsdtar-")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = std.r#test.TempDir.path(dir)
         let src = std.path.join(root, "src")
-        let src_app = std.path.join(src, "Perfusion.app")
+        let src_app = std.path.join(src, "Capillary.app")
         std.sys.Fs.make_dir_all(std.path.join(src_app, "Contents/MacOS"))?
         std.sys.Fs.make_dir_all(std.path.join(src_app, "Contents/Resources"))?
         std.sys.write_text(std.path.join(src_app, "Contents/Info.plist"), "<plist/>")?
-        std.sys.write_text(std.path.join(src_app, "Contents/MacOS/Perfusion"), "#!/bin/sh\necho v0.3.0\n")?
+        std.sys.write_text(std.path.join(src_app, "Contents/MacOS/Capillary"), "#!/bin/sh\necho v0.3.0\n")?
         let chmod = std.sys.Command {
             program: "/bin/chmod",
-            args: ["755", std.path.join(src_app, "Contents/MacOS/Perfusion")],
+            args: ["755", std.path.join(src_app, "Contents/MacOS/Capillary")],
             cwd: "",
             stdout: .Null,
             stderr: .Null,
@@ -510,10 +510,10 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
         }
         assert std.sys.Process.run_status(chmod)?.status == .Code(0)
 
-        let tgz = std.path.join(root, "perfusion-v0.3.0-aarch64-apple-darwin.tar.gz")
+        let tgz = std.path.join(root, "capillary-v0.3.0-aarch64-apple-darwin.tar.gz")
         let pack = std.sys.Command {
             program: "/usr/bin/tar",
-            args: ["--no-xattrs", "--no-mac-metadata", "-czf", tgz.clone(), "-C", src, "Perfusion.app"],
+            args: ["--no-xattrs", "--no-mac-metadata", "-czf", tgz.clone(), "-C", src, "Capillary.app"],
             cwd: "",
             stdout: .Null,
             stderr: .Null,
@@ -523,11 +523,11 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
 
         let archive = std.sys.Fs.read(tgz)?
         let sha = std.enc.hex_str(std.crypto.sha256(archive))
-        let sums = "$sha  perfusion-v0.3.0-aarch64-apple-darwin.tar.gz\n"
-        let json = r#"[{"tag_name":"v0.3.0","name":"Perfusion v0.3.0","body":"","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/perfusion/releases/tag/v0.3.0","assets":[{"name":"perfusion-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/2/perfusion-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/perfusion/releases/assets/3/SHA256SUMS.txt"}]}]"#
+        let sums = "$sha  capillary-v0.3.0-aarch64-apple-darwin.tar.gz\n"
+        let json = r#"[{"tag_name":"v0.3.0","name":"Capillary v0.3.0","body":"","prerelease":false,"draft":false,"html_url":"https://github.com/milesegan/capillary/releases/tag/v0.3.0","assets":[{"name":"capillary-v0.3.0-aarch64-apple-darwin.tar.gz","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/2/capillary-v0.3.0-aarch64-apple-darwin.tar.gz"},{"name":"SHA256SUMS.txt","url":"https://api.github.com/repos/milesegan/capillary/releases/assets/3/SHA256SUMS.txt"}]}]"#
 
-        let dst_app = std.path.join(root, "Perfusion.app")
-        let dst_exe = std.path.join(dst_app, "Contents/MacOS/Perfusion")
+        let dst_app = std.path.join(root, "Capillary.app")
+        let dst_exe = std.path.join(dst_app, "Contents/MacOS/Capillary")
         std.sys.Fs.make_dir_all(std.path.join(dst_app, "Contents/MacOS"))?
         std.sys.write_text(dst_exe, "v0.1.0")?
 

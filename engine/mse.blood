@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // Legacy BitTorrent Message Stream Encryption interoperability only.
 // The wire format fixes the group, key derivation and RC4 drop count.

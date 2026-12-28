@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv const COLUMN_MENU_W: f32 = 200.0
 priv const MENU_GAP: f32 = 2.0

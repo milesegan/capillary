@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv fn open_torrent_path(mut s: Desktop, move path: str) needs { std.sys.Fs } {
     s.panel = "open"

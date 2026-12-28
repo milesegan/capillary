@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 test "motion keeps targets fixed, settles and respects Reduce Motion" {
     for reduced in [false, true] {

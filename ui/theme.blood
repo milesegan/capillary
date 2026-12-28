@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv const PANEL_INSET: f32 = 16.0
 priv const DIALOG_INSET: f32 = 22.0

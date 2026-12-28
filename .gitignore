@@ -7,7 +7,7 @@
 *.exp
 *.o
 *.obj
-/perfusion
+/capillary
 
-/Perfusion.app/Contents/MacOS/
-/Perfusion.app/Contents/_CodeSignature/
+/Capillary.app/Contents/MacOS/
+/Capillary.app/Contents/_CodeSignature/

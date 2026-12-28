@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // A queued entry is false, a claimed entry true. Removal gives either
 // cancellation or publication exclusive ownership of the final outcome.

@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // uTP v1 (BEP 29): an ordered byte stream over UDP. Each connection dials out
 // from its own socket. Only the thread that owns the session touches it, so

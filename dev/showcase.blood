@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv struct ShowcaseApp {
     state: Desktop
@@ -358,7 +358,7 @@ priv fn showcase_state(view: str) -> Desktop {
     } else if view == "update" {
         s.updater.phase = "available"
         s.updater.available_version = "0.2.0"
-        s.updater.release_notes = "What's new in Perfusion 0.2.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
+        s.updater.release_notes = "What's new in Capillary 0.2.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
         s.panel = "update"
     } else if view == "review" {
         s.panel = "review"
@@ -381,7 +381,7 @@ priv fn showcase_state(view: str) -> Desktop {
 
 priv fn render_screenshot(move s: Desktop, path: str, w: f32, h: f32) -> bool needs { ui.WindowHost } {
     let theme = if s.prefs.theme == 1 { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
-    let sh = ui.Window.open(w, h, "Perfusion", theme, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    let sh = ui.Window.open(w, h, "Capillary", theme, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
     if !sh.is_open() { return false }
     defer sh.close()
     let scene = ui.Scene.open<Action>(256u64, w, h)

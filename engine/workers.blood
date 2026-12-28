@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // At most this many peers send to us at once in one torrent.
 priv const MAX_PEERS: u64 = 16

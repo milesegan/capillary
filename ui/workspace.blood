@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv fn toolbar_drag(mut v: ui.View<Action>) {
     v.on_drag { event => .Some(Action.WindowDrag(event.kind)) }
@@ -15,7 +15,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
         // Brand droplet + wordmark (16pt Semibold)
         v.row("brand", ui.Box { w: .Hug, align: .Center, gap: ICON_GAP }) { mut v =>
             icon(mut v, "drop.fill", ICON_BUTTON, ROSE)
-            v.text("title", "Perfusion", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+            v.text("title", "Capillary", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
         }
         toolbar_drag(mut v)
         vrule(mut v, "bsep", .Fixed(18.0))

@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // Unset button backgrounds inherit the window's initial theme after a palette switch.
 priv fn panel_button_style() -> ui.Style needs { Palette } {

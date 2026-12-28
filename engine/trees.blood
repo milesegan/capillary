@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // BEP 52 files start on piece boundaries. Authenticated layer entries are
 // flattened into wire-piece order, with a separate length for each tail.

@@ -40,7 +40,7 @@ jobs:
           fi
           PKG_VER=$(grep -E '^[[:space:]]*version:' package.blood | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           APP_VER=$(grep -E '^priv const APP_VERSION:' app/updater.blood | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          PLIST_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Perfusion.app/Contents/Info.plist)
+          PLIST_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Capillary.app/Contents/Info.plist)
           if [ "$VERSION" != "$PKG_VER" ] || [ "$VERSION" != "$APP_VER" ] || [ "$VERSION" != "$PLIST_VER" ]; then
             echo "Version mismatch: tag=$VERSION package.blood=$PKG_VER app/updater.blood=$APP_VER Info.plist=$PLIST_VER" >&2
             exit 1
@@ -71,19 +71,19 @@ jobs:
           blood check
           blood test
           blood lint
-          blood build -o perfusion
+          blood build -o capillary
 
-      - name: Assemble Perfusion.app
+      - name: Assemble Capillary.app
         run: |
           set -euo pipefail
           rm -rf dist
-          mkdir -p dist/Perfusion.app/Contents/MacOS dist/Perfusion.app/Contents/Resources
-          cp Perfusion.app/Contents/Info.plist dist/Perfusion.app/Contents/Info.plist
-          ./perfusion --make-icon
-          mv Perfusion.icns dist/Perfusion.app/Contents/Resources/Perfusion.icns
-          cp perfusion dist/Perfusion.app/Contents/MacOS/Perfusion
-          chmod 755 dist/Perfusion.app/Contents/MacOS/Perfusion
-          xattr -cr dist/Perfusion.app
+          mkdir -p dist/Capillary.app/Contents/MacOS dist/Capillary.app/Contents/Resources
+          cp Capillary.app/Contents/Info.plist dist/Capillary.app/Contents/Info.plist
+          ./capillary --make-icon
+          mv Capillary.icns dist/Capillary.app/Contents/Resources/Capillary.icns
+          cp capillary dist/Capillary.app/Contents/MacOS/Capillary
+          chmod 755 dist/Capillary.app/Contents/MacOS/Capillary
+          xattr -cr dist/Capillary.app
 
       - name: Import Apple Developer ID certificate
         env:
@@ -111,7 +111,7 @@ jobs:
           echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
           echo "NOTARY_KEY_PATH=$NOTARY_KEY_PATH" >> "$GITHUB_ENV"
 
-      - name: Sign, notarize, and staple Perfusion.app
+      - name: Sign, notarize, and staple Capillary.app
         env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -122,13 +122,13 @@ jobs:
           codesign --force --deep --options runtime --timestamp \
             --entitlements packaging/entitlements.plist \
             --sign "$APPLE_SIGNING_IDENTITY" \
-            dist/Perfusion.app
+            dist/Capillary.app
 
           codesign --verify --deep --strict --verbose=2 \
             -R="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" \
-            dist/Perfusion.app
+            dist/Capillary.app
 
-          ditto -c -k --keepParent dist/Perfusion.app dist/notarize-app.zip
+          ditto -c -k --keepParent dist/Capillary.app dist/notarize-app.zip
           xcrun notarytool submit dist/notarize-app.zip \
             --key "$NOTARY_KEY_PATH" \
             --key-id "$APPLE_NOTARY_KEY_ID" \
@@ -136,9 +136,9 @@ jobs:
             --wait
           rm -f dist/notarize-app.zip
 
-          xcrun stapler staple dist/Perfusion.app
-          xcrun stapler validate dist/Perfusion.app
-          spctl --assess --type exec --verbose=4 dist/Perfusion.app
+          xcrun stapler staple dist/Capillary.app
+          xcrun stapler validate dist/Capillary.app
+          spctl --assess --type exec --verbose=4 dist/Capillary.app
 
       - name: Build self-update archive, notarized DMG, and checksums
         env:
@@ -148,18 +148,18 @@ jobs:
           APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: |
           set -euo pipefail
-          TAR_NAME="perfusion-v${VERSION}-aarch64-apple-darwin.tar.gz"
-          DMG_NAME="Perfusion-${VERSION}-arm64.dmg"
+          TAR_NAME="capillary-v${VERSION}-aarch64-apple-darwin.tar.gz"
+          DMG_NAME="Capillary-${VERSION}-arm64.dmg"
 
           # Self-update bundle archive (tar.gz without macOS xattrs or AppleDouble files)
-          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "dist/${TAR_NAME}" -C dist Perfusion.app
+          COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -czf "dist/${TAR_NAME}" -C dist Capillary.app
 
           # Drag-to-Applications DMG
           mkdir -p dist/dmg-root
-          cp -R dist/Perfusion.app dist/dmg-root/Perfusion.app
+          cp -R dist/Capillary.app dist/dmg-root/Capillary.app
           ln -s /Applications dist/dmg-root/Applications
           hdiutil create \
-            -volname "Perfusion ${VERSION}" \
+            -volname "Capillary ${VERSION}" \
             -srcfolder dist/dmg-root \
             -ov -format UDZO \
             "dist/${DMG_NAME}"
@@ -184,15 +184,15 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          TAR_PATH="dist/perfusion-v${VERSION}-aarch64-apple-darwin.tar.gz"
-          DMG_PATH="dist/Perfusion-${VERSION}-arm64.dmg"
+          TAR_PATH="dist/capillary-v${VERSION}-aarch64-apple-darwin.tar.gz"
+          DMG_PATH="dist/Capillary-${VERSION}-arm64.dmg"
           SUMS_PATH="dist/SHA256SUMS.txt"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$TAR_PATH" "$DMG_PATH" "$SUMS_PATH" --clobber
           else
             gh release create "$TAG" "$TAR_PATH" "$DMG_PATH" "$SUMS_PATH" \
-              --title "Perfusion ${TAG}" \
+              --title "Capillary ${TAG}" \
               --generate-notes
           fi
 

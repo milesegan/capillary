@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv struct Transfer {
     prepared: bool = false
@@ -266,11 +266,14 @@ priv fn output_path(m: Magnet, info: [u8], directory: str) -> str fails { std.Ma
 priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>) -> u8
     needs { MacRename, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let id = std.bytes.Bytes.new()
-    id.push_str("-PF0100-")
+    id.push_str("-CP0100-")
     id.push_bytes(std.sys.Random.bytes(12)?)
     let resume = if key == 0 {
         let parent = std.path.parent(path) ?? "."
-        std.path.join(parent,".perfusion-${std.enc.hex_str(m.hash)}.resume")
+        let hash = std.enc.hex_str(m.hash)
+        // Downloads started before the app was renamed from Perfusion keep their file.
+        let old = std.path.join(parent,".perfusion-$hash.resume")
+        if std.sys.Fs.exists(old)? { old } else { std.path.join(parent,".capillary-$hash.resume") }
     } else { "$cache.resume" }
     let t = Transfer { key, limit: m.limit, resume: resume.clone(), cache: cache.clone(), path: path.clone() }
     // Cached metadata and .torrent files need no peer to reserve their destination.

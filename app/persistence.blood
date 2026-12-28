@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv fn destination(s: Desktop, r: Update) -> str {
     if r.destination.is_empty() { s.directory.clone() } else { r.destination.clone() }

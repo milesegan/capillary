@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv fn decimal(b: [u8], mut pos: u64, stop: u8) -> u64 fails { std.Malformed } {
     let start = pos

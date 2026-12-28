@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // Request complete piece layers in aligned batches. tree_layout authenticates
 // the assembled layer against the file root before scheduling any data.

@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // A bad link between two loopback sockets: it loses, repeats, delays and
 // reorders datagrams, and can only pass so many bytes a second.

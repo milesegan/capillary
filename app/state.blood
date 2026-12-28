@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv struct Job {
     verify: Option<Update> = .None
@@ -614,7 +614,49 @@ priv fn defer_magnet_focus(mut runner: ui.app.Runner<u64, Action>, mut s: Deskto
         { mut _state, move msg, mut cmds => cmds.after(std.time.Duration { ns: 0 }, move msg) })
 }
 
+// The app used to be called Perfusion. Take over its folder the first time Capillary opens,
+// unless Perfusion is still running and writing to it.
+priv fn adopt_support(old: str, support: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(support)? || !std.sys.Fs.exists(old)? { return true }
+    let guard = std.sys.Fs.try_lock_path(std.path.join(old, "transfers.json"))?
+    let .Some(lock) = move guard else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    std.sys.Fs.rename(old, support)?
+    true
+}
+
+test "Capillary takes over Perfusion's saved transfers once Perfusion quits" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("capillary-adopt-")?
+        defer { let _ = try std.r#test.TempDir.close(move tmp) }
+        let dir = std.r#test.TempDir.path(tmp)
+        let old = std.path.join(dir, "Perfusion")
+        let support = std.path.join(dir, "Capillary")
+        assert adopt_support(old, support)?
+        assert !std.sys.Fs.exists(support)?
+        std.sys.Fs.make_dir_all(old)?
+        std.sys.write_text(std.path.join(old, "transfers.json"), "[1]")?
+        let guard = std.sys.Fs.try_lock_path(std.path.join(old, "transfers.json"))?
+        let .Some(lock) = move guard else { assert false; return }
+        let blocked = try adopt_support(old, support)
+        std.sys.Fs.Lock.release(move lock)
+        assert blocked == .Ok(false)
+        assert !std.sys.Fs.exists(support)?
+        assert adopt_support(old, support)?
+        assert !std.sys.Fs.exists(old)?
+        assert std.sys.Fs.read_text(std.path.join(support, "transfers.json"))? == "[1]"
+        // An old folder that turns up later never replaces the current one.
+        std.sys.Fs.make_dir_all(old)?
+        assert adopt_support(old, support)?
+        assert std.sys.Fs.exists(old)?
+    }
+}
+
 priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>, update_events: std.sync.Channel<UpdateEvent>) -> u8 needs { MacRename, Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+    if !adopt_support(std.path.join(std.path.parent(support) ?? ".", "Perfusion"), support)? {
+        show_alert("Quit Perfusion first", "Capillary is the new name for Perfusion. Quit Perfusion, then open Capillary again to bring your transfers over.")
+        return 2
+    }
     std.sys.Fs.make_dir_all(support)?
     let s = Desktop { file: std.path.join(support, "transfers.json"), directory: dir.clone() }
     let guard = std.sys.Fs.try_lock_path(s.file)?
@@ -672,7 +714,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                 let busy = s.running > 0 || s.updater.phase == "checking" || s.updater.phase == "installing"
                 runner.set_idle_wait_ms(if busy { 100 } else { 1000 })
                 let more = runner.next(mut s,
-                    { _state, mut shell => shell.window(1, "Perfusion", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
+                    { _state, mut shell => shell.window(1, "Capillary", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
                     { _id, state, mut v => draw(state, mut v) },
                     { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, jobs, live) })
                 std.sync.Shared.with_mutex(budget) { mut b => b.prefs = s.prefs.clone() }
@@ -1049,7 +1091,7 @@ test "native Add Magnet menu accepts the first typed character after opening" {
             runner.set_idle_wait_ms(0)
             for turn in 0..3 {
                 let more = runner.next(mut s,
-                    { _state, mut shell => shell.window(1, "Perfusion", 1080.0, 714.0) },
+                    { _state, mut shell => shell.window(1, "Capillary", 1080.0, 714.0) },
                     { _id, state, mut v => draw(state, mut v) },
                     { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, jobs, live) })
                 assert !runner.has_open_error(1)

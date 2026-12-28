@@ -1,11 +1,11 @@
 Package {
-    name: "perfusion"
+    name: "capillary"
     version: "0.2.0"
     ffi: Ffi {
-        symbols: ["objc_*", "sel_registerName", "class_addMethod", "CFStringGetCString", "pf_*", "renamex_np", "getrlimit", "setrlimit"]
+        symbols: ["objc_*", "sel_registerName", "class_addMethod", "CFStringGetCString", "cap_*", "renamex_np", "getrlimit", "setrlimit"]
         macos: Link { frameworks: ["AppKit", "Foundation", "CoreFoundation"] }
     }
-    entry: "perfusion.main"
+    entry: "capillary.main"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http.tls", "tls"], caps: [.Fs] }

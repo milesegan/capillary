@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // One-shot local swarm for exercising the compiled client without public traffic.
 priv fn fixture_data() -> Vec<u8> {
@@ -278,7 +278,7 @@ priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Pol
 
 test "desktop resolves a queued magnet, downloads from cached metadata and seeds the published file" {
     provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
-        let tmp = std.r#test.TempDir.with_prefix("perfusion-resolve-")?
+        let tmp = std.r#test.TempDir.with_prefix("capillary-resolve-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let udp = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?
@@ -368,7 +368,7 @@ test "desktop resolves a queued magnet, downloads from cached metadata and seeds
 
 test "the seeder serves plain, encrypted and uTP peers" {
     provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
-        let tmp = std.r#test.TempDir.with_prefix("perfusion-mse-seed-")?
+        let tmp = std.r#test.TempDir.with_prefix("capillary-mse-seed-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let data = fixture_data()
@@ -566,7 +566,7 @@ priv fn request_prefix(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
 
 test "a download helper falls back to a uTP-only source while another peer is online" {
     provide { MacRename, std.sys.Host, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
-        let tmp = std.r#test.TempDir.with_prefix("perfusion-utp-helper-")?
+        let tmp = std.r#test.TempDir.with_prefix("capillary-utp-helper-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let server = std.sys.bind_udp(std.sys.SocketAddr.localhost(0))?

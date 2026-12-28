@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv struct Library {
     pending: Vec<u64> = []

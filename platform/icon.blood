@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv fn chunk(mut png: std.bytes.Bytes, tag: str, data: [u8]) {
     png.push_u32_be(data.len.to_u32())
@@ -73,5 +73,5 @@ priv fn make_icon() needs { std.sys.Fs } fails { std.sys.IoError } {
     icon.push_str("icns")
     icon.push_u32_be((body.view_of().len+8).to_u32())
     icon.push_bytes(body)
-    std.sys.Fs.write_atomic("Perfusion.icns",icon)?
+    std.sys.Fs.write_atomic("Capillary.icns",icon)?
 }

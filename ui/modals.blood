@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 priv fn magnet_input_id() -> ui.Id {
     ui.key("root").child("add-modal").child("m-center").child("m-mid").child("m-card").child("add-body").child("input")
@@ -71,7 +71,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 v.field("folder", "Download folder", p.folder, input_style(mut v, CONTROL_H, p.folder.is_empty())) { move text => Action.Change { field: "folder", value: move text } }
                 pill_btn(mut v, "b-def", "Choose…", .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("browse-default"))
             }
-            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files while Perfusion runs. A limit of 0 below means no limit.", p.seed, BLUE, "seed")
+            toggle_row(mut v, "tg-seed", "Auto-seed completed transfers", "Share verified files while Capillary runs. A limit of 0 below means no limit.", p.seed, BLUE, "seed")
             toggle_row(mut v, "tg-note", "Completion notifications", "Show a system notification when a transfer finishes", p.notifications, BLUE, "notify")
             toggle_row(mut v, "tg-upd", "Check for updates automatically", "Check GitHub Releases once a day for signed updates", p.auto_update, BLUE, "auto-update")
             rule(mut v, "g-sep", BORDER)
@@ -93,7 +93,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                     "Signed updates via GitHub Releases"
                 }
                 v.col("upd-info", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
-                    v.text("upd-ver", "Perfusion v$APP_VERSION", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
+                    v.text("upd-ver", "Capillary v$APP_VERSION", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
                     v.text_box("upd-st", upd_sub, .Fill, .Fixed(LINE_H_SMALL), v.style(font(11.0, ui.FACE_REGULAR, if s.updater.phase == "available" { BLUE } else if s.updater.phase == "error" { AMBER } else { INK3 })))
                 }
                 if !s.updater.available_version.is_empty() && s.updater.phase != "checking" && s.updater.phase != "installing" {
@@ -153,14 +153,14 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
         let installing = s.updater.phase == "installing"
         let notes = if s.updater.release_notes.trim().is_empty() {
-            "A new signed release of Perfusion is ready to download and verify."
+            "A new signed release of Capillary is ready to download and verify."
         } else {
             s.updater.release_notes.trim()
         }
         modal_shell(mut v, alpha, "update-modal", 540.0) { mut v =>
             v.row("up-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("up-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
-                    v.text("up-t", "Perfusion v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                    v.text("up-t", "Capillary v${s.updater.available_version} Available", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
                     v.text("up-sub", "Installed: v$APP_VERSION  ·  Verified via SHA-256 + Apple Developer ID", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                 }
             }

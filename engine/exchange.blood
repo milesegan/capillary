@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // Metadata negotiation may already have sent extension messages. HAVE is
 // valid at any point and each connection walks the shared completion log once.
@@ -93,7 +93,7 @@ priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
 
 test "a peer requests a verified block while our next piece is outstanding" {
     provide { MacRename, std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
-        let tmp = std.r#test.TempDir.with_prefix("perfusion-duplex-")?
+        let tmp = std.r#test.TempDir.with_prefix("capillary-duplex-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let t = Transfer { key: 1, path: "$dir/file", resume: "$dir/resume", size: 3, total: 6 }
@@ -145,7 +145,7 @@ test "a peer requests a verified block while our next piece is outstanding" {
 
 test "a peer that chokes mid-download stays connected and is asked again" {
     provide { MacRename, std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
-        let tmp = std.r#test.TempDir.with_prefix("perfusion-choke-")?
+        let tmp = std.r#test.TempDir.with_prefix("capillary-choke-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let t = Transfer { key: 1, path: "$dir/file", resume: "$dir/resume", size: 3, total: 6 }

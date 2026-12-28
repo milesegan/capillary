@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 @repr(C) @derive(Copy)
 pub struct MacPoint {
@@ -22,9 +22,9 @@ pub extern service Cocoa {
     fn get_limits(kind: i32, @ptr mut limits: [u64]) -> i32 = "getrlimit"
     fn set_limits(kind: i32, @ptr limits: [u64]) -> i32 = "setrlimit"
     fn method(class_id: u64, sel: u64, ptr: u64, types: std.ffi.CStr) -> u8 = "class_addMethod"
-    @c_symbol("pf_urls")
+    @c_symbol("cap_urls")
     fn urls() -> std.ffi.CFn<fn(u64,u64,u64,u64) -> ()>
-    @c_symbol("pf_event")
+    @c_symbol("cap_event")
     fn event() -> std.ffi.CFn<fn(u64,u64,u64) -> u64>
 }
 
@@ -66,13 +66,25 @@ priv fn finder(path: str, reveal: bool) needs { Cocoa } {
     else { let _ = call(workspace,c"openFile:",ns(path)) }
 }
 
+// For problems found before there is a window to show them in.
+priv fn show_alert(title: str, detail: str) needs { Cocoa } {
+    let app = app_object()
+    let _ = call(app,c"setActivationPolicy:",0)
+    let _ = call(app,c"activateIgnoringOtherApps:",1)
+    let alert = call(Cocoa.cls(c"NSAlert"),c"new")
+    let _ = call(alert,c"setMessageText:",ns(title))
+    let _ = call(alert,c"setInformativeText:",ns(detail))
+    let _ = call(alert,c"runModal")
+    let _ = call(alert,c"release")
+}
+
 priv fn app_object() -> u64 needs { Cocoa } {
     call(Cocoa.cls(c"NSApplication"),c"sharedApplication")
 }
 
 priv fn inbox() -> u64 needs { Cocoa } {
     let app = app_object()
-    let key = Cocoa.sel(c"pfInbox")
+    let key = Cocoa.sel(c"capInbox")
     let box = Cocoa.attached(app,key)
     if box == 0 {
         box = call(Cocoa.cls(c"NSMutableArray"),c"array")
@@ -95,7 +107,7 @@ priv fn post(value: str) needs { Cocoa } {
     let _ = call(inbox(),c"addObject:",ns(value))
 }
 
-@c_fn("pf_urls")
+@c_fn("cap_urls")
 pub fn urls_received(_self: u64, _sel: u64, _app: u64, urls: u64) {
     provide { Cocoa } {
         for i in 0..std.num.min(64,call(urls,c"count")) {
@@ -117,7 +129,7 @@ priv fn secondary_event(local: MacPoint, scale: f64, down: bool) -> ui.engine.Ho
     }
 }
 
-@c_fn("pf_event")
+@c_fn("cap_event")
 pub fn native_event(view: u64, selector: u64, sender: u64) -> u64 {
     provide { Cocoa } {
         if selector == Cocoa.sel(c"draggingEntered:") { return 1 }
@@ -152,7 +164,7 @@ pub fn native_event(view: u64, selector: u64, sender: u64) -> u64 {
             }
             return 0
         }
-        if selector == Cocoa.sel(c"pfPerform:") { post(string_value(call(sender,c"representedObject"))) }
+        if selector == Cocoa.sel(c"capPerform:") { post(string_value(call(sender,c"representedObject"))) }
         0
     }
 }
@@ -161,7 +173,7 @@ priv fn install_handlers() needs { Cocoa } {
     let delegate = Cocoa.cls(c"UiAppDelegate")
     let view = Cocoa.cls(c"UiMetalView")
     let _ = Cocoa.method(delegate,Cocoa.sel(c"application:openURLs:"),Cocoa.urls().raw(),c"v@:@@")
-    let _ = Cocoa.method(delegate,Cocoa.sel(c"pfPerform:"),Cocoa.event().raw(),c"v@:@")
+    let _ = Cocoa.method(delegate,Cocoa.sel(c"capPerform:"),Cocoa.event().raw(),c"v@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"draggingEntered:"),Cocoa.event().raw(),c"Q@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"performDragOperation:"),Cocoa.event().raw(),c"B@:@")
     let _ = Cocoa.method(view,Cocoa.sel(c"rightMouseDown:"),Cocoa.event().raw(),c"v@:@")
@@ -169,7 +181,7 @@ priv fn install_handlers() needs { Cocoa } {
 }
 
 priv fn menu_item(menu: u64, title: str, action: str, key: str) needs { Cocoa } {
-    let item = call(menu,c"addItemWithTitle:action:keyEquivalent:",ns(title),Cocoa.sel(c"pfPerform:"),ns(key))
+    let item = call(menu,c"addItemWithTitle:action:keyEquivalent:",ns(title),Cocoa.sel(c"capPerform:"),ns(key))
     let _ = call(item,c"setTarget:",call(app_object(),c"delegate"))
     let _ = call(item,c"setRepresentedObject:",ns("!$action"))
 }
@@ -180,7 +192,7 @@ priv fn drag_window(mut s: Desktop, kind: ui.DragKind) needs { Cocoa } {
     let app = app_object()
     let window = call(app, c"mainWindow")
     if window == 0 { return }
-    let key = Cocoa.sel(c"pfToolbarMouseDown")
+    let key = Cocoa.sel(c"capToolbarMouseDown")
     if kind is .Start {
         let event = call(app, c"currentEvent")
         // Blood may have polled another event before routing the press. Only
@@ -233,16 +245,16 @@ priv fn name_app() needs { Cocoa } {
     let info = call(call(Cocoa.cls(c"NSBundle"),c"mainBundle"),c"infoDictionary")
     if call(info,c"objectForKey:",ns("CFBundleName")) == 0 {
         let settable = call(info,c"respondsToSelector:",Cocoa.sel(c"setObject:forKey:")) & 1 != 0
-        if settable { let _ = call(info,c"setObject:forKey:",ns("Perfusion"),ns("CFBundleName")) }
-        let _ = call(call(Cocoa.cls(c"NSProcessInfo"),c"processInfo"),c"setProcessName:",ns("Perfusion"))
+        if settable { let _ = call(info,c"setObject:forKey:",ns("Capillary"),ns("CFBundleName")) }
+        let _ = call(call(Cocoa.cls(c"NSProcessInfo"),c"processInfo"),c"setProcessName:",ns("Capillary"))
     }
 }
 
-test "a binary run without its bundle is still named Perfusion" {
+test "a binary run without its bundle is still named Capillary" {
     provide { Cocoa } {
         name_app()
         let info = call(call(Cocoa.cls(c"NSBundle"),c"mainBundle"),c"infoDictionary")
-        assert string_value(call(info,c"objectForKey:",ns("CFBundleName"))) == "Perfusion"
+        assert string_value(call(info,c"objectForKey:",ns("CFBundleName"))) == "Capillary"
     }
 }
 
@@ -294,7 +306,7 @@ priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
         if !row.finished && !row.paused { done += row.done; total += row.total }
     }
     let title = if down + up == 0 {
-        "PF"
+        "CP"
     } else if down > 0 && up > 0 {
         "↓${rate_short(down)} ↑${rate_short(up)}"
     } else if down > 0 {

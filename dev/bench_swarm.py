@@ -1,4 +1,4 @@
-"""Compare Perfusion binaries on identical loopback swarms (macOS, Python 3).
+"""Compare Capillary binaries on identical loopback swarms (macOS, Python 3).
 
 Run python3 dev/bench_swarm.py /path/to/baseline /path/to/adaptive
 Each run has a fresh private tracker and up to 20 peers. Rates are per connection.

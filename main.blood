@@ -1,9 +1,9 @@
-namespace perfusion
+namespace capillary
 
 priv fn run() -> u8 needs { MacRename, ui.WindowHost, self_update.Fetch, self_update.Verifier, Traffic, std.tasks.Tasks, TransferControl, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Process } fails { std.sys.IoError, std.os.Errno } {
     let args = std.os.args()
     if args.len() == 1 && args[0] == "--version" {
-        std.sys.Stdio.write_out("Perfusion $APP_VERSION\n")?
+        std.sys.Stdio.write_out("Capillary $APP_VERSION\n")?
         return 0
     }
     if args.len() == 1 && args[0] == "--check-update" { return update_cli(false)? }
@@ -16,11 +16,11 @@ priv fn run() -> u8 needs { MacRename, ui.WindowHost, self_update.Fetch, self_up
         let result: Option<()> = try serve()
         return if result.is_some() { 0 } else { 1 }
     }
-    std.sys.Stdio.write_out("\n  PERFUSION   /   BitTorrent\n  ──────────────────────────────────────────\n")?
+    std.sys.Stdio.write_out("\n  CAPILLARY   /   BitTorrent\n  ──────────────────────────────────────────\n")?
     let encrypted = !args.is_empty() && args[0] == "--mse"
     if encrypted { let _ = args.try_remove(0) }
     if args.is_empty() || args.len() > 2 || (args.len() > 0 && args[0] == "--help") {
-        std.sys.Stdio.write_out("  perfusion 'magnet:?xt=urn:btih:…&tr=udp://…' [output-path]\n  Files and folders • Ctrl-C to stop\n")?
+        std.sys.Stdio.write_out("  capillary 'magnet:?xt=urn:btih:…&tr=udp://…' [output-path]\n  Files and folders • Ctrl-C to stop\n")?
         return 0
     }
     let link = args[0].clone()
@@ -46,7 +46,7 @@ pub fn main() -> u8 {
     provide { MacRename, std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
         if std.os.args().is_empty() {
             let home = std.sys.Env.var("HOME") ?? "."
-            let support = std.path.join(home, "Library/Application Support/Perfusion")
+            let support = std.path.join(home, "Library/Application Support/Capillary")
             let update_reqs = std.sync.Channel.new<UpdateReq>(0)
             defer std.sync.Channel.release(move update_reqs)
             let update_events = std.sync.Channel.new<UpdateEvent>(0)

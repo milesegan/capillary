@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // A v1 files list describes consecutive intervals in one piece stream.
 priv struct Member {

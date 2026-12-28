@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // A zero key denotes a newly accepted socket. A download hands off both
 // the descriptor and the exact stream position (including MSE and uTP).
@@ -368,7 +368,7 @@ priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds
     provide { TransferControl.Unrestricted } {
         let .Ok(random) = try std.sys.Random.bytes(12) else { return }
         let id: Vec<u8> = []
-        id.push_bytes(std.bytes.of_str("-PF0100-"))
+        id.push_bytes(std.bytes.of_str("-CP0100-"))
         id.push_bytes(random)
         scope {
             let announce = fork { discover_seeds(lib,id) }

@@ -1,4 +1,4 @@
-# Perfusion UI style guide
+# Capillary UI style guide
 
 Keep the transfer list easy to scan while rates and progress change.
 
@@ -135,9 +135,9 @@ With Reduce Motion on, `Palette.motion()` is false: use final values and skip tr
 Run the checks in [AGENTS.md](../AGENTS.md), then render the affected [showcase views](../dev/showcase.blood) from a fresh build:
 
 ```sh
-blood build -o /tmp/perfusion-preview
-/tmp/perfusion-preview --screenshot /tmp/workspace.png default 1180 740
-/tmp/perfusion-preview --screenshot /tmp/list.png list 900 600
+blood build -o /tmp/capillary-preview
+/tmp/capillary-preview --screenshot /tmp/workspace.png default 1180 740
+/tmp/capillary-preview --screenshot /tmp/list.png list 900 600
 ```
 
 - Check both themes and densities for long names, clipped labels, column alignment and scrolling. `light` covers the light workspace, `system-light` covers standard rows and light colors over dark window defaults, and most other views are dark and compact.

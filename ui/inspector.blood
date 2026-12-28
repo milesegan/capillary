@@ -1,4 +1,4 @@
-namespace perfusion
+namespace capillary
 
 // Each folder level moves names past the folder's chevron and its gap.
 priv const TREE_CHEVRON_W: f32 = ICON_SMALL
