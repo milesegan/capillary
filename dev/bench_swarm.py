@@ -21,8 +21,29 @@ from contextlib import ExitStack
 HOST = "127.0.0.1"
 MIB = 1024 * 1024
 PIECE = 256 * 1024
-PROFILES = {"slow": (32, 0.5), "fast": (64, 8), "mixed": (32, 0.5), "shared": (32, 4), "churn": (16, 1), "outage": (4, 1), "choke": (32, 0.5),
-            "tail": (8, 4), "stall": (8, 4), "silent": (8, 4), "corrupt": (8, 1)}
+# Download size in MiB, and MiB/s per connection.
+PROFILES = {
+    "slow": (32, 0.5),
+    "fast": (64, 8),
+    # Later connections are faster than the first few.
+    "mixed": (32, 0.5),
+    # All peers share one speed limit.
+    "shared": (32, 4),
+    # Most peers disconnect partway through and accept reconnections.
+    "churn": (16, 1),
+    # The only peer disconnects once, so the client must reconnect.
+    "outage": (4, 1),
+    # Later connections wait before unchoking, and every peer chokes now and then.
+    "choke": (32, 0.5),
+    # One peer is far slower than the rest.
+    "tail": (8, 4),
+    # One peer stops answering halfway through a piece.
+    "stall": (8, 4),
+    # Some peers accept a connection and never answer.
+    "silent": (8, 4),
+    # One peer sends bad data.
+    "corrupt": (8, 1),
+}
 
 
 def read(conn, size):

@@ -2,7 +2,8 @@ namespace capillary
 
 // Why a connection to a peer ended early. Network and poller errors become one
 // of these where they happen. That leaves `std.Malformed` for bytes we could not
-// accept and `std.sys.IoError` for our own files.
+// accept and, once connected to a peer, `std.sys.IoError` for our own files.
+// Tracker, DHT and port mapping requests still raise it for the network.
 @derive(Copy, Show)
 priv enum PeerError {
     // We no longer want the connection: cancelled, removed or already satisfied.

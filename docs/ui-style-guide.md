@@ -45,21 +45,21 @@ Bars and switch tracks are capsules, dots and thumbs are circles. Build floating
 | Body text, fields, toasts | 13 | Regular |
 | Metadata and column headers | 11 | Regular for details, medium for headers. Only table column headers are uppercase |
 
-- Use `font` for text, `font_mono` for hashes and other technical strings, and `font_tnum` for aligned numbers. Don't set tabular digits directly, because macOS measures them wrong.
+- Use `font` for text, `font_mono` for hashes and other technical strings, and `font_tnum` for aligned numbers. Don't set tabular digits directly.
 - Right-align numeric columns and give the name column the flexible width.
 - Format values with `amount`, `ratio_text`, `rate_short` (table, em dash for zero) and `rate_full` (everywhere else, explicit zero).
 
 ## Icons
 
-| Token | Size | Use |
-| --- | ---: | --- |
-| `ICON_SMALL` | 12 | Chevrons on dropdowns and folders |
-| `ICON_TEXT` | 16 | Beside 13 pt text, menu checkmarks, and buttons shorter than `CONTROL_H`, such as row play/pause |
-| `ICON_BUTTON` | 18 | Icon-only buttons at `CONTROL_H`, and the brand mark in the title bar |
+| Token | Use |
+| --- | --- |
+| `ICON_SMALL` | Chevrons on dropdowns and folders |
+| `ICON_TEXT` | Beside 13 pt text, menu checkmarks, and buttons shorter than `CONTROL_H`, such as row play/pause |
+| `ICON_BUTTON` | Icon-only buttons at `CONTROL_H`, and the brand mark in the title bar |
 
 - Use SF Symbols through `icon` or `icon_btn` instead of text glyphs. `icon_btn` picks the size itself.
 - The size is the box around the symbol, which draws a little smaller. Compare the drawn symbol with the text beside it, not the numbers.
-- The empty-state brand mark is the one exception, at 20.
+- The empty-state brand mark is the one exception.
 
 ## Color
 
@@ -105,15 +105,15 @@ Use one for a short list of exclusive choices, a toggle for on/off (including th
 
 - Derive `selected` from app state, and map each index to its real action, since display order can differ from filter IDs.
 - Size segments to their content for tabs and filters. Use `fill: true` for bandwidth presets, with rose for download and green for upload. Only zero means Unlimited, and a custom rate selects no preset.
-- Show Normal, High and Skip in Review Files, and in editable file rows when the window is at least 1060 pt wide. Narrower inspectors use one cycling button. Keep at least one nonempty file selected.
+- Show Normal, High and Skip in Review Files, and in editable file rows from `WIDE_W`. Narrower inspectors use one cycling button. Keep at least one nonempty file selected.
 - Keep labels on one line and the whole segment clickable.
 
 ## Screens
 
-- **Table** ([workspace.blood](../ui/workspace.blood)): rows are 42 pt standard and 28 pt compact. Take fixed column widths and gaps from `table_columns` in both header and rows. Compact rows drop file counts before shortening the name. Give each column one meaning in every state: Progress is always the downloaded share, and Ratio has its own column.
-- **Play/pause target**: keep it mounted, 32 pt wide and the full row height, with hover only on the centered 22 pt face. Clicking elsewhere selects the row, and right-click opens the menu at the pointer.
+- **Table** ([workspace.blood](../ui/workspace.blood)): take fixed column widths and gaps from `table_columns` in both header and rows. Compact rows drop file counts before shortening the name. Give each column one meaning in every state: Progress is always the downloaded share, and Ratio has its own column.
+- **Play/pause target**: keep it mounted and the full row height, with hover only on the smaller centered face. Clicking elsewhere selects the row, and right-click opens the menu at the pointer.
 - **Inspector** ([inspector.blood](../ui/inspector.blood)): its toolbar button reflects whether the panel is actually visible. With nothing selected, one click selects the first visible transfer and opens it. Keep transfer rows visible above the expanded panel on small windows.
-- **Charts**: derive width from the column and insets, and height from the panel. Show upload history while seeding, and download and upload together for unfinished transfers. Those two use separate scales, so label each with its peak. Record both once a second. Draw each series in its own canvas within `CHART_SAMPLES`, because a canvas drops triangles beyond 128.
+- **Charts**: derive width from the column and insets, and height from the panel. Show upload history while seeding, and download and upload together for unfinished transfers. Those two use separate scales, so label each with its peak. Record both once a second. Draw each series in its own canvas within `CHART_SAMPLES`.
 - **Dialogs and menus** ([modals.blood](../ui/modals.blood), [popovers.blood](../ui/popovers.blood)): scope keyboard actions to the open dialog, focus the main input on entry and block clicks to the list underneath.
 
 ## Motion
@@ -125,7 +125,7 @@ Use `QUICK_MOTION` for fades and `STANDARD_MOTION` for position and size, with t
 | Segments and switches | Move only the selection background or thumb. Scope shared tags to the control so repeated file rows stay independent |
 | Inspector | Reveal inside a clipped container. Expand and collapse with the same timing, deriving panel and chart heights together |
 | Progress | `v.spring_size()` with an explicit standard transition on fixed-width fills that stay mounted at zero and full. Key inspector progress by transfer. Numbers update immediately |
-| Popovers and dialogs | Fade in with `overlay_opacity` from the persistent root. It starts at 45%, because a fully transparent overlay can't take focus or clicks. Dismiss immediately |
+| Popovers and dialogs | Fade in with `overlay_opacity` from the persistent root. Dismiss immediately |
 | Toasts | `fade_enter` and `fade_exit` on the wrapper. The fading copy takes no clicks |
 
 With Reduce Motion on, `Palette.motion()` is false: use final values and skip transitions, springs and fades. Test intermediate and settled frames in [motion_test.blood](../ui/motion_test.blood).
