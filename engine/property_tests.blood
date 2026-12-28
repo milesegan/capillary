@@ -1,0 +1,248 @@
+namespace capillary
+
+priv fn count_waiting(peers: Vec<Vec<Hold>>, part: u64, slot: u64) -> u64 {
+    let n: u64 = 0
+    for holds in peers {
+        for hold in holds { if hold.part == part && hold.waiting.contains(slot) { n += 1 } }
+    }
+    n
+}
+
+// The book and the connections must tell the same story.
+priv fn book_agrees(b: Book, peers: Vec<Vec<Hold>>) -> bool {
+    for part in b.parts {
+        let holders: u64 = 0
+        for holds in peers { if holding(holds,part.id) { holders += 1 } }
+        if holders != part.holders { return false }
+        if (holders > 0) != (b.state[part.index] is .Assigned { .. }) { return false }
+        // A piece that one peer must supply alone never mixes sources.
+        if b.state[part.index] is .Assigned { alone } && alone && part.sources is .Several { return false }
+        let got: u64 = 0
+        for slot in 0..part.blocks.len() {
+            let waiting = count_waiting(peers,part.id,slot)
+            match part.blocks[slot] {
+                .Free => { if waiting != 0 { return false } }
+                .Asked { count, .. } => { if waiting != count { return false } }
+                .Received => { got += 1 }
+            }
+        }
+        if got != part.got { return false }
+    }
+    for i in 0..b.state.len() {
+        if !(b.state[i] is .Assigned { .. }) { continue }
+        let copies: u64 = 0
+        for part in b.parts { if part.index == i { copies += 1 } }
+        if copies != 1 { return false }
+    }
+    true
+}
+
+// Answer one request, then pass or fail the hash of a piece that this completes.
+priv fn answer_ask(mut b: Book, mut holds: Vec<Hold>, h: u64, k: u64, source: u64, good: bool) {
+    let ask = piece_ask(holds[h],holds[h].waiting[k])
+    let msg = test_block(ask.index.to_u8(),(ask.offset/BLOCK).to_u8(),ask.size,1)
+    let got = accept_block(mut b,mut holds,msg,source) ?? Accepted {}
+    let .Some(part) = got.whole else { return }
+    if good {
+        b.state[part.index] = .Verified
+        b.done += part.bytes.len()
+    } else {
+        let before = if b.state[part.index] is .Verifying { alone } { alone } else { false }
+        b.state[part.index] = .Missing { alone: before || part.sources is .Several }
+    }
+}
+
+test "the block scheduler stays consistent and can always finish" {
+    verify.property(seed: 11, trials: 150) { mut t =>
+        let transfer = Transfer { key: 1, path: "", size: 40000, total: 120000 }
+        let b = test_book(3)
+        let peers: Vec<Vec<Hold>> = [[],[],[]]
+        let now: u64 = 5000000000
+        for _ in 0..40 {
+            let p = t.pick(3)
+            let holds = std.mem.replace(mut peers[p],[])
+            let bits: Vec<u8> = [if p == 0 { 224 } else { (t.pick(8)*32).to_u8() }]
+            let op = t.pick(8)
+            if op < 3 {
+                if next_ask(mut b,mut holds,bits,transfer,t.pick(4),now) is .Some(ask) {
+                    if t.pick(6) == 0 { withdraw(mut b,mut holds,ask) }
+                }
+            } else if op < 5 {
+                if !holds.is_empty() {
+                    let h = t.pick(holds.len())
+                    if !holds[h].waiting.is_empty() {
+                        let k = t.pick(holds[h].waiting.len())
+                        answer_ask(mut b,mut holds,h,k,p,t.pick(3) != 0)
+                    }
+                }
+            } else if op == 5 {
+                let _ = settle(mut b,mut holds)
+            } else if op == 6 {
+                for hold in holds { release_hold(mut b,hold) }
+                holds = []
+            } else { now += PATIENCE }
+            peers[p] = move holds
+            if !book_agrees(b,peers) { return false }
+        }
+        // Whatever happened, one good peer can finish the download.
+        for holds in peers { for hold in holds { release_hold(mut b,hold) } }
+        let holds: Vec<Hold> = []
+        for _ in 0..40 {
+            now += PATIENCE
+            while next_ask(mut b,mut holds,[224],transfer,4,now).is_some() {}
+            if holds.is_empty() { break }
+            if holds[0].waiting.is_empty() { let _ = settle(mut b,mut holds); continue }
+            answer_ask(mut b,mut holds,0,0,9,true)
+        }
+        b.done == b.goal
+    }
+}
+
+test "uTP delivers bytes in order whatever the network does" {
+    verify.property(seed: 12, trials: 200) { mut t =>
+        let first = (65530+t.pick(12))%65536
+        let n = 1+t.pick(12)
+        let u = Utp { id: 9, ack: (first+65535)%65536, link: .Open }
+        let sent: Vec<u8> = []
+        for i in 0..n { sent.push(i.to_u8()) }
+        for _ in 0..30 {
+            let i = t.pick(n)
+            take_packet(mut u,test_packet(0,(first+i)%65536,0,[],[i.to_u8()]),1)
+        }
+        for i in 0..n { take_packet(mut u,test_packet(0,(first+i)%65536,0,[],[i.to_u8()]),1) }
+        u.buffer == sent && u.early.is_empty() && u.ack == (first+n-1)%65536
+    }
+}
+
+test "damaged uTP packets never trap" {
+    verify.property(seed: 13, trials: 400) { mut t =>
+        let u = Utp { id: 9, ack: t.pick(65536), link: .Open, seq: t.pick(65536) }
+        let count = t.pick(6)
+        for i in 0..count {
+            u.flight.push(Packet { seq: (u.seq+i)%65536, kind: 0, bytes: Vec.filled<u8>(100,0), at: 1, sends: 1 })
+        }
+        u.seq = (u.seq+count)%65536
+        let now: u64 = 1
+        for _ in 0..12 {
+            now += t.pick(3000000000)
+            let held: Vec<u8> = []
+            for _ in 0..t.pick(3)*4 { held.push(t.pick(256).to_u8()) }
+            let seq = (u.ack+65530+t.pick(12))%65536
+            let through = (u.seq+65530+t.pick(12))%65536
+            let packet = test_packet(t.pick(5).to_u8(),seq,through,held,[1,2,3])
+            for _ in 0..t.pick(4) { packet[t.pick(packet.len())] = t.pick(256).to_u8() }
+            if t.pick(4) == 0 { packet = packet.slice(0,t.pick(packet.len())) }
+            take_packet(mut u,packet,now)
+            expire(mut u,now)
+            let resend = t.pick(3) == 0
+            for item in mut u.flight {
+                if !resend || !(item.fate is .Lost) { continue }
+                item.fate = .InFlight
+                item.sends += 1
+                item.at = now
+            }
+            let _ = encode_packet(u,2,u.seq,[],now)
+        }
+        u.window >= UTP_PAYLOAD && u.window <= UTP_WINDOW && unread(u) <= UTP_BUFFER
+    }
+}
+
+priv fn damage(mut t: std.Tape, sample: [u8]) -> Vec<u8> {
+    let b = copied(sample)
+    let letters = std.bytes.of_str("0123456789deil:-")
+    for _ in 0..1+t.pick(4) {
+        if b.is_empty() { break }
+        let at = t.pick(b.len())
+        match t.pick(4) {
+            0 => { b[at] = letters[t.pick(letters.len())] }
+            1 => { b[at] = t.pick(256).to_u8() }
+            2 => { let _ = b.try_remove(at) }
+            _ => {
+                let again = b.slice(at,std.num.min(b.len(),at+1+t.pick(20)))
+                b.push_bytes(again)
+            }
+        }
+    }
+    b
+}
+
+test "damaged torrents, tracker replies and peer messages never trap" {
+    let torrents: Vec<str> = [
+        "d8:announce16:udp://host:1234/4:infod6:lengthi3e4:name3:abc12:piece lengthi4e6:pieces20:abcdefghijklmnopqrst7:privatei1eee",
+        "d4:infod5:filesld6:lengthi9e4:pathl1:a1:beed4:attr1:p6:lengthi2e4:pathl1:ceee4:name3:abc12:piece lengthi16e6:pieces20:abcdefghijklmnopqrstee",
+        "d4:infod9:file treed1:ad0:d6:lengthi3e11:pieces root32:abcdefghijklmnopqrstuvwxyzabcdefeee12:meta versioni2e4:name1:a12:piece lengthi16384eee",
+    ]
+    let reply = "d8:intervali1800e5:peersld2:ip9:127.0.0.14:porti80eee6:peers618:abcdefghijklmnopqre"
+    let exchange = "d5:added12:abcdefghijkl7:added.f2:abe"
+    // A sample that is invalid to begin with would test very little.
+    for sample in torrents { assert (try torrent(std.bytes.of_str(sample))).is_ok() }
+    let seconds: u64 = 0
+    assert tracker_response(std.bytes.of_str(reply),mut seconds)?.len() == 2
+    assert binary(std.bytes.of_str(exchange),"added")?.len == 12
+    verify.property(seed: 14, trials: 1500) { mut t =>
+        let every: u64 = 0
+        let _ = (try torrent(damage(mut t,std.bytes.of_str(torrents[t.pick(torrents.len())])))).is_ok()
+        let _ = (try tracker_response(damage(mut t,std.bytes.of_str(reply)),mut every)).is_ok()
+        let _ = exchanged_leechers(damage(mut t,std.bytes.of_str(exchange)))
+        true
+    }
+}
+
+test "accepted file lists stay inside their folder and never collide" {
+    let names: Vec<str> = ["a","b","c","..",".","","a/b","a\\b","/a"]
+    verify.property(seed: 17, trials: 1500) { mut t =>
+        let info = std.bytes.Bytes.new()
+        info.push_str("d5:filesl")
+        for _ in 0..1+t.pick(3) {
+            info.push_str("d6:lengthi1e4:pathl")
+            for _ in 0..1+t.pick(3) {
+                // Mostly good names, or nearly every list would be refused.
+                let name = names[if t.pick(8) == 0 { t.pick(names.len()) } else { t.pick(3) }].clone()
+                info.push_str("${name.len()}:$name")
+            }
+            info.push_str("ee")
+        }
+        info.push_str("ee")
+        let .Ok(plan) = try layout(info) else { return true }
+        for i in 0..plan.members.len() {
+            let path = plan.members[i].relative.clone()
+            for part in path.split("/") { if part.is_empty() || part == "." || part == ".." || part.contains("\\") { return false } }
+            for j in 0..plan.members.len() {
+                if i != j && (plan.members[j].relative == path || plan.members[j].relative.starts_with("$path/")) { return false }
+            }
+        }
+        true
+    }
+}
+
+test "progress adds up to the chosen files for any layout" {
+    verify.property(seed: 16, trials: 600) { mut t =>
+        let transfer = Transfer { key: 1, path: "", size: 1+t.pick(9) }
+        for i in 0..1+t.pick(6) {
+            transfer.members.push(Member { relative: "f$i", length: t.pick(20), padding: t.pick(6) == 0 })
+            if t.pick(3) == 0 { transfer.omitted.push(i) }
+        }
+        set_offsets(mut transfer)
+        for file in transfer.members { transfer.total += file.length }
+        if transfer.total == 0 { return true }
+        let count = (transfer.total-1)/transfer.size+1
+        let b = playbook(transfer,Magnet { hash: [], trackers: [], omitted: transfer.omitted.clone() },transfer.size,count)
+        let order: Vec<u64> = []
+        for i in 0..count { order.push(i) }
+        let ready: Vec<u64> = []
+        while !order.is_empty() {
+            let i = order.swap_remove(t.pick(order.len())) ?? 0
+            if b.state[i] is .Excluded { continue }
+            for j in record_piece(mut b,transfer,offset_for(transfer,i),wire_length(transfer,i)) { ready.push(j) }
+        }
+        let expected: u64 = 0
+        for j in 0..transfer.members.len() {
+            if !stored_member(transfer,j) { continue }
+            if b.file_done[j] != transfer.members[j].length { return false }
+            if transfer.members[j].length == 0 { continue }
+            expected += 1
+            if !ready.contains(j) { return false }
+        }
+        b.done == b.goal && ready.len() == expected
+    }
+}

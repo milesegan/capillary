@@ -1,0 +1,81 @@
+namespace capillary
+
+test "a file selection never skips everything or contradicts itself" {
+    verify.property(seed: 15, trials: 600) { mut t =>
+        let files: Vec<Member> = []
+        for i in 0..1+t.pick(5) { files.push(Member { relative: "f$i", length: t.pick(3), padding: t.pick(5) == 0 }) }
+        let some = files.any { file => file.length > 0 && !file.padding }
+        let r = Update { key: 1 }
+        for _ in 0..15 {
+            let choice: FileChoice = match t.pick(4) { 0 => .Normal, 1 => .High, 2 => .Skip, _ => .Cycle }
+            edit_selection(mut r,t.pick(files.len()+1),files,choice)
+            let kept = false
+            for i in 0..files.len() {
+                let skipped = r.omitted.contains(i)
+                if skipped && r.priority.contains(i) { return false }
+                if !skipped && files[i].length > 0 && !files[i].padding { kept = true }
+            }
+            if some && !kept { return false }
+        }
+        true
+    }
+}
+
+// What a worker does next: report progress, or notice that it must stop, or
+// finish. Returns whether it is still running.
+priv fn work(mut t: std.Tape, key: u64, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, updates: std.sync.Channel<Event>) -> bool {
+    provide { TransferControl.Tracked(live.share(),key) } {
+        let _ = updates.try_send(.Progress { row: Update { key, stage: .Downloading, done: 1, total: 9 } })
+        if !TransferControl.stopped() && t.pick(3) != 0 { return true }
+        let _ = updates.try_send(if !TransferControl.commit() { .Halted { key } } else {
+            match t.pick(4) {
+                0 => .Progress { row: Update { key, stage: .Complete, done: 9, total: 9 } }
+                1 => .Progress { row: Update { key, stage: .Failed } }
+                _ => .Resolved { key, name: "item", total: 9 }
+            }
+        })
+        false
+    }
+}
+
+test "no transfer gets stuck however it is paused, removed and resumed" {
+    provide { std.sys.MemFs } {
+        verify.property(seed: 21, trials: 150) { mut t =>
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let updates = std.sync.Channel.new<Event>(0)
+            defer std.sync.Channel.release(move updates)
+            let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+            defer std.sync.Shared.release_mutex(move live)
+            let link = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789&tr=udp://localhost:9876"
+            let s = Desktop { file: "list", rows: [
+                Update { key: 0, token: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", link: link.clone(), preview: true },
+                Update { key: 0, token: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", link: link.clone() }] }
+            for i in 0..2 { enqueue(mut s,i,jobs,live) }
+            let workers: Vec<u64> = []
+            for _ in 0..45 {
+                let op = t.pick(7)
+                if op < 3 && !s.rows.is_empty() {
+                    let i = t.pick(s.rows.len())
+                    let key = s.rows[i].key
+                    if op == 0 && can_pause(s.rows[i]) { pause(mut s,live,key) }
+                    else if op == 1 && !is_fetched(s.rows[i]) { cancel(mut s,live,key) }
+                    else if op == 2 && can_resume(s.rows[i]) { enqueue(mut s,i,jobs,live) }
+                } else if op < 5 {
+                    while jobs.try_recv() is .Ok(job) { if claim(live,job.key) { workers.push(job.key) } }
+                } else if op == 5 && !workers.is_empty() {
+                    let w = t.pick(workers.len())
+                    if !work(mut t,workers[w],live,updates) { let _ = workers.try_remove(w) }
+                } else if op == 6 {
+                    // With every message handled, the list and the workers agree.
+                    let _ = drain(mut s,updates,jobs,live)
+                    for r in s.rows {
+                        let held = std.sync.Shared.with_mutex(live) { mut entries => entries.contains(r.key) }
+                        if held != can_pause(r) || (is_stopping(r) && !workers.contains(r.key)) { return false }
+                    }
+                }
+            }
+            true
+        }
+    }
+}

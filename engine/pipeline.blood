@@ -193,7 +193,6 @@ priv fn settle(mut b: Book, mut holds: Vec<Hold>) -> Vec<Ask> {
             if !done { k += 1; continue }
             answered.push(piece_ask(holds[j],slot))
             let _ = holds[j].waiting.try_remove(k)
-            if at is .Some(i) { forgo(mut b.parts[i],slot) }
         }
         let more = if at is .Some(i) { free_block(b.parts[i]).is_some() } else { false }
         if holds[j].waiting.is_empty() && !more {
