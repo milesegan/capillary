@@ -2,7 +2,8 @@ namespace perfusion
 
 priv struct Library {
     pending: Vec<u64> = []
-    dialing: Set<str> = Set.new()
+    peers: Vec<SeedPeer> = []
+    turn: u64 = 0
     dht: bool = false
     encrypted: bool = false
     port: u16 = 0
@@ -11,6 +12,8 @@ priv struct Library {
     file: str = ""
     quitting: bool = false
 }
+
+priv const SEED_IDLE: u64 = 60
 
 priv fn now_seconds() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64()/1000000000 }
 
@@ -130,6 +133,10 @@ priv fn verify_saved(s: Desktop,r: Update) -> bool needs { std.sys.Fs } {
     true
 }
 
+priv fn plain_hello(b: [u8]) -> bool {
+    b.len >= 20 && b[0] == 19 && std.bytes.of_str("BitTorrent protocol") == b[1..20]
+}
+
 // A seed reads by verified piece. No unverified file contents reach a peer.
 priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
     needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
@@ -137,9 +144,14 @@ priv fn upload_stream(fd: std.os.Fd, lib: Mutex<Library>, updates: std.sync.Chan
     defer release(mut p)
     let state = Session {}
     let encrypted = lib.with { mut l => l.encrypted }
-    if encrypted { accept_mse(fd,mut p,mut state,lib)? }
-    let hello = wire_read(fd,mut p,mut state,68)?
-    if hello[0] != 19 || std.text.from_utf8_slice(hello[1..20])? != "BitTorrent protocol" { fail std.Malformed { at: 0 } }
+    // Many clients try an encrypted handshake first, so accept either kind.
+    let hello = exact(fd,mut p,20)?
+    if !plain_hello(hello) {
+        accept_mse(fd,mut p,mut state,lib,hello)?
+        hello = wire_read(fd,mut p,mut state,20)?
+        if !plain_hello(hello) { fail std.Malformed { at: 0 } }
+    } else if encrypted { fail std.Malformed { at: 0 } }
+    hello.push_bytes(wire_read(fd,mut p,mut state,48)?)
     let hash = hello.slice(28,48)
     let pick: Option<(Update,str)> = lib.with { mut state =>
         for row in state.rows {
@@ -176,7 +188,9 @@ priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, l
     if extensions {
         let intro = std.bytes.Bytes.new()
         intro.push_bytes([20,0])
-        intro.push_str("d1:md11:ut_metadatai1ee13:metadata_sizei${m.info.len()}ee")
+        // Peers know others in the swarm that still need pieces.
+        let exchange = if m.private_swarm { "" } else { "6:ut_pexi2e" }
+        intro.push_str("d1:md11:ut_metadatai1e${exchange}e13:metadata_sizei${m.info.len()}ee")
         wire_write(fd,mut p,mut state,intro)?
     }
     let ext: u8 = 0
@@ -184,14 +198,17 @@ priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, l
     let data: Vec<u8> = []
     defer flush_upload(mut state,r.key,updates)
     while available(lib,r.token) {
+        // Downloaders often pause between requests. Do not hang up on them.
+        if state.udp.pos >= state.udp.buffer.len() { ready(mut p,SEED_IDLE)? }
         let n = word(wire_read(fd,mut p,mut state,4)?,0)
         if n > 65536 { fail std.Malformed { at: 0 } }
         if n == 0 { continue }
         let msg = wire_read(fd,mut p,mut state,n)?
-        if msg[0] == 5 && n == (count+7)/8+1 {
-            let bits = msg.slice(1,n)
-            let complete = for i in 0..count { if !offered(bits,i) { break false } } else { true }
-            if complete { return }
+        // Some seeds leave pieces out of the bitfield and announce them after it.
+        if (msg[0] == 5 && n == (count+7)/8+1) || (msg[0] == 4 && n == 5 && word(msg,1) < count) {
+            if msg[0] == 5 { state.bits = msg.slice(1,n) } else { mark_piece(mut state.bits,word(msg,1)) }
+            state.remote_seed = !state.bits.is_empty() && (for i in 0..count { if !offered(state.bits,i) { break false } } else { true })
+            if state.remote_seed { return }
         }
         if msg[0] == 21 && n == 49 { wire_write(fd,mut p,mut state,hash_answer(msg,m.layers,t.size)?)?; continue }
         if msg[0] == 2 { wire_write(fd,mut p,mut state,[1])?; state.sharing = true }
@@ -202,6 +219,11 @@ priv fn seed_session(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, l
                 if (try field(dict,0,"m")) is .Ok(at) {
                     let code = number(dict[at..dict.len],"ut_metadata") ?? 0
                     if code <= 255 { ext = code.to_u8() }
+                }
+            } else if msg[1] == 2 {
+                if !m.private_swarm {
+                    let found = exchanged_leechers(dict)
+                    lib.with { mut l => offer_seeds(mut l,r.key,found,now_seconds(),true) }
                 }
             } else if msg[1] == 1 && ext > 0 && number(dict,"msg_type")? == 0 {
                 let ix = number(dict,"piece")?

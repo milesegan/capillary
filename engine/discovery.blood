@@ -35,7 +35,7 @@ priv fn tracker_response(b: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr> 
                 let port = number(item, "port")?
                 if port > 0 && port <= 65535 { result.push(std.sys.SocketAddr.parse_ip(ip, port.to_u16())?) }
             }
-        } else { merge(mut result, compact(blob(b, mut pos)?)?) }
+        } else { merge(mut result, compact(blob(b, mut pos)?,TRACKER_PEERS)?) }
     }
     if (try binary(b, "peers6")) is .Ok(v6) { merge(mut result, compact6(v6)?) }
     result
@@ -48,7 +48,7 @@ priv fn web_announce(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<s
     std.enc.push_percent_bytes(mut url, m.hash, .Component)
     url.push("&peer_id=")
     std.enc.push_percent_bytes(mut url, id, .Component)
-    url.push("&port=${m.port}&uploaded=${m.sent}&downloaded=0&left=${if m.complete { 0u64 } else { 1u64 }}&compact=1&event=started&numwant=60")
+    url.push("&port=${m.port}&uploaded=${m.sent}&downloaded=0&left=${if m.complete { 0u64 } else { 1u64 }}&compact=1&event=started&numwant=$TRACKER_PEERS")
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: host.starts_with("http://127.0.0.1:") }
     provide { http.DnsLookup, http.ClientFetch(config) } {
         let req = http.RequestOptions { max_response_bytes: .Some(1048576), timeout: .Some(http.ClientTimeout { connect_ms: 5000, total_ms: 12000 }) }

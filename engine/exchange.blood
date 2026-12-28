@@ -37,6 +37,7 @@ priv fn send_block(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, msg
     packet.push_bytes(msg[1..9])
     packet.push_bytes(data)
     wire_write(fd,mut p,mut state,packet)?
+    state.served = std.sys.Clock.now()
     if key != 0 {
         state.pending_upload += data.len
         if state.upload_reported == 0 || std.sys.Clock.now()-state.upload_reported >= 250000000 {
@@ -60,7 +61,7 @@ priv fn receive_duplex(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
         let msg = receive(fd,mut p,mut state,kind,true)?
         if msg.is_empty() { continue }
         if kind != 0 && msg[0] == kind { return msg }
-        if msg[0] == 0 && kind == 0 { fail std.Malformed { at: 0 } }
+        if msg[0] == 0 && kind != 1 { return msg }
         if msg[0] == 2 || msg[0] == 3 {
             if msg.len() != 1 { fail std.Malformed { at: 0 } }
             if msg[0] == 2 && !state.sharing { wire_write(fd,mut p,mut state,[1])? }
@@ -116,6 +117,7 @@ test "a peer requests a verified block while our next piece is outstanding" {
         defer release(mut q)
         let peer = Session {}
         let state = Session {}
+        wire_write(remote,mut q,mut peer,[5,192])?
         wire_write(remote,mut q,mut peer,[1])?
         wire_write(remote,mut q,mut peer,[7,0,0,0,0,0,0,0,0,97,98,99])?
         wire_write(remote,mut q,mut peer,[2])?
@@ -138,6 +140,48 @@ test "a peer requests a verified block while our next piece is outstanding" {
         assert s.rows[0].sent == 2 && s.rows[0].done == 6 && !s.rows[0].seeding
         apply(mut s,Update { key: 1, finished: true, done: 6, total: 6 })
         assert s.rows[0].sent == 2 && s.rows[0].seeding
+    }
+}
+
+test "a peer that chokes mid-download stays connected and is asked again" {
+    provide { MacRename, std.sys.Host, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("perfusion-choke-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let t = Transfer { key: 1, path: "$dir/file", resume: "$dir/resume", size: 3, total: 6 }
+        setup_parts(mut t)?
+        let hashes: Vec<u8> = []
+        hashes.push_bytes(std.crypto.sha1("abc"))
+        hashes.push_bytes(std.crypto.sha1("def"))
+        let book = Mutex.new(playbook(t,Magnet { hash: [], trackers: [] },3,2))
+        defer { let _ = Mutex.into_inner(move book) }
+        let updates = std.sync.Channel.new<Update>(0)
+        defer std.sync.Channel.release(move updates)
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move server)
+        let fd = dial(std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?))?
+        defer std.sys.Net.close_quiet(move fd)
+        let remote = std.sys.Net.accept(server)?
+        defer std.sys.Net.close_quiet(move remote)
+        let p = watch(fd)?
+        defer release(mut p)
+        let q = watch(remote)?
+        defer release(mut q)
+        let peer = Session {}
+        let state = Session {}
+        // A leecher without a bitfield announces its pieces one at a time.
+        let messages: Vec<Vec<u8>> = [[1],[4,0,0,0,0],[4,0,0,0,1],[0],[1]]
+        for message in messages { wire_write(remote,mut q,mut peer,message)? }
+        // The first reply answers the request the choke discarded. We ask for
+        // piece 1 next, so it must be ignored without dropping the peer.
+        wire_write(remote,mut q,mut peer,[7,0,0,0,0,0,0,0,0,97,98,99])?
+        wire_write(remote,mut q,mut peer,[7,0,0,0,1,0,0,0,0,100,101,102])?
+        wire_write(remote,mut q,mut peer,[7,0,0,0,0,0,0,0,0,97,98,99])?
+        pump_peer(fd,mut p,mut state,book,t,hashes,updates,"local")?
+        book.with { mut b =>
+            assert b.done == 6 && b.online == 0 && b.waiting == 0
+            assert b.rarity == [0,0] && b.partials.is_empty()
+        }
     }
 }
 

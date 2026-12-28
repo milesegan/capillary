@@ -181,25 +181,20 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
             let r = s.rows[i]
             let stalled = is_stalled(r)
             let accent = state_color(r)
-            let live = if r.seeding { r.upload } else { r.rate }
-            let peak: u64 = 0
-            let samples = if r.seeding { r.upload_history.clone() } else { r.history.clone() }
-            for sample in samples { peak = std.num.max(peak, sample) }
-            let chart_h = deck_h - DECK_HEAD_H - 1.0 - 2.0 * PANEL_INSET - LINE_H - LINE_H_SMALL - 2.0 * ITEM_GAP
+            // An unfinished download can upload too. A finished one only uploads.
+            let both = !r.finished
+            let chart_w = INSPECTOR_CHART_W - 2.0 * PANEL_INSET
+            let chart_h = deck_h - DECK_HEAD_H - 1.0 - 2.0 * PANEL_INSET - (if both { 2.0 * LINE_H + 2.0 * ITEM_GAP } else { LINE_H + ITEM_GAP })
 
             v.row("deck-single", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 // Left Pane: Live Canvas Trace + Piece Map
                 v.col("dk-left", ui.Box { w: .Fixed(INSPECTOR_CHART_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.row("dl-head", ui.Box { align: .Center }) { mut v =>
-                        v.text("dl-lbl", if r.seeding { "Upload rate" } else { "Download rate" }, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                        space(mut v)
-                        v.text("dl-val", rate_full(live), v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, if live > 0 { accent } else { INK2 }, .Right)))
-                    }
-                    single_sparkline(mut v, "deck-spark", samples, INSPECTOR_CHART_W - 2.0 * PANEL_INSET, chart_h, accent)
-                    v.row("ax", ui.Box { align: .Center }) { mut v =>
-                        v.text("ax-l", "Recent", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
-                        space(mut v)
-                        v.text("ax-p", "Peak ${rate_full(peak)}", v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Right)))
+                    if both || !r.seeding { rate_row(mut v, "dl-head", "Download", r.history, r.rate, accent) }
+                    if both || r.seeding { rate_row(mut v, "ul-head", "Upload", r.upload_history, r.upload, GREEN) }
+                    // Uploads are often a small fraction of downloads, so each line has its own scale.
+                    v.stack("deck-spark", ui.Box { w: .Fixed(chart_w), h: .Fixed(chart_h) }) { mut v =>
+                        if both || !r.seeding { single_sparkline(mut v, "down", r.history, chart_w, chart_h, accent) }
+                        if both || r.seeding { single_sparkline(mut v, "up", r.upload_history, chart_w, chart_h, GREEN) }
                     }
                 }
 
@@ -284,6 +279,16 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                 }
             }
         }
+    }
+}
+
+priv fn rate_row(mut v: ui.View<Action>, key: str, label: str, samples: [u64], live: u64, color: u32) needs { Palette } {
+    let peak: u64 = 0
+    for sample in samples { peak = std.num.max(peak, sample) }
+    v.row(key, ui.Box { h: .Fixed(LINE_H), align: .Center }) { mut v =>
+        v.text("lbl", "$label · Peak ${rate_full(peak)}", v.style(font_tnum(11.0, ui.FACE_MEDIUM, INK3, .Left)))
+        space(mut v)
+        v.text("val", rate_full(live), v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, if live > 0 { color } else { INK2 }, .Right)))
     }
 }
 

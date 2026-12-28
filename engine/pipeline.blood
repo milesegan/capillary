@@ -8,12 +8,44 @@ priv struct InFlight {
     seen: Vec<bool>
     sent: u64 = 0
     got: u64 = 0
+    // Some blocks came from an earlier connection, so a bad hash does not
+    // identify the peer that completed the piece.
+    inherited: bool = false
+}
+
+// Partial pieces outlive a choke or disconnect. Otherwise a slow peer that
+// is choked before finishing a large piece would never make progress.
+priv const PARTIAL_BYTES: u64 = 33554432
+
+priv fn take_partial(mut b: Book, index: u64) -> Option<InFlight> {
+    for j in 0..b.partials.len() {
+        if b.partials[j].index == index { return b.partials.try_remove(j) }
+    }
+    .None
+}
+
+priv fn skip_seen(mut item: InFlight) {
+    while item.sent < item.seen.len() && item.seen[item.sent] { item.sent += 1 }
+}
+
+priv fn unanswered(pending: Vec<InFlight>) -> u64 {
+    let n: u64 = 0
+    for item in pending {
+        for j in 0..item.sent { if !item.seen[j] { n += 1 } }
+    }
+    n
 }
 
 priv fn release_slots(book: Mutex<Book>, pending: Vec<InFlight>) {
     book.with { mut b =>
+        let held: u64 = 0
+        for item in b.partials { held += item.bytes.len() }
         for item in pending {
-            if b.state[item.index] == 1 { b.state[item.index] = 0 }
+            if b.state[item.index] != 1 { continue }
+            b.state[item.index] = 0
+            if item.got == 0 || held+item.bytes.len() > PARTIAL_BYTES { continue }
+            held += item.bytes.len()
+            b.partials.push(InFlight { index: item.index, bytes: item.bytes.clone(), seen: item.seen.clone(), got: item.got, inherited: true })
         }
     }
 }
@@ -40,8 +72,7 @@ priv fn accept_block(mut pending: Vec<InFlight>, msg: Vec<u8>) -> Option<u64> fa
 priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, book: Mutex<Book>, t: Transfer,
     hashes: [u8], updates: std.sync.Channel<Update>, mut pending: Vec<InFlight>) -> Option<InFlight>
     needs { std.sys.Fs, TransferControl, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.Malformed, std.sys.IoError } {
-    let outstanding: u64 = 0
-    for item in pending { outstanding += item.sent-item.got }
+    let outstanding = unanswered(pending)
     // Keep roughly four default TCP windows across the swarm. Already sent
     // requests drain naturally before the smaller window takes effect.
     // A larger target can be blocked by the global budget or slow handshakes.
@@ -52,10 +83,20 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
         while outstanding < window {
             if pending.is_empty() || pending[pending.len()-1].sent == pending[pending.len()-1].seen.len() {
                 if state.retiring || pending.len() >= cap { break }
-                let slot = book.with { mut b => assign(mut b,state.bits) }
+                let saved: Option<InFlight> = .None
+                let slot = book.with { mut b =>
+                    let found = assign(mut b,state.bits)
+                    if found is .Some(index) { saved = take_partial(mut b,index) }
+                    found
+                }
                 let .Some(i) = slot else { break }
-                let n = wire_length(t,i)
-                pending.push(InFlight { index: i, bytes: Vec.filled<u8>(n,0), seen: Vec.filled<bool>((n+16383)/16384,false) })
+                if move saved is .Some(item) {
+                    skip_seen(mut item)
+                    pending.push(move item)
+                } else {
+                    let n = wire_length(t,i)
+                    pending.push(InFlight { index: i, bytes: Vec.filled<u8>(n,0), seen: Vec.filled<bool>((n+16383)/16384,false) })
+                }
             }
             let j = pending.len()-1
             let offset = pending[j].sent*16384
@@ -80,6 +121,7 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
             q.push_u32_be(n.to_u32())
             wire_write(fd,mut p,mut state,q)?
             pending[j].sent += 1
+            skip_seen(mut pending[j])
             outstanding += 1
             // Drain responses promptly when the limiter slows requests.
             if std.sys.Clock.now()-before >= 10000000 { break }
@@ -110,12 +152,25 @@ priv fn next_piece(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, boo
             let events: Vec<std.sys.PollEvent> = []
             if state.udp.pos < state.udp.buffer.len() || std.sys.Poll.wait(mut p,mut events,.Some(100000000))? > 0 {
                 let _ = receive_duplex(fd,mut p,mut state,0,book,t,hashes,updates)?
+                if !state.unchoked { return .None }
             }
             continue
         }
         let msg = receive_duplex(fd,mut p,mut state,7,book,t,hashes,updates)?
+        if msg[0] == 0 {
+            // A choke discards our requests. Let other peers have the pieces.
+            state.stale += outstanding
+            release_slots(book,pending)
+            pending.clear()
+            return .None
+        }
+        let accepted: Option<Option<u64>> = try accept_block(mut pending,msg)
+        let .Some(completed) = accepted else {
+            if state.stale == 0 { fail std.Malformed { at: 0 } }
+            state.stale -= 1
+            continue
+        }
         outstanding -= 1
-        let completed = accept_block(mut pending,msg)?
         book.with { mut b => b.scaling.bytes += msg.len()-9 }
         Traffic.received(t.key, std.sys.Clock.now())
         if completed is .Some(j) { return pending.try_remove(j) }
@@ -155,4 +210,26 @@ test "short final block may arrive first but unsolicited data is rejected" {
     first.push_bytes(Vec.filled<u8>(16384,23))
     assert accept_block(mut pending,first)? == .Some(0)
     assert pending[0].bytes[16383] == 23 && pending[0].bytes[16384] == 67
+}
+
+test "partial pieces survive a choke and only their missing blocks are requested" {
+    let b = Book { state: [1,1,0], demand: [1,1,1], rarity: [1,1,1], goal: 3 }
+    let book = Mutex.new(move b)
+    let pending: Vec<InFlight> = [
+        InFlight { index: 1, bytes: Vec.filled<u8>(40000,7), seen: [true,false,true], sent: 3, got: 2 },
+        InFlight { index: 0, bytes: Vec.filled<u8>(40000,0), seen: [false,false,false], sent: 1 }]
+    assert unanswered(pending) == 2
+    release_slots(book,pending)
+    let end = Mutex.into_inner(move book)
+    assert end.state == [0,0,0] && end.partials.len() == 1
+    // The partial piece comes first, ahead of untouched pieces.
+    assert assign(mut end,[224]) == .Some(1)
+    let .Some(item) = take_partial(mut end,1) else { assert false; return }
+    skip_seen(mut item)
+    assert item.inherited && item.sent == 1 && item.got == 2 && end.partials.is_empty()
+    item.sent += 1
+    skip_seen(mut item)
+    assert item.sent == 3
+    let resumed: Vec<InFlight> = [move item]
+    assert unanswered(resumed) == 1
 }

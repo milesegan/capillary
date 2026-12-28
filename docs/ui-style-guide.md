@@ -101,7 +101,7 @@ Use one for a short list of exclusive choices, a toggle for on/off (including th
 - **Table** ([workspace.blood](../ui/workspace.blood)): rows are 42 pt standard and 28 pt compact. Take fixed column widths and gaps from `table_columns` in both header and rows. Compact rows drop file counts before shortening the name.
 - **Play/pause target**: keep it mounted, 32 pt wide and the full row height, with hover only on the centered 22 pt face. Clicking elsewhere selects the row, and right-click opens the menu at the pointer.
 - **Inspector** ([inspector.blood](../ui/inspector.blood)): its toolbar button reflects whether the panel is actually visible. With nothing selected, one click selects the first visible transfer and opens it. Keep transfer rows visible above the expanded panel on small windows.
-- **Charts**: derive width from the column and insets, and height from the panel. Show upload history while seeding, download history otherwise. Draw each series in its own canvas within `CHART_SAMPLES`, because a canvas drops triangles beyond 128.
+- **Charts**: derive width from the column and insets, and height from the panel. Show upload history while seeding, and download and upload together for unfinished transfers. Those two use separate scales, so label each with its peak. Record both once a second. Draw each series in its own canvas within `CHART_SAMPLES`, because a canvas drops triangles beyond 128.
 - **Dialogs and menus** ([modals.blood](../ui/modals.blood), [popovers.blood](../ui/popovers.blood)): scope keyboard actions to the open dialog, focus the main input on entry and block clicks to the list underneath.
 
 ## Motion

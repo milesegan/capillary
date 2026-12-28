@@ -8,6 +8,7 @@ import hashlib
 import os
 import pathlib
 import resource
+import select
 import signal
 import socket
 import struct
@@ -20,7 +21,7 @@ from contextlib import ExitStack
 HOST = "127.0.0.1"
 MIB = 1024 * 1024
 PIECE = 256 * 1024
-PROFILES = {"slow": (32, 0.5), "fast": (64, 8), "mixed": (32, 0.5), "shared": (32, 4), "churn": (16, 1), "outage": (4, 1)}
+PROFILES = {"slow": (32, 0.5), "fast": (64, 8), "mixed": (32, 0.5), "shared": (32, 4), "churn": (16, 1), "outage": (4, 1), "choke": (32, 0.5)}
 
 
 def read(conn, size):
@@ -30,26 +31,42 @@ def read(conn, size):
     return data
 
 
+def drain(conn, seconds):
+    """Discard requests while choking, as real clients do."""
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        if select.select([conn], [], [], left)[0]:
+            read(conn, struct.unpack("!I", read(conn, 4))[0])
+
+
 def run(binary, profile):
     size, speed = PROFILES[profile]
     pieces = [bytes([i]) * PIECE for i in range(size * MIB // PIECE)]
     hashes = b"".join(hashlib.sha1(p).digest() for p in pieces)
     info = (b"d6:lengthi%de4:name4:test12:piece lengthi%de6:pieces%d:" %
             (size * MIB, PIECE, len(hashes)) + hashes + b"7:privatei1ee")
-    peer_count = {"churn": 4, "outage": 1}.get(profile, 20)
+    peer_count = {"churn": 4, "outage": 1, "choke": 8}.get(profile, 20)
     lock = threading.Lock()
-    active = peak = started = 0
+    active = peak = started = greeted = 0
     shared_deadline = 0.0
     samples = []
     stop = threading.Event()
 
     def seed(conn):
-        nonlocal active, peak, started, shared_deadline
+        nonlocal active, peak, started, greeted, shared_deadline
         streaming = False
         with conn:
             try:
                 hello = read(conn, 68)
-                conn.sendall(hello[:48] + b"-BM0001-123456789012" + struct.pack("!IB", 1, 1))
+                conn.sendall(hello[:48] + b"-BM0001-123456789012" + struct.pack("!IB", 1 + (len(pieces) + 7) // 8, 5)
+                             + b"\xff" * ((len(pieces) + 7) // 8))
+                with lock:
+                    greeted += 1
+                    # Allow for metadata probes that lose the race and reconnect.
+                    late = profile == "choke" and greeted > 4
+                if late:
+                    drain(conn, 15)
+                conn.sendall(struct.pack("!IB", 1, 1))
                 while True:
                     msg = read(conn, struct.unpack("!I", read(conn, 4))[0])
                     if msg[:1] != b"\x06":
@@ -78,6 +95,10 @@ def run(binary, profile):
                     conn.sendall(struct.pack("!IBII", length + 9, 7, index, offset)
                                  + pieces[index][offset:offset + length])
                     sent += length
+                    if profile == "choke" and sent % (2 * MIB) == 0:
+                        conn.sendall(struct.pack("!IB", 1, 0))
+                        drain(conn, 1)
+                        conn.sendall(struct.pack("!IB", 1, 1))
                     if drop and sent >= MIB:
                         return
             except (EOFError, OSError):

@@ -110,19 +110,25 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
     }
 }
 
+// Finding the first usable peer is the slowest part of a start.
+priv const PROBES: u64 = 16
+
+priv fn lanes(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Update>, directory: str, seeds: std.sync.Channel<SeedSocket>, count: u64)
+    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if count <= 1 { lane(race,m,peers,id,base,updates,directory,seeds); return }
+    scope {
+        let task = fork { lane(race,m,peers,id,base,updates,directory,seeds) }
+        lanes(race,m,peers,id,base,updates,directory,seeds,count-1)
+        std.tasks.Task.join_ok(move task)
+    }
+}
+
 priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Update>, directory: str, seeds: std.sync.Channel<SeedSocket>) -> (bool, u64)
     needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let race = Mutex.new(Contest { next: cursor })
     let base = t.clone()
-    scope {
-        let a = fork { if peers.len() > 4 && m.parallel > 1 { lane(race, m, peers, id, base, updates, directory,seeds) } }
-        let b = fork { if peers.len() > 4 && m.parallel > 2 { lane(race, m, peers, id, base, updates, directory,seeds) } }
-        let c = fork { if peers.len() > 4 && m.parallel > 3 { lane(race, m, peers, id, base, updates, directory,seeds) } }
-        lane(race, m, peers, id, base, updates, directory,seeds)
-        std.tasks.Task.join_ok(move a)
-        std.tasks.Task.join_ok(move b)
-        std.tasks.Task.join_ok(move c)
-    }
+    let count = if peers.len() <= 4 { 1u64 } else if m.parallel < 4 { std.num.max(1,m.parallel) } else { std.num.min(PROBES,m.room) }
+    lanes(race,m,peers,id,base,updates,directory,seeds,count)
     let end = Mutex.into_inner(move race)
     if end.result is .Some(last) { t = last.clone() }
     (end.ok, end.next)
@@ -168,7 +174,7 @@ priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sy
     if size == 0 || size > 16777216 || total == 0 { fail std.Malformed { at: 0 } }
     let hashes: [u8] = if plan.lengths.is_empty() { binary(info, "pieces")? } else { plan.digests.view_of() }
     let count = if plan.lengths.is_empty() { (total - 1) / size + 1 } else { plan.lengths.len() }
-    if count > 209715 { fail std.Malformed { at: 0 } }
+    if count > MAX_PIECES { fail std.Malformed { at: 0 } }
     t.lengths = move plan.lengths
     t.widths = move plan.widths
     t.omitted = m.omitted.clone()
@@ -221,7 +227,9 @@ priv fn fetch_session(fd: std.os.Fd, udp: bool, mut state: Session, addr: std.sy
     if m.dht && !state.private_swarm && public_peer(addr) && !b.contacted.contains("DHT") {
         b.backups.push("DHT")
     }
+    b.limit = m.room
     b.scaling = Scaling { at: std.sys.Clock.now(), target: std.num.clamp(m.parallel,1,4) }
+    if m.parallel < 4 { b.limit = std.num.max(m.parallel,1) }
     let book = Mutex.new(move b)
     scope {
         let workers = fork { grow_swarm(m,id,book,t,info,hashes,updates,race,1,seeds) }

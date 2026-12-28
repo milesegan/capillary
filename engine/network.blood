@@ -90,7 +90,7 @@ priv fn announce(addr: std.sys.SocketAddr, hash: [u8], id: [u8], port: u16, comp
     q.push_u32_be(2)
     q.push_u32_be(0)
     q.push_bytes(random[8..12])
-    q.push_u32_be(50)
+    q.push_u32_be(TRACKER_PEERS.to_u32())
     q.push_u16_be(port)
     std.sys.Net.send(fd, q)?
     ready(mut p, 5)?
@@ -99,14 +99,17 @@ priv fn announce(addr: std.sys.SocketAddr, hash: [u8], id: [u8], port: u16, comp
     if n < 20 || word(r, 0) != 1 || word(r, 4) != word(random, 4) { fail std.Malformed { at: 0 } }
     interval = word(r, 8)
     if addr.is_v6() { return compact6(r.view_of()[20..n])? }
-    compact(r.view_of()[20..n])?
+    compact(r.view_of()[20..n],TRACKER_PEERS)?
 }
 
-priv fn compact(b: [u8]) -> Vec<std.sys.SocketAddr> fails { std.Malformed } {
+// Often nine in ten addresses are unreachable, so ask for plenty.
+priv const TRACKER_PEERS: u64 = 200
+
+priv fn compact(b: [u8], limit: u64 = 50) -> Vec<std.sys.SocketAddr> fails { std.Malformed } {
     if b.len % 6 != 0 { fail std.Malformed { at: 0 } }
     let peers: Vec<std.sys.SocketAddr> = []
     let i: u64 = 0
-    while i < b.len && peers.len() < 50 {
+    while i < b.len && peers.len() < limit {
         let ip = std.sys.Ipv4Addr.from_octets([b[i], b[i+1], b[i+2], b[i+3]])
         let port = b[i+4].to_u16() * 256 + b[i+5].to_u16()
         if port != 0 { peers.push(std.sys.SocketAddr.v4(ip, port)) }

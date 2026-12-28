@@ -1,5 +1,7 @@
 namespace perfusion
 
+priv const MAX_PIECES: u64 = 209715
+
 priv fn exact(fd: std.os.Fd, mut p: std.sys.Poller, size: u64) -> Vec<u8>
     needs { TransferControl, std.sys.Net, std.sys.Poll } fails { std.Malformed, std.sys.IoError } {
     let b = std.bytes.Bytes.with_capacity(size)
@@ -31,6 +33,18 @@ priv struct Session {
     cached_index: u64 = std.u64.MAX
     cached_piece: Vec<u8> = []
     retiring: bool = false
+    // The remote has every piece, so it will never want ours.
+    remote_seed: bool = false
+    // When we last sent this peer a block.
+    served: u64 = 0
+    // Requests dropped by a choke that the remote may still answer.
+    stale: u64 = 0
+}
+
+priv fn mark_piece(mut bits: Vec<u8>, index: u64) {
+    if bits.len() <= index/8 { bits.resize_u8(index/8+1,0) }
+    let mask: u8 = 128
+    bits[index/8] = bits[index/8] | (mask >> (index%8).to_u8())
 }
 
 // Preserve choke transitions even while waiting for extension messages.
@@ -45,9 +59,9 @@ priv fn receive(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: 
         if msg[0] == 5 && n < 262144 { state.bits = msg.slice(1, n) }
         if msg[0] == 4 && n == 5 {
             let index = word(msg, 1)
-            if index/8 < state.bits.len() {
-                let mask: u8 = 128
-                state.bits[index/8] = state.bits[index/8] | (mask >> (index%8).to_u8())
+            if index < MAX_PIECES {
+                // A peer that starts with nothing may skip the bitfield.
+                mark_piece(mut state.bits,index)
             }
         }
         if msg[0] == 20 && n > 2 && msg[1] == 0 && !state.private_swarm {
@@ -69,7 +83,6 @@ priv fn receive(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, kind: 
         }
         if msg[0] == 0 {
             state.unchoked = false
-            if kind == 7 { fail std.Malformed { at: 0 } }
         }
         if msg[0] == 1 { state.unchoked = true }
         if duplex || msg[0] == kind { return msg }

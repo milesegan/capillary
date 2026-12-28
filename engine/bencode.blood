@@ -80,6 +80,8 @@ priv struct Magnet {
     priority: Vec<u64> = []
     limit: u64 = 0
     parallel: u64 = 4
+    // Most connections this download may hold.
+    room: u64 = MAX_CONNECTIONS
     complete: bool = false
     sent: u64 = 0
     dht: bool = true

@@ -19,6 +19,8 @@ pub extern service Cocoa {
     fn string(obj: u64, @ptr mut bytes: [u8], length: i64, encoding: u32) -> u8 = "CFStringGetCString"
     fn attach(obj: u64, key: u64, value: u64, mode: u64) = "objc_setAssociatedObject"
     fn attached(obj: u64, key: u64) -> u64 = "objc_getAssociatedObject"
+    fn get_limits(kind: i32, @ptr mut limits: [u64]) -> i32 = "getrlimit"
+    fn set_limits(kind: i32, @ptr limits: [u64]) -> i32 = "setrlimit"
     fn method(class_id: u64, sel: u64, ptr: u64, types: std.ffi.CStr) -> u8 = "class_addMethod"
     @c_symbol("pf_urls")
     fn urls() -> std.ffi.CFn<fn(u64,u64,u64,u64) -> ()>
@@ -203,6 +205,24 @@ priv fn drag_window(mut s: Desktop, kind: ui.DragKind) needs { Cocoa } {
         let _ = call(window, c"setMovable:", 1)
         defer { let _ = call(window, c"setMovable:", 0) }
         let _ = call(window, c"performWindowDragWithEvent:", down)
+    }
+}
+
+// Apps opened from Finder may hold 256 files. A peer uses two: its socket and a poller.
+priv fn raise_file_limit() needs { Cocoa } {
+    let files: i32 = 8
+    let limits: Vec<u64> = [0,0]
+    if Cocoa.get_limits(files,mut limits) != 0 || limits[0] >= 2048 { return }
+    limits[0] = std.num.min(2048,limits[1])
+    let _ = Cocoa.set_limits(files,limits)
+}
+
+test "the app can open enough files for its peers" {
+    provide { Cocoa } {
+        raise_file_limit()
+        let limits: Vec<u64> = [0,0]
+        assert Cocoa.get_limits(8,mut limits) == 0
+        assert limits[0] >= std.num.min(2048,limits[1])
     }
 }
 

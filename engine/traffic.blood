@@ -72,11 +72,18 @@ priv fn advance_activity(mut b: Budget, key: u64, now: u64) {
     if (try b.downloads.get(key)) is .Ok(last) && now > last { b.downloads.insert(key, now) }
 }
 
-priv const GLOBAL_PEERS: u64 = 64
+priv const GLOBAL_PEERS: u64 = 128
+// Download growth leaves these for seeding and for starting other downloads.
+priv const SPARE_PEERS: u64 = 16
+
+// Each connection keeps a thread, even while idle. Divide them so that many
+// simultaneous downloads stay within the task pool.
+priv fn download_room(concurrent: u64) -> u64 { std.num.clamp(160/std.num.max(1,concurrent),MAX_PEERS,MAX_CONNECTIONS) }
 
 pub shareable service Traffic {
     fn upload_cap(key: u64) -> Option<u64>;
     fn try_peer() -> bool;
+    fn crowded() -> bool;
     fn release_peer();
     fn request_slot(key: u64, now: u64) -> bool;
     fn received(key: u64, now: u64);
@@ -87,6 +94,7 @@ pub shareable service Traffic {
 pub layer Traffic.Unlimited: Traffic {
     fn upload_cap(_key: u64) -> Option<u64> { .Some(0) }
     fn try_peer() -> bool { true }
+    fn crowded() -> bool { false }
     fn release_peer() {}
     fn request_slot(_key: u64, _now: u64) -> bool { true }
     fn received(_key: u64, _now: u64) {}
@@ -125,6 +133,9 @@ pub layer Traffic.Meter(move shared: std.sync.Shared<Mutex<Budget>>): Traffic {
             b.peer_workers += 1
             true
         }
+    }
+    fn crowded() -> bool {
+        std.sync.Shared.with_mutex(shared) { mut b => b.peer_workers+SPARE_PEERS >= GLOBAL_PEERS }
     }
     fn release_peer() {
         std.sync.Shared.with_mutex(shared) { mut b => b.peer_workers -= 1 }

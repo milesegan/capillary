@@ -324,7 +324,7 @@ priv fn apply(mut s: Desktop, move update: Update) {
             update.down_limit = row.down_limit
             update.up_limit = row.up_limit
             update.history = row.history.clone()
-            push_sample(mut update.history, update.rate)
+            update.upload_history = row.upload_history.clone()
             update.token = row.token.clone()
             update.link = row.link.clone()
             if update.total == 0 && row.total > 0 {
@@ -347,16 +347,24 @@ priv fn push_sample(mut samples: Vec<u64>, value: u64) {
     samples.push(value)
 }
 
-// Sample once a second: upload messages arrive in bursts and stop when peers go idle.
-priv fn sample_uploads(mut s: Desktop) {
+// Sample once a second: upload messages arrive in bursts, and progress arrives unevenly.
+priv fn sample_rates(mut s: Desktop) {
     for r in mut s.rows {
         r.upload = if r.seeding || (!r.finished && !r.paused) { r.upload_bytes/1024 } else { 0 }
         r.upload_bytes = 0
-        if !r.seeding {
-            r.upload_history.clear()
-            continue
+        if r.finished && !r.seeding { r.upload_history.clear(); continue }
+        if r.paused { continue }
+        if !r.finished {
+            if r.history.is_empty() && r.rate == 0 && r.upload == 0 { continue }
+            push_sample(mut r.history, r.rate)
         }
         push_sample(mut r.upload_history, r.upload)
+        // The inspector draws both over the same span, so give them equal lengths.
+        if !r.finished {
+            let missing = Vec.filled<u64>(r.history.len()-std.num.min(r.history.len(),r.upload_history.len()),0)
+            for v in r.upload_history { missing.push(v) }
+            r.upload_history = move missing
+        }
     }
 }
 
@@ -365,36 +373,47 @@ test "active uploads aggregate across peers and survive progress updates" {
     apply(mut s,Update { key: 1, sent: 1536, last_upload: 3 })
     apply(mut s,Update { key: 1, done: 8192, total: 16384, rate: 4 })
     apply(mut s,Update { key: 1, sent: 512, last_upload: 4 })
-    sample_uploads(mut s)
+    sample_rates(mut s)
     assert s.rows[0].upload == 2 && s.rows[0].rate == 4 && s.rows[0].sent == 2048
-    sample_uploads(mut s)
+    sample_rates(mut s)
     assert s.rows[0].upload == 0 && s.rows[0].sent == 2048
     s.running = 1
     apply(mut s,Update { key: 1, sent: 4096, last_upload: 7 })
     apply(mut s,Update { key: 1, done: 16384, total: 16384, finished: true })
-    sample_uploads(mut s)
+    sample_rates(mut s)
     assert s.rows[0].seeding && s.rows[0].upload == 4 && s.rows[0].sent == 6144
     assert s.rows[0].last_upload == 0
 }
 
-test "seeding records upload samples and keeps download history separate" {
+test "active transfers record upload and download samples over the same span" {
     let s = Desktop { rows: [
         Update { key: 1, seeding: true, finished: true, upload_bytes: 40960, history: [900, 800] },
         Update { key: 2, rate: 7, upload: 9 },
     ] }
-    sample_uploads(mut s)
+    sample_rates(mut s)
     apply(mut s, Update { key: 1, sent: 61440, last_upload: 1 })
-    sample_uploads(mut s)
+    sample_rates(mut s)
     assert s.rows[0].upload_history == [40, 60] && s.rows[0].history == [900, 800]
-    assert s.rows[1].upload_history.is_empty()
-    for _ in 0..100 { sample_uploads(mut s) }
+    assert s.rows[1].history == [7, 7] && s.rows[1].upload_history == [0, 0]
+    apply(mut s, Update { key: 2, sent: 9216, last_upload: 1 })
+    apply(mut s, Update { key: 2, rate: 8 })
+    sample_rates(mut s)
+    assert s.rows[1].history == [7, 7, 8] && s.rows[1].upload_history == [0, 0, 9]
+    // Upload history is not saved, so a resumed download starts with a gap.
+    s.rows[1].upload_history.clear()
+    sample_rates(mut s)
+    assert s.rows[1].upload_history == [0, 0, 0, 0]
+    s.rows[1].paused = true
+    sample_rates(mut s)
+    assert s.rows[1].history.len() == 4 && s.rows[1].upload_history.len() == 4
+    for _ in 0..100 { sample_rates(mut s) }
     assert s.rows[0].upload_history.len() == CHART_SAMPLES
     // Lists saved by 0.1.0 can hold more samples than the chart draws.
     let saved = Vec.filled<u64>(72, 1)
     push_sample(mut saved, 2)
     assert saved.len() == CHART_SAMPLES && saved[CHART_SAMPLES - 1] == 2
     s.rows[0].seeding = false
-    sample_uploads(mut s)
+    sample_rates(mut s)
     assert s.rows[0].upload_history.is_empty()
 }
 
@@ -455,6 +474,7 @@ priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: s
     m.preview = m.info.is_empty() || s.rows[index].preview
     m.port = s.prefs.port.to_u16()
     m.parallel = s.prefs.connections
+    m.room = download_room(s.prefs.concurrent)
     m.dht = s.prefs.dht
     m.encrypted = s.prefs.encrypted
     let _ = jobs.try_send(Job { key: s.serial, cache: cache_path(s, s.rows[index].token), destination: s.rows[index].destination.clone(), magnet: move m })
@@ -712,7 +732,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                     s.hour = local_hour()
                     update_mac(mut s, item)
                     tick = now
-                    sample_uploads(mut s)
+                    sample_rates(mut s)
                     let total_down: u64 = 0
                     let total_up: u64 = 0
                     for r in s.rows { total_down += r.rate; total_up += r.upload }

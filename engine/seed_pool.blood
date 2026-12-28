@@ -40,6 +40,117 @@ priv struct SeedTarget {
     addr: std.sys.SocketAddr
 }
 
+// An address the seeder knows, and when it may be dialed next.
+@derive(Copy)
+priv struct SeedPeer {
+    target: SeedTarget
+    after: u64 = 0
+}
+
+priv const SEED_PEERS: u64 = 4096
+priv const DIALING: u64 = std.u64.MAX
+// How long to leave a peer alone, in seconds, after each kind of attempt.
+priv const REST_SEED: u64 = 14400
+priv const REST_UNREACHABLE: u64 = 3600
+priv const REST_QUIET: u64 = 1800
+priv const REST_LEECHER: u64 = 300
+
+// Peers recommended by a leecher go first. Unlike a tracker's list, those were
+// online moments ago and exclude known seeds.
+priv fn offer_seeds(mut l: Library, key: u64, addresses: Vec<std.sys.SocketAddr>, now: u64, first: bool = false) {
+    for addr in addresses {
+        if l.peers.len() >= SEED_PEERS {
+            // Drop stopped torrents and resting addresses. Trackers repeat them.
+            let live: Set<u64> = Set.new()
+            for row in l.rows { let _ = live.insert(row.key) }
+            l.peers = l.peers.filter { p => p.after == DIALING || (p.after <= now && live.contains(p.target.key)) }
+            if l.peers.len() >= SEED_PEERS { return }
+        }
+        if !l.peers.any({ p => p.target.key == key && p.target.addr == addr }) {
+            let peer = SeedPeer { target: SeedTarget { key, addr } }
+            if first { l.peers.insert(0,peer) ?? () } else { l.peers.push(peer) }
+        }
+    }
+}
+
+// Take turns between torrents so a large swarm cannot starve a small one.
+priv fn take_seed(mut l: Library, now: u64) -> Option<SeedTarget> {
+    let count = l.rows.len()
+    for step in 0..count {
+        let at = (l.turn+step)%count
+        for i in 0..l.peers.len() {
+            let peer = l.peers[i]
+            if peer.target.key != l.rows[at].key || peer.after > now { continue }
+            l.peers[i].after = DIALING
+            l.turn = at+1
+            return .Some(peer.target)
+        }
+    }
+    .None
+}
+
+priv fn rest_seed(mut l: Library, target: SeedTarget, after: u64) {
+    for i in 0..l.peers.len() {
+        let known = l.peers[i].target
+        if known.key == target.key && known.addr == target.addr { l.peers[i].after = after; return }
+    }
+}
+
+test "the seeder shares dials between torrents and rests each address" {
+    let l = Library { rows: [Update { key: 1 }, Update { key: 2 }] }
+    let a = std.sys.SocketAddr.parse("203.0.113.8:1000")?
+    let b = std.sys.SocketAddr.parse("203.0.113.9:1000")?
+    offer_seeds(mut l,1,[a,b,a],10)
+    offer_seeds(mut l,2,[a],10)
+    assert l.peers.len() == 3
+    let .Some(first) = take_seed(mut l,10) else { assert false; return }
+    let .Some(second) = take_seed(mut l,10) else { assert false; return }
+    let .Some(third) = take_seed(mut l,10) else { assert false; return }
+    assert first.key == 1 && second.key == 2 && third.key == 1 && third.addr == b
+    assert take_seed(mut l,10).is_none()
+    rest_seed(mut l,second,20)
+    offer_seeds(mut l,2,[a],15)
+    assert take_seed(mut l,19).is_none()
+    let .Some(again) = take_seed(mut l,20) else { assert false; return }
+    assert again.key == 2
+    let c = std.sys.SocketAddr.parse("203.0.113.10:1000")?
+    let d = std.sys.SocketAddr.parse("203.0.113.11:1000")?
+    offer_seeds(mut l,1,[c],20)
+    offer_seeds(mut l,1,[d],20,true)
+    let .Some(recommended) = take_seed(mut l,20) else { assert false; return }
+    assert recommended.addr == d
+    // A stopped torrent is never dialed.
+    rest_seed(mut l,first,0)
+    l.rows.clear()
+    assert take_seed(mut l,30).is_none()
+}
+
+// PEX flags mark seeds, which have no use for another seed.
+priv fn exchanged_leechers(dict: [u8]) -> Vec<std.sys.SocketAddr> {
+    let found: Vec<std.sys.SocketAddr> = []
+    let .Ok(added) = try binary(dict,"added") else { return found }
+    let flags: Vec<u8> = []
+    if (try binary(dict,"added.f")) is .Ok(f) { flags.push_bytes(f) }
+    for i in 0..std.num.min(added.len/6,200) {
+        if i < flags.len() && flags[i] & 2 != 0 { continue }
+        merge_public(mut found,compact(added[i*6..i*6+6]) ?? [])
+    }
+    found
+}
+
+test "peer exchange offers the seeder public peers that are not seeds" {
+    let message = std.bytes.Bytes.new()
+    message.push_str("d5:added18:")
+    message.push_bytes([203,0,113,8,4,0])
+    message.push_bytes([203,0,113,9,4,0])
+    message.push_bytes([192,168,1,9,4,0])
+    message.push_str("7:added.f3:")
+    message.push_bytes([2,0,0])
+    message.push_str("e")
+    let found = exchanged_leechers(message)
+    assert found.len() == 1 && found[0].text() == "203.0.113.9:1024"
+}
+
 priv fn seed_row(lib: Mutex<Library>, key: u64) -> Option<(Update,str)> {
     lib.with { mut l =>
         if l.quitting { return .None }
@@ -95,63 +206,75 @@ priv fn serve_socket(move job: SeedSocket, lib: Mutex<Library>, updates: std.syn
     seed_session(fd,mut p,mut state,lib,updates,r,path,false)?
 }
 
-priv fn dial_seed(target: SeedTarget, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8])
-    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } fails { std.Malformed, std.sys.IoError } {
-    let .Some(pair) = seed_row(lib,target.key) else { return }
+// How far a dial got. It decides when the address is worth another try.
+@derive(Copy)
+priv enum DialResult { Unreachable, Refused, Quiet, Leecher, Seed }
+
+priv fn dial_seed(target: SeedTarget, lib: Mutex<Library>, updates: std.sync.Channel<Update>, id: [u8], encrypted: bool) -> DialResult
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
+    let .Some(pair) = seed_row(lib,target.key) else { return .Unreachable }
     let (r,path) = move pair
-    let m = parse(r.link)?
-    let fd = dial(target.addr)?
+    let .Ok(m) = try parse(r.link) else { return .Unreachable }
+    let socket: Option<std.os.Fd> = try dial(target.addr)
+    let .Some(fd) = move socket else { return .Unreachable }
     defer std.sys.Net.close_quiet(move fd)
-    let p = watch(fd)?
+    let .Ok(p) = try watch(fd) else { return .Unreachable }
     defer release(mut p)
     let state = Session {}
-    if (lib.with { mut l => l.encrypted }) {
-        let .Ok(secret) = try std.sys.Random.bytes(20) else { return }
-        negotiate(fd,mut p,mut state,m.hash,secret)?
+    let greeted: Option<Vec<u8>> = try greet_leecher(fd,mut p,mut state,m.hash,id,encrypted)
+    let .Some(reply) = move greeted else { return .Refused }
+    if reply.slice(48,68) == id { return .Seed }
+    seed_session(fd,mut p,mut state,lib,updates,r,path,reply[25] & 16 != 0) ?? ()
+    if state.remote_seed { .Seed } else if state.sharing || state.served > 0 { .Leecher } else { .Quiet }
+}
+
+priv fn greet_leecher(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session, hash: [u8], id: [u8], encrypted: bool) -> Vec<u8>
+    needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Clock, TransferControl } fails { std.Malformed, std.sys.IoError } {
+    if encrypted {
+        let .Ok(secret) = try std.sys.Random.bytes(20) else { fail std.Malformed { at: 0 } }
+        negotiate(fd,mut p,mut state,hash,secret)?
     }
-    let hello = handshake(m.hash,id)
+    let hello = handshake(hash,id)
     wire_write(fd,mut p,mut state,hello,false)?
     let reply = wire_read(fd,mut p,mut state,68)?
     for i in 0..48 {
         if (i < 20 || i >= 28) && reply[i] != hello[i] { fail std.Malformed { at: i } }
     }
-    if reply.slice(48,68) == id { return }
-    seed_session(fd,mut p,mut state,lib,updates,r,path,reply[25] & 16 != 0)?
+    reply
 }
 
-priv fn discover_seeds(lib: Mutex<Library>, id: [u8], targets: std.sync.Channel<SeedTarget>)
+// Trackers know different peers, so ask every one of them. A round asks at
+// most one per torrent, which keeps dead trackers from holding up the others.
+priv fn discover_seeds(lib: Mutex<Library>, id: [u8])
     needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots, std.sys.Fs } {
     let next = Map.new<str,u64>()
     loop {
         let (quit,rows,port,file,dht) = lib.with { mut l => (l.quitting,l.rows.clone(),l.port,l.file.clone(),l.dht) }
         if quit { return }
-        let now = now_seconds()
         for row in rows {
-            let tag = "${row.key}:$port"
-            if (next.get(tag) ?? 0) > now { continue }
-            next.insert(tag.clone(),now+120)
             let .Ok(m) = try cached(Desktop { file: file.clone() },row) else { continue }
-            if m.info.is_empty() { continue }
+            if m.info.is_empty() || !available(lib,row.token) { continue }
             m.port = port
             m.complete = true
             m.sent = row.sent
-            if dht && !m.private_swarm && m.trackers.is_empty() { m.trackers.push("DHT") }
-            let seconds: u64 = 0
+            if dht && !m.private_swarm { m.trackers.push("DHT") }
             for host in m.trackers {
-                if !available(lib,row.token) { break }
+                let tag = "${row.key}:$port:$host"
+                let now = now_seconds()
+                if (next.get(tag) ?? 0) > now { continue }
+                let seconds: u64 = 0
                 let peers = discover(host,m,id,mut seconds)
-                let candidates: Vec<std.sys.SocketAddr> = []
-                merge(mut candidates,peers)
-                for addr in candidates {
-                    // Remote discovery must not turn the seeder into a LAN client.
-                    let local = host.starts_with("127.0.0.1:") && addr.text().starts_with("127.0.0.1:")
-                    if !public_peer(addr) && !local { continue }
-                    if addr.text() == "127.0.0.1:$port" { continue }
-                    if targets.try_send(SeedTarget { key: row.key, addr }).is_err() { break }
+                let answered = !peers.is_empty() || seconds > 0
+                next.insert(tag,now+if answered { std.num.clamp(seconds,900,7200) } else { 1800 })
+                // Remote discovery must not turn the seeder into a LAN client.
+                let own = "127.0.0.1:$port"
+                let trusted = host.starts_with("127.0.0.1:")
+                let candidates = peers.filter { a =>
+                    a.text() != own && (public_peer(a) || (trusted && a.text().starts_with("127.0.0.1:")))
                 }
-                if !peers.is_empty() || seconds > 0 { break }
+                lib.with { mut l => offer_seeds(mut l,row.key,candidates,now) }
+                break
             }
-            next.insert(tag,now+std.num.clamp(seconds,120,7200))
         }
         std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
     }
@@ -159,11 +282,14 @@ priv fn discover_seeds(lib: Mutex<Library>, id: [u8], targets: std.sync.Channel<
 
 // Independent queues keep the listener responsive during slow outbound
 // handshakes. Both sets of workers also share the desktop peer budget.
-priv const SEED_INBOUND: u64 = 4
-priv const SEED_OUTBOUND: u64 = 2
+priv const SEED_INBOUND: u64 = 8
+// Most addresses never answer, so dial many at once. When the peer budget runs
+// low, only the first few keep going.
+priv const SEED_OUTBOUND: u64 = 32
+priv const SEED_OUTBOUND_MIN: u64 = 8
 
 priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>,
-    targets: std.sync.Channel<SeedTarget>, id: [u8], outbound: bool)
+    id: [u8], outbound: bool, spare: bool = false)
     needs { std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
     if !outbound {
         while !seeds.is_closed() {
@@ -193,31 +319,46 @@ priv fn seed_worker(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seed
         }
         return
     }
-    while !targets.is_closed() {
-        let .Ok(target) = targets.recv_timeout(1000000000) else { continue }
-        let tag = "${target.key}:${target.addr.text()}"
-        let claimed = lib.with { mut l =>
-            if l.quitting || l.dialing.contains(tag) { return false }
-            l.dialing.insert(tag.clone())
+    while !(lib.with { mut l => l.quitting }) {
+        if spare && Traffic.crowded() {
+            std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
+            continue
         }
-        if !claimed { continue }
-        defer { lib.with { mut l => let _ = l.dialing.remove(tag) } }
-        while !Traffic.try_peer() {
-            if targets.is_closed() { return }
+        let next: Option<(SeedTarget,bool)> = lib.with { mut l =>
+            let .Some(target) = take_seed(mut l,now_seconds()) else { return .None }
+            .Some((target,l.encrypted))
+        }
+        let .Some((target,encrypted)) = next else {
+            std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
+            continue
+        }
+        if !Traffic.try_peer() {
+            lib.with { mut l => rest_seed(mut l,target,0) }
             std.sys.Clock.sleep(std.time.Duration { ns: 100000000 })
+            continue
         }
         defer Traffic.release_peer()
-        dial_seed(target,lib,updates,id) ?? ()
+        let result = dial_seed(target,lib,updates,id,encrypted)
+        // Some clients hang up on a plain handshake. Offer encryption once.
+        if result is .Refused && !encrypted { result = dial_seed(target,lib,updates,id,true) }
+        let rest = match result {
+            .Seed => REST_SEED
+            .Quiet => REST_QUIET
+            .Leecher => REST_LEECHER
+            .Unreachable => REST_UNREACHABLE
+            .Refused => REST_UNREACHABLE
+        }
+        lib.with { mut l => rest_seed(mut l,target,now_seconds()+rest) }
     }
 }
 
 priv fn seed_workers(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>,
-    targets: std.sync.Channel<SeedTarget>, id: [u8], count: u64)
+    id: [u8], count: u64)
     needs { std.tasks.Tasks, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, Traffic, TransferControl } {
-    if count == 1 { return seed_worker(lib,updates,seeds,targets,id,false) }
+    if count == 1 { return seed_worker(lib,updates,seeds,id,false) }
     scope {
-        let task = fork { seed_worker(lib,updates,seeds,targets,id,count > SEED_INBOUND) }
-        seed_workers(lib,updates,seeds,targets,id,count-1)
+        let task = fork { seed_worker(lib,updates,seeds,id,count > SEED_INBOUND,count > SEED_INBOUND+SEED_OUTBOUND_MIN) }
+        seed_workers(lib,updates,seeds,id,count-1)
         std.tasks.Task.join_ok(move task)
     }
 }
@@ -225,15 +366,15 @@ priv fn seed_workers(lib: Mutex<Library>, updates: std.sync.Channel<Update>, see
 priv fn share_loop(lib: Mutex<Library>, updates: std.sync.Channel<Update>, seeds: std.sync.Channel<SeedSocket>)
     needs { std.tasks.Tasks, Traffic, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Dns, std.sys.TlsRoots } {
     provide { TransferControl.Unrestricted } {
-        let .Ok(id) = try std.sys.Random.bytes(20) else { return }
-        let targets = std.sync.Channel.new<SeedTarget>(128)
-        defer std.sync.Channel.release(move targets)
+        let .Ok(random) = try std.sys.Random.bytes(12) else { return }
+        let id: Vec<u8> = []
+        id.push_bytes(std.bytes.of_str("-PF0100-"))
+        id.push_bytes(random)
         scope {
-            let announce = fork { discover_seeds(lib,id,targets) }
-            let workers = fork { seed_workers(lib,updates,seeds,targets,id,SEED_INBOUND+SEED_OUTBOUND) }
+            let announce = fork { discover_seeds(lib,id) }
+            let workers = fork { seed_workers(lib,updates,seeds,id,SEED_INBOUND+SEED_OUTBOUND) }
             listen_seeds(lib,updates,seeds)
             seeds.close()
-            targets.close()
             std.tasks.Task.cancel(move announce)
             std.tasks.Task.cancel(move workers)
         }

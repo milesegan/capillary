@@ -1,6 +1,9 @@
 namespace perfusion
 
+// At most this many peers send to us at once in one torrent.
 priv const MAX_PEERS: u64 = 16
+// Further connections are for peers that want our pieces.
+priv const MAX_CONNECTIONS: u64 = 40
 
 // Sample blocks, not completed pieces: a single piece can be 16 MiB.
 @derive(Copy)
@@ -42,14 +45,24 @@ priv fn tune(mut s: Scaling, now: u64, remaining: u64, size: u64) {
 
 priv fn swarm_finished(b: Book) -> bool {
     b.disk_error || b.done >= b.goal ||
-        (b.running == 1 && b.candidates.is_empty() && b.retries.is_empty())
+        (b.running == 1 && b.candidates.is_empty() && b.retries.is_empty() && b.spares.is_empty())
+}
+
+// Waiting peers cost little, so they don't use up the target for peers
+// that can send. The limit still bounds every connection in the swarm.
+priv fn worker_room(b: Book) -> u64 {
+    // Most addresses never answer, and enough senders is not a reason to stop:
+    // keep meeting new peers to find the ones that need our pieces.
+    if !b.candidates.is_empty() { return b.limit }
+    std.num.min(b.limit,b.scaling.target+b.waiting)
 }
 
 priv fn has_work(b: Book, now: u64, size: u64) -> bool {
-    if b.running >= b.scaling.target { return false }
-    if !b.candidates.is_empty() || (b.online > 0 && !b.udp_pending.is_empty()) { return true }
+    if b.running >= worker_room(b) { return false }
+    if !b.candidates.is_empty() || (b.online+b.waiting > 0 && !b.udp_pending.is_empty()) { return true }
     for retry in b.retries { if now >= retry.after { return true } }
-    !b.refreshing && !b.backups.is_empty() && b.online > 0 && b.goal-b.done > 8*size
+    if !b.spares.is_empty() && b.online < b.scaling.target { return true }
+    !b.refreshing && !b.backups.is_empty() && b.goal-b.done > 8*size
 }
 
 // Keep a bounded number of slots available for late PEX and tracker
@@ -63,7 +76,7 @@ priv fn follow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: 
             (finished,!finished && has_work(b,std.sys.Clock.now(),t.size))
         }
         if stop { return }
-        if !ready || !Traffic.try_peer() {
+        if !ready || Traffic.crowded() || !Traffic.try_peer() {
             std.sys.Clock.sleep(std.time.Duration { ns: 200000000 })
             continue
         }
@@ -90,23 +103,21 @@ priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u
     while !TransferControl.stopped() {
         let target = book.with { mut b =>
             if b.disk_error || b.done >= b.goal || b.running == 0 { return 0u64 }
-            if b.scaling.settled { return 0u64 }
             // Do not grade a larger pool while its connections are still
             // handshaking. Keep watching for new addresses after a dry spell.
-            if workers == b.scaling.target && initial == 4 && b.online >= workers {
+            if initial == 4 && b.online >= b.scaling.target {
                 tune(mut b.scaling,std.sys.Clock.now(),b.goal-b.done,t.size)
-                if b.scaling.settled { return 0u64 }
             }
             if !has_work(b,std.sys.Clock.now(),t.size) {
                 if b.goal-b.done <= t.size { return 0u64 }
                 return workers
             }
-            b.scaling.target
+            worker_room(b)
         }
         if target == 0 { return }
         // Losing probes may still be draining their handshakes.
         let probes = race.with { mut r => r.pending.len()-1 }
-        if workers+probes < target && Traffic.try_peer() {
+        if workers+probes < target && !Traffic.crowded() && Traffic.try_peer() {
             book.with { mut b => b.running += 1 }
             scope {
                 let task = fork {
@@ -129,7 +140,9 @@ priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u
 priv fn should_rotate(b: Book, bits: Vec<u8>, speed: u64, size: u64) -> bool {
     let remaining = b.online-b.scaling.draining
     if remaining <= 4 || b.goal-b.done <= b.online*size { return false }
-    if remaining <= b.scaling.target &&
+    // More peers than the target can unchoke us at once. That is a surplus
+    // only after growth has shown that they share a bottleneck.
+    if (remaining <= b.scaling.target || !b.scaling.settled) &&
         (b.scaling.draining > 0 || b.candidates.is_empty() || b.scaling.limited || speed*4*b.online >= b.rate.rate) { return false }
     covered_after_departure(b,bits,b.scaling.draining+1)
 }
@@ -186,18 +199,18 @@ test "desktop peer permits are shared and reusable" {
     let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {} })
     defer std.sync.Shared.release_mutex(move shared)
     provide { Traffic.Meter(shared.share()) } {
-        for _ in 0..64 { assert Traffic.try_peer() }
+        for _ in 0..GLOBAL_PEERS { assert Traffic.try_peer() }
         assert !Traffic.try_peer()
         Traffic.release_peer()
         assert Traffic.try_peer()
         assert !Traffic.try_peer()
-        for _ in 0..64 { Traffic.release_peer() }
+        for _ in 0..GLOBAL_PEERS { Traffic.release_peer() }
     }
     assert (std.sync.Shared.with_mutex(shared) { mut b => b.peer_workers }) == 0
 }
 
 test "cancelling a peer handshake returns the last global permit" {
-    let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {}, peer_workers: 63 })
+    let shared = std.sync.Shared.new_mutex(Budget { prefs: Preferences {}, peer_workers: GLOBAL_PEERS-1 })
     defer std.sync.Shared.release_mutex(move shared)
     let live = std.sync.Shared.new_mutex<Map<u64,bool>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
@@ -239,6 +252,11 @@ test "only slow redundant helpers rotate when replacements are available" {
     assert !should_rotate(b,[],512,262144)
     b.scaling.limited = true
     assert !should_rotate(b,[],100,262144)
+    b.scaling = Scaling { target: 4 }
+    b.candidates.clear()
+    assert !should_rotate(b,[],100,262144)
+    b.scaling.settled = true
+    assert should_rotate(b,[],100,262144)
 }
 
 test "a draining helper stays when the other source disconnects" {
@@ -292,4 +310,35 @@ test "the last download lane waits for a pending retry but exits on exhaustion" 
     assert !swarm_finished(b)
     b.running = 1
     assert swarm_finished(b)
+}
+
+test "waiting peers leave room for others up to the connection limit" {
+    let b = Book { state: [], demand: [], rarity: [], goal: 1000000, running: 4, waiting: 3,
+        candidates: [std.sys.SocketAddr.localhost(6881)] }
+    assert worker_room(b) == 40
+    let addr = b.candidates[0]
+    b.candidates.clear()
+    b.udp_pending.push(addr)
+    assert worker_room(b) == 7 && has_work(b,0,1000)
+    b.running = 7
+    assert !has_work(b,0,1000)
+    b.candidates.push(addr)
+    b.waiting = 39
+    b.running = 39
+    assert worker_room(b) == 40 && has_work(b,0,1000)
+    b.running = 40
+    assert !has_work(b,0,1000)
+}
+
+test "a download keeps meeting peers after it has enough senders" {
+    let b = Book { state: [0,0], demand: [1,1], rarity: [1,1], goal: 1000000, running: 4, online: 4,
+        candidates: [std.sys.SocketAddr.localhost(6881)] }
+    assert has_work(b,0,1000)
+    // A seed set aside is only dialed again when a sender is missing.
+    b.candidates.clear()
+    b.spares.push(RetryPeer { addr: std.sys.SocketAddr.localhost(7000), after: 0, udp: false })
+    b.running = 3
+    assert !has_work(b,0,1000) && next_address(mut b,0).is_none()
+    b.online = 3
+    assert has_work(b,0,1000) && next_address(mut b,0) == .Some((std.sys.SocketAddr.localhost(7000),false))
 }
