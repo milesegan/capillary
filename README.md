@@ -1,6 +1,6 @@
 # Capillary
 
-A fast, native BitTorrent client for Mac.
+A fast, native BitTorrent client for Mac — [plastaq.com/capillary](https://www.plastaq.com/capillary/).
 
 Capillary keeps your downloads clear and easy to manage in a single window—with live speed graphs, flexible file selection, bandwidth scheduling, and native Dark and Light modes.
 
