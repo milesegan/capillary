@@ -541,8 +541,10 @@ priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             footer(s, mut v, list.len(), vis_bytes, total_peers)
         }
 
-        if s.quitting && s.quit_elapsed >= QUIT_DELAY_NS {
-            quit_dialog(mut v, s.quit_elapsed)
+        let show_quit = s.quitting && s.quit_elapsed >= QUIT_DELAY_NS
+        let quit_alpha = overlay_opacity(mut v, "quit-opacity", show_quit)
+        if show_quit {
+            quit_dialog(mut v, s.quit_elapsed, quit_alpha)
             return
         }
 
@@ -558,6 +560,7 @@ priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         toast_layer(s, mut v)
     }
 
+    if s.quitting { return }
     let cmd = ui.Mods { cmd: true }
     let shift = ui.Mods { shift: true }
     v.key(.Escape, ui.Mods {}, .Command("close"))

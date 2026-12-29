@@ -282,6 +282,8 @@ priv fn serve_bound(server: std.os.Fd, lib: Mutex<Library>, seeds: std.sync.Chan
     let p = watch(server)?
     defer release(mut p)
     let mapping: u64 = 0
+    // Poll or accept can fail on cancellation. Still release any port we requested.
+    defer { if mapping != 0 { nat_map(gateway,port,0) ?? () } }
     let events: Vec<std.sys.PollEvent> = []
     loop {
         if (lib.with { mut l => l.quitting || l.port != port || l.gateway != gateway || l.rows.is_empty() }) { break }
@@ -289,33 +291,31 @@ priv fn serve_bound(server: std.os.Fd, lib: Mutex<Library>, seeds: std.sync.Chan
         if !gateway.is_empty() && now >= mapping {
             nat_map(gateway,port,3600) ?? ()
             mapping = now+1800
+            if TransferControl.stopped() { break }
         }
         if std.sys.Poll.wait(mut p,mut events,.Some(300000000))? == 0 { continue }
         let fd = std.sys.Net.accept(server)?
         queue_seed(seeds,SeedSocket { fd: move fd, origin: .Accepted, state: Session {} })
     }
-    if !gateway.is_empty() { nat_map(gateway,port,0) ?? () }
 }
 
 priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
-    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    provide { TransferControl.Unrestricted } {
-        // Keep retrying a busy port, but report it once.
-        let reported = 0u16
-        loop {
-            let (quit,port,gateway) = lib.with { mut state =>
-                (state.quitting, if state.rows.is_empty() { 0u16 } else { state.port }, state.gateway.clone())
-            }
-            if quit { break }
-            if port != 0 {
-                let result: Option<()> = try serve_library(lib,seeds,port,gateway)
-                if result.is_some() { reported = 0 } else if reported != port {
-                    reported = port
-                    let _ = updates.try_send(.Notice { text: "Could not listen on TCP port $port.", failed: true })
-                }
-            }
-            std.tasks.sleep(std.time.Duration { ns: 500000000 }) catch { std.tasks.Cancelled { .. } => return }
+    needs { std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    // Keep retrying a busy port, but report it once.
+    let reported = 0u16
+    loop {
+        let (quit,port,gateway) = lib.with { mut state =>
+            (state.quitting, if state.rows.is_empty() { 0u16 } else { state.port }, state.gateway.clone())
         }
+        if quit { break }
+        if port != 0 {
+            let result: Option<()> = try serve_library(lib,seeds,port,gateway)
+            if result.is_some() { reported = 0 } else if reported != port {
+                reported = port
+                let _ = updates.try_send(.Notice { text: "Could not listen on TCP port $port.", failed: true })
+            }
+        }
+        std.tasks.sleep(std.time.Duration { ns: 500000000 }) catch { std.tasks.Cancelled { .. } => return }
     }
 }
 

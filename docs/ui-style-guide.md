@@ -114,6 +114,7 @@ Use one for a short list of exclusive choices, a toggle for on/off (including th
 - **Play/pause target**: keep it mounted and the full row height, with hover only on the smaller centered face. Clicking elsewhere selects the row, and right-click opens the menu at the pointer.
 - **Inspector** ([inspector.blood](../ui/inspector.blood)): its toolbar button reflects whether the panel is actually visible. With nothing selected, one click selects the first visible transfer and opens it. Keep transfer rows visible above the expanded panel on small windows.
 - **Charts**: derive width from the column and insets, and height from the panel. Show upload history while seeding, and download and upload together for unfinished transfers. Those two use separate scales, so label each with its peak. Record both once a second. Draw each series in its own canvas within `CHART_SAMPLES`.
+- **Progress bars** use `PROGRESS_H` in the inspector and quit dialog. The table keeps its slimmer track.
 - **Dialogs and menus** ([modals.blood](../ui/modals.blood), [popovers.blood](../ui/popovers.blood)): scope keyboard actions to the open dialog, focus the main input on entry and block clicks to the list underneath.
 
 ## Motion
@@ -126,7 +127,7 @@ Use `QUICK_MOTION` for fades and `STANDARD_MOTION` for position and size, with t
 | Inspector | Reveal inside a clipped container. Expand and collapse with the same timing, deriving panel and chart heights together |
 | Progress | `v.spring_size()` with an explicit standard transition on fixed-width fills that stay mounted at zero and full. Key inspector progress by transfer. Numbers update immediately |
 | Popovers and dialogs | Fade in with `overlay_opacity` from the persistent root. Dismiss immediately |
-| Quitting | Keep the window responsive. After 400 ms, show the quit dialog with an indeterminate bar. With Reduce Motion, show only the status text. |
+| Quitting | Keep the window responsive. After 400 ms, fade in the quit dialog. Use a rose segment that eases at both ends of the track. With Reduce Motion, omit the fade and bar. |
 | Toasts | `fade_enter` and `fade_exit` on the wrapper. The fading copy takes no clicks |
 
 With Reduce Motion on, `Palette.motion()` is false: use final values and skip transitions, springs and fades. Test intermediate and settled frames in [motion_test.blood](../ui/motion_test.blood).

@@ -4,7 +4,7 @@ priv fn magnet_input_id() -> ui.Id {
     ui.key("root").child("add-modal").child("m-center").child("m-mid").child("m-card").child("add-body").child("input")
 }
 
-priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, body: |mut ui.View<Action>| -> ()) needs { Palette } {
+priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, dismissible: bool = true, body: |mut ui.View<Action>| -> ()) needs { Palette } {
     let scrim_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .Some(rgba(BG, 0.72)), opacity: alpha })
     let back_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
     let card_st = v.style(ui.Style {
@@ -13,7 +13,7 @@ priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, bo
     })
     v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
         v.rect("m-backdrop", ui.Box { w: .Fill, h: .Fill, style: back_st })
-        v.on_click(.Command("close"))
+        if dismissible { v.on_click(.Command("close")) }
         v.decorative()
         v.col("m-center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             v.spacer("m-top", .Fixed(1.0), .Fill)
@@ -21,7 +21,7 @@ priv fn modal_shell(mut v: ui.View<Action>, alpha: f32, key: str, width: f32, bo
                 v.spacer("m-left", .Fill, .Fixed(1.0))
                 v.col("m-card", ui.Box { w: .Fixed(width), h: .Hug, style: card_st, gap: 0.0 }) { mut v =>
                     // Keys set outside the dialog don't reach it.
-                    v.key(.Escape, ui.Mods {}, .Command("close"))
+                    if dismissible { v.key(.Escape, ui.Mods {}, .Command("close")) }
                     body(mut v)
                 }
                 v.spacer("m-right", .Fill, .Fixed(1.0))
@@ -393,20 +393,28 @@ priv const QUIT_DELAY_NS: u64 = 400000000
 priv const QUIT_SWEEP_NS: u64 = 900000000
 priv const QUIT_WIDTH: f32 = 340.0
 
-priv fn quit_dialog(mut v: ui.View<Action>, elapsed: u64) needs { Palette } {
-    modal_shell(mut v, 1.0, "quit-modal", QUIT_WIDTH) { mut v =>
-        v.col("status", ui.Box { gap: CONTROL_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
-            v.text("title", "Quitting Capillary…", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-            v.text("detail", "Closing connections and saving progress.", v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+priv fn quit_dialog(mut v: ui.View<Action>, elapsed: u64, alpha: f32) needs { Palette } {
+    modal_shell(mut v, alpha, "quit-modal", QUIT_WIDTH, false) { mut v =>
+        v.col("status", ui.Box { gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
+            v.row("heading", ui.Box { gap: ITEM_GAP }) { mut v =>
+                icon(mut v, "drop.fill", ICON_BUTTON, ROSE)
+                v.col("message", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
+                    v.text_box("title", "Quitting Capillary…", .Fill, .Hug, v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                    v.text_box("detail", "Closing connections and saving progress.", .Fill, .Hug, v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+                }
+            }
             if Palette.motion() {
                 let width = QUIT_WIDTH - 2.0 * DIALOG_INSET
+                let segment = width / 4.0
                 let phase = (elapsed - QUIT_DELAY_NS) % (2 * QUIT_SWEEP_NS)
-                let offset = std.num.min(phase, 2 * QUIT_SWEEP_NS - phase).to_f32() / QUIT_SWEEP_NS.to_f32()
+                let t = std.num.min(phase, 2 * QUIT_SWEEP_NS - phase).to_f32() / QUIT_SWEEP_NS.to_f32()
+                // Ease to a stop at either end of the track.
+                let offset = (width - segment) * (t * t * (3.0 - 2.0 * t))
                 let track = v.style(ui.Style { bg: .Some(rgb(TRACK)), corners: .Capsule })
-                let fill = v.style(ui.Style { bg: .Some(rgb(BLUE)), corners: .Capsule })
-                v.row("track", ui.Box { w: .Fixed(width), h: .Fixed(TEXT_GAP), style: track, gap: 0.0 }) { mut v =>
-                    v.spacer("lead", .Fixed(width * 0.75 * offset), .Fill)
-                    v.rect("segment", ui.Box { w: .Fixed(width * 0.25), h: .Fill, style: fill })
+                let fill = v.style(ui.Style { bg: .Some(rgb(ROSE)), corners: .Capsule })
+                v.row("track", ui.Box { w: .Fill, h: .Fixed(PROGRESS_H), style: track, gap: 0.0 }) { mut v =>
+                    v.spacer("lead", .Fixed(offset), .Fill)
+                    v.rect("segment", ui.Box { w: .Fixed(segment), h: .Fill, style: fill })
                 }
             }
         }

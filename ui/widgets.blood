@@ -287,7 +287,7 @@ priv fn progress_line(mut v: ui.View<Action>, r: Update, accent: u32) needs { Pa
             if !left.is_empty() { v.text("left", left, v.style(font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right))) }
         }
         let w = std.num.max(120.0, v.width() - INSPECTOR_CHART_W - INSPECTOR_ACTIONS_W - 2.0 - 2.0 * PANEL_INSET)
-        v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed(w), h: .Fixed(PROGRESS_H), style: track }) { mut v =>
             // A newly selected transfer starts at its own progress, never the previous transfer's.
             let target = pct.to_f32() / 100.0
             let value = if Palette.motion() { v.spring("progress-${r.key}", target, STANDARD_MOTION) } else { target }

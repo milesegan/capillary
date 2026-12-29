@@ -141,11 +141,19 @@ test "quit dialog delays feedback and respects Reduce Motion" {
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     let .Some(start) = scene.rect_of(segment) else { assert false; return }
-    s.quit_elapsed += QUIT_SWEEP_NS
+    let message = status.child("heading").child("message")
+    let .Some(title) = scene.rect_of(message.child("title")) else { assert false; return }
+    let .Some(detail) = scene.rect_of(message.child("detail")) else { assert false; return }
+    assert title.x == detail.x && detail.y >= title.y + title.h
+    s.quit_elapsed += QUIT_SWEEP_NS / 2
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(mid) = scene.rect_of(segment) else { assert false; return }
+    s.quit_elapsed += QUIT_SWEEP_NS / 2
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
     let .Some(end) = scene.rect_of(segment) else { assert false; return }
-    assert end.x > start.x && end.w == start.w
+    assert start.x < mid.x && mid.x < end.x && end.w == start.w
     s.reduce_motion = true
     scene.invalidate()
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)

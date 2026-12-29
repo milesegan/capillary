@@ -13,6 +13,7 @@ priv const TEXT_GAP: f32 = 4.0
 // Buttons, fields and segmented controls share one height so neighbors line up.
 priv const CONTROL_H: f32 = 28.0
 priv const BAR_H: f32 = 44.0
+priv const PROGRESS_H: f32 = 6.0
 priv const BADGE_H: f32 = 18.0
 // Line heights for 13 and 11 pt text.
 priv const LINE_H: f32 = 18.0

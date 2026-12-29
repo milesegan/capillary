@@ -122,6 +122,7 @@ priv fn lookup_peers(m: Magnet, max_queries: u64 = 32, enough: u64 = 12) -> Vec<
 
 priv fn discover(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr>
     needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } {
+    if TransferControl.stopped() { return [] }
     if host == "DHT" { return if m.complete { lookup_peers(m,32,100) } else { lookup_peers(m) } }
     if host.starts_with("http") { return web_announce(host, m, id, mut interval) ?? [] }
     let .Ok(addr) = try resolve(host) else { return [] }

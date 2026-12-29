@@ -538,12 +538,14 @@ priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: s
         s.rows[index].status = "Could not read metadata"
         return
     }
-    // Never reuse a worker key. Old messages and queued jobs may still be in flight.
-    s.serial += 1
-    s.rows[index].key = s.serial
     s.rows[index].stage = .Queued
     s.rows[index].status = "Queued"
     s.rows[index].rate = 0
+    // Validate late metadata as usual, but leave dispatch to restore on quit.
+    if jobs.is_closed() { return }
+    // Never reuse a worker key. Old messages and queued jobs may still be in flight.
+    s.serial += 1
+    s.rows[index].key = s.serial
     std.sync.Shared.with_mutex(live) { mut entries => entries.insert(s.serial, .Queued) }
     m.preview = m.info.is_empty() || s.rows[index].preview
     m.port = s.prefs.port.to_u16()
@@ -665,7 +667,7 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Event>, jobs: std.sync.C
             }
         }
     }
-    if changed && s.inspect && s.metadata.is_empty() { load_details(mut s) }
+    if changed && !s.quitting && s.inspect && s.metadata.is_empty() { load_details(mut s) }
     changed
 }
 
@@ -755,6 +757,9 @@ priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: 
         snapshot = channels.shutdown.recv() ?? Desktop { locked: true }
         channels.update_reqs.close()
         channels.update_events.close()
+        // Stop discovery, peer sessions and the listener together. A slow
+        // gateway must not hold up the signal to the other workers.
+        seeds.close()
         library.with { mut state => state.quitting = true }
         channels.jobs.close()
         std.sync.Shared.with_mutex(live) { mut entries => entries.clear() }
@@ -921,8 +926,11 @@ priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.Windo
             channels.shutdown.close()
             runner.set_idle_wait_ms(33)
             while !channels.finished.is_closed() && runner.open_count() > 0 {
-                s.quit_elapsed = std.sys.Clock.now() - started
-                runner.invalidate_all()
+                let elapsed = std.sys.Clock.now() - started
+                if elapsed >= QUIT_DELAY_NS && (s.quit_elapsed < QUIT_DELAY_NS || !s.reduce_motion) {
+                    s.quit_elapsed = elapsed
+                    runner.invalidate_all()
+                }
                 if !runner.next(mut s, desktop_window,
                     { _id, state, mut v => draw(state, mut v) },
                     { mut _state, move _action, mut _cmds => () }) { break }
@@ -1273,5 +1281,30 @@ test "window close and app quit keep pumping events until workers finish" {
                 assert runner.with_window(1, { mut sh => assert sh.post_event(ui.engine.EV_QUIT, mods, 0, 0) })
             }
         }
+    }
+}
+
+test "late metadata on quit stays queued for restore without dispatching a job" {
+    provide { std.sys.MemFs } {
+        let channels = DesktopChannels {}
+        defer release_desktop(move channels)
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let info = fixture_info(fixture_data(),false)
+        let row = Update { key: 1, stage: .Searching, token: "0123456789abcdef0123456789abcdef", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}" }
+        let s = Desktop { quitting: true, file: "list", serial: 1, rows: [move row] }
+        write_private(cache_path(s,s.rows[0].token),info)?
+        channels.jobs.close()
+        assert channels.updates.try_send(.Resolved { key: 1, name: "file", total: 100003 }).is_ok()
+        assert drain(mut s,channels.updates,channels.jobs,live)
+        assert s.rows[0].stage is .Queued && s.rows[0].name == "file"
+        assert std.sync.Shared.with_mutex(live) { mut entries => entries.is_empty() }
+        store_list(s)?
+        let restored = Desktop { file: s.file.clone() }
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        restore(mut restored,jobs,live)?
+        let .Ok(job) = jobs.try_recv() else { assert false; return }
+        assert job.magnet.info == info && !job.magnet.preview && jobs.try_recv().is_err()
     }
 }
