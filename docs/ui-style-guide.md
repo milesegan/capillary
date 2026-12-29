@@ -4,6 +4,14 @@ Keep the transfer list easy to scan while rates and progress change.
 
 Tokens and formatting live in [theme.blood](../ui/theme.blood), shared controls in [widgets.blood](../ui/widgets.blood). They define exact values, so this guide only says when to use what. Name any size or color used more than once, and update this guide when a shared convention changes.
 
+## Localization
+
+- Use the active `s.words` catalog for controls, accessibility text, menus and messages. Add required fields to [Strings](../locales/strings.blood) and supply them in [English](../locales/english.blood) and [German](../locales/german.blood). Keep fields required and construct each catalog in full.
+- For text with arguments, write a typed function in [messages.blood](../locales/messages.blood). Match every language explicitly and translate the whole message, including plural forms. Keep functions out of `Desktop` because it crosses a worker channel.
+- Use typed state for transfer details and errors. Keep control IDs, actions, paths, user content and protocol values independent of the display language. Search and the inspector share `status_text`.
+- Settings → Appearance selects the language. System uses the first supported macOS language at launch and falls back to English. Keep preference numbers stable. When adding a language, extend the language enum, system tag matching, preference mapping, selector and screenshot coverage together.
+- Review both languages at both window sizes in light and dark mode. German captures have a `de-` prefix.
+
 ## Spacing
 
 | Token | Use |

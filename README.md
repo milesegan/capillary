@@ -22,6 +22,10 @@ Requires a Mac with Apple Silicon (M1 or later) running macOS 26 or later. Capil
 - **Dig into the details (`⌘I`):** Open the Inspector at the bottom of the window to check speed history, individual file progress, peers, and per-transfer limits without losing your place.
 - **Safe and reliable:** Downloads resume where they left off after a pause or restart, and removing a transfer from the list never deletes files you have already finished downloading.
 
+## Language
+
+Capillary follows your preferred macOS language when English or German is available, with English as the fallback. Switch immediately in **Settings → Appearance → Language** (**Einstellungen → Darstellung → Sprache**).
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |

@@ -59,16 +59,16 @@ priv fn choose_files(mut s: Desktop, optional: bool) {
 
 priv fn stop_seeding(mut r: Update) {
     r.stage = .Complete
-    r.status = "Complete"
+    r.detail = .None
     r.upload = 0
 }
 
 priv fn start_seeding(mut s: Desktop, i: u64) needs { std.sys.Fs } {
-    if !s.rows[i].omitted.is_empty() { s.hint = "Only complete transfers can be seeded."; return }
-    let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = "Missing torrent metadata."; return }
-    if (try published(s.rows[i], m)).is_err() { s.hint = "Missing or invalid torrent metadata."; return }
+    if !s.rows[i].omitted.is_empty() { s.hint = s.words.incomplete_seed.clone(); return }
+    let .Ok(m) = try cached(s, s.rows[i]) else { s.hint = s.words.missing_metadata.clone(); return }
+    if (try published(s.rows[i], m)).is_err() { s.hint = s.words.invalid_metadata.clone(); return }
     s.rows[i].stage = .Seeding
-    s.rows[i].status = "Seeding"
+    s.rows[i].detail = .None
     s.rows[i].last_upload = 0
     s.rows[i].upload = 0
 }
@@ -121,6 +121,13 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             return
         },
         .Tab(index) => { s.tab = index; s.inspect = true; save_prefs(mut s); return },
+        .SetLanguage(index) => {
+            let before = chosen(s)
+            set_language(mut s, index)
+            if chosen(s) != before { load_details(mut s) }
+            save_prefs(mut s)
+            return
+        },
         .SettingsTab(index) => { s.settings_tab = index; return },
         .FilePriority { index, choice } => {
             choose_file(mut s,index,choice)
@@ -128,8 +135,8 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         },
         .SetCap { upload, rate } => {
             if upload { s.prefs.up = rate } else { s.prefs.down = rate }
-            let kind = if upload { "Upload" } else { "Download" }
-            notify(mut s, if rate == 0 { "$kind limit removed." } else { "$kind capped at ${rate_full(rate)}." })
+            let kind = if upload { s.words.upload.clone() } else { s.words.download.clone() }
+            notify(mut s, if rate == 0 { format_uncapped(s.words, kind) } else { format_capped(s.words, kind, rate_full(s.words, rate)) })
             save_prefs(mut s)
             return
         },
@@ -230,12 +237,12 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         .Add => {
             let source = s.input.trim()
             let .Ok(m) = try read_source(source) else {
-                toast(mut s, "Enter a magnet link or a valid .torrent file path.")
+                toast(mut s, s.words.invalid_source.clone())
                 return
             }
             let folder = if s.target.is_empty() { s.directory.clone() } else { s.target.trim() }
             if !folder.starts_with("/") || !directory_exists(folder) {
-                toast(mut s, "Choose an existing destination folder.")
+                toast(mut s, s.words.choose_destination.clone())
                 return
             }
             let reviewed = if s.overlay is .Review { draft, .. } { draft.clone() } else {
@@ -244,16 +251,16 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             }
             if !m.info.is_empty() && reviewed.link != m.uri {
                 s.overlay = .TorrentFile
-                toast(mut s, "Torrent file changed. Review files again.")
+                toast(mut s, s.words.torrent_changed.clone())
                 return
             }
             for r in s.rows {
                 if (try parse(r.link)) is .Ok(existing) && existing.hash == m.hash && destination(s, r) == folder {
-                    toast(mut s, "This transfer is already added for this folder.")
+                    toast(mut s, s.words.duplicate.clone())
                     return
                 }
             }
-            let .Ok(bytes) = try std.sys.Random.bytes(16) else { toast(mut s, "Could not create a transfer ID."); return }
+            let .Ok(bytes) = try std.sys.Random.bytes(16) else { toast(mut s, s.words.id_error.clone()); return }
             let hash = std.enc.hex_str(m.hash)
             let index = s.rows.len()
             let token = std.enc.hex_str(bytes)
@@ -263,7 +270,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
                 let path = cache_path(s, token)
                 if (try write_private(path, m.info)).is_err() || (!m.layers.is_empty() && (try write_private("$path.layers", m.layers)).is_err()) {
                     remove_cache_token(s, token)
-                    toast(mut s, "Could not save torrent metadata.")
+                    toast(mut s, s.words.metadata_error.clone())
                     return
                 }
                 row.source = source.clone()
@@ -354,8 +361,8 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         return
     }
     if op == "sched-toggle" {
-        if s.prefs.start == s.prefs.end { s.prefs.start = 21; s.prefs.end = 6; notify(mut s, "Scheduled cap enabled (21:00–06:00).") }
-        else { s.prefs.start = 0; s.prefs.end = 0; notify(mut s, "Scheduled cap disabled.") }
+        if s.prefs.start == s.prefs.end { s.prefs.start = 21; s.prefs.end = 6; notify(mut s, s.words.schedule_enabled.clone()) }
+        else { s.prefs.start = 0; s.prefs.end = 0; notify(mut s, s.words.schedule_disabled.clone()) }
         return
     }
     if op == "browse" {
@@ -374,22 +381,22 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         return
     }
     if op == "move" || op == "reveal" {
-        if s.selected.len() != 1 { s.hint = "Select one transfer."; return }
-        let .Some(i) = chosen(s) else { s.hint = "Select one finished transfer."; return }
+        if s.selected.len() != 1 { s.hint = s.words.select_one.clone(); return }
+        let .Some(i) = chosen(s) else { s.hint = s.words.select_finished.clone(); return }
         let r = s.rows[i].clone()
-        if !is_fetched(r) || !r.name.starts_with("/") { s.hint = "Finish the download first."; return }
+        if !is_fetched(r) || !r.name.starts_with("/") { s.hint = s.words.finish_first.clone(); return }
         if op == "reveal" { finder(r.name, true); return }
-        if is_seeding(r) { s.hint = "Stop seeding before moving files."; return }
+        if is_seeding(r) { s.hint = s.words.stop_first.clone(); return }
         let folder = choose(true)
         if folder.is_empty() { return }
         let path = std.path.join(folder, title(r))
         if call(call(Cocoa.cls(c"NSFileManager"), c"defaultManager"), c"moveItemAtPath:toPath:error:", ns(r.name), ns(path), 0) == 0 {
-            s.hint = "Could not move files. Check permissions and existing files."
+            s.hint = s.words.move_error.clone()
         } else { s.rows[i].name = move path; s.rows[i].destination = move folder }
         return
     }
     if op == "save" {
-        if !s.prefs.folder.starts_with("/") || !directory_exists(s.prefs.folder) { s.hint = "Choose an existing download folder."; return }
+        if !s.prefs.folder.starts_with("/") || !directory_exists(s.prefs.folder) { s.hint = s.words.choose_download.clone(); return }
         s.overlay = .None
         return
     }
@@ -400,11 +407,11 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     if op == "menu-bar" { s.prefs.menu_bar = !s.prefs.menu_bar; return }
     if op == "auto-update" { s.prefs.auto_update = !s.prefs.auto_update; return }
     if op == "check-update" {
-        if request_update(mut s.updater,.Check { manual: true }) { notify(mut s, "Checking for updates…") }
+        if request_update(mut s.updater,.Check { manual: true }) { notify(mut s, s.words.checking_updates.clone()) }
         return
     }
     if drafting(s) && (op == "about" || op == "open-update" || op == "new" || op == "settings") {
-        s.hint = "Finish or cancel this dialog first."
+        s.hint = s.words.finish_dialog.clone()
         return
     }
     if op == "about" { s.overlay = .About; return }
@@ -462,7 +469,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
     }
     if op == "new" { open_magnet(mut s,""); return }
     if op == "settings" { s.overlay = .Settings; return }
-    if s.selected.is_empty() { s.hint = "Select a transfer first."; return }
+    if s.selected.is_empty() { s.hint = s.words.select_first.clone(); return }
     if op == "first" || op == "last" {
         let waiting = std.sync.Shared.with_mutex(live) { mut entries =>
             let queued: Vec<u64> = []
@@ -475,7 +482,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
             for i in queued { let _ = entries.remove(s.rows[i].key) }
             queued
         }
-        if waiting.is_empty() { s.hint = "Select a queued transfer."; return }
+        if waiting.is_empty() { s.hint = s.words.select_queued.clone(); return }
         waiting.sort_by { a, b => s.rows[a].key.cmp(s.rows[b].key) }
         for selected in [op == "first", op == "last"] {
             for index in waiting {
@@ -494,7 +501,7 @@ priv fn command(mut s: Desktop, op: str, jobs: std.sync.Channel<Job>, live: std.
         let key = s.rows[i].key
         if op == "verify" && is_fetched(s.rows[i]) {
             let _ = jobs.try_send(Job { key: 0, cache: s.file.clone(), magnet: Magnet { hash: [], trackers: [] }, verify: .Some(s.rows[i].clone()) })
-            notify(mut s, "Verification queued.")
+            notify(mut s, s.words.verification_queued.clone())
         }
         if is_seeding(s.rows[i]) {
             if op == "toggle-seed" || op == "seed-stop" || op == "pause" { stop_seeding(mut s.rows[i]) }

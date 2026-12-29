@@ -9,7 +9,7 @@ priv const TREE_INDENT: f32 = TREE_CHEVRON_W + ICON_GAP
 priv fn file_tree(s: Desktop, r: Update, files: Vec<Member>, mut v: ui.View<Action>) needs { Palette } {
     if files.is_empty() {
         v.row("pending", ui.Box {}.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
-            v.text("wait", "Waiting for metadata…", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+            v.text("wait", s.words.waiting_metadata, v.style(font(13.0, ui.FACE_REGULAR, INK3)))
         }
         return
     }
@@ -30,7 +30,7 @@ priv fn file_tree(s: Desktop, r: Update, files: Vec<Member>, mut v: ui.View<Acti
                     v.text_box("name", chunks[j], .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
                 }
                 v.on_click(.Command("folder:$folder"))
-                v.describe(if closed { 0 } else { ui.EXPANDED }, if closed { "${chunks[j]}, collapsed" } else { chunks[j] })
+                v.describe(if closed { 0 } else { ui.EXPANDED }, if closed { format_collapsed(s.words, chunks[j]) } else { chunks[j].clone() })
             }
             if s.collapsed.contains(folder) { break true }
         } else { false }
@@ -51,13 +51,13 @@ priv fn file_tree(s: Desktop, r: Update, files: Vec<Member>, mut v: ui.View<Acti
                     segmented_control(mut v, "priority", 3, style) { j =>
                         let choice = if j == 0 { FileChoice.Normal } else if j == 1 { FileChoice.High } else { FileChoice.Skip }
                         Segment {
-                            label: if j == 0 { "Normal" } else if j == 1 { "High" } else { "Skip" },
+                            label: if j == 0 { s.words.normal.clone() } else if j == 1 { s.words.high.clone() } else { s.words.skip.clone() },
                             selected: if j == 0 { !high && !skipped } else if j == 1 { high } else { skipped },
                             action: .FilePriority { index: i, choice }
                         }
                     }
                 } else {
-                    let p_lbl = if skipped { "Skip" } else if high { "High" } else { "Normal" }
+                    let p_lbl = if skipped { s.words.skip.clone() } else if high { s.words.high.clone() } else { s.words.normal.clone() }
                     let p_st = v.style(ui.Style {
                         text_align: .Some(.Center), radius: RADIUS_INNER, pad: ui.Insets.xy(6.0, 0.0),
                         bg: .Some(rgb(p_bg)), hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG)),
@@ -66,7 +66,7 @@ priv fn file_tree(s: Desktop, r: Update, files: Vec<Member>, mut v: ui.View<Acti
                     v.button_box("file:$i", p_lbl, .Fixed(62.0), .Fixed(22.0), p_st, .FilePriority { index: i, choice: .Cycle })
                 }
             }
-            v.text_box("size", amount(item.length), .Fixed(80.0), .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
+            v.text_box("size", amount(s.words, item.length), .Fixed(80.0), .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK3, .Right)))
             let pct = if item.length == 0 || is_fetched(r) { 100 } else { completed * 100 / item.length }
             if r.key != 0 { v.text_box("pct", if skipped { "—" } else { "$pct%" }, .Fixed(46.0), .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_MEDIUM, if skipped { INK4 } else if pct == 100 { INK3 } else { INK1 }, .Right))) }
         }
@@ -74,9 +74,9 @@ priv fn file_tree(s: Desktop, r: Update, files: Vec<Member>, mut v: ui.View<Acti
 }
 
 // Transfers with skipped files can't be seeded, so the button may be disabled.
-priv fn seed_btn(mut v: ui.View<Action>, key: str, seeding: bool, w: ui.Sizing, enabled: bool) needs { Palette } {
+priv fn seed_btn(s: Desktop, mut v: ui.View<Action>, key: str, seeding: bool, w: ui.Sizing, enabled: bool) needs { Palette } {
     let start = enabled && !seeding
-    pill_btn(mut v, key, seed_label(if seeding { "seed-stop" } else { "seed-start" }), w, CONTROL_H, if start { GREEN_SOFT } else { SURFACE }, if start { GREEN } else { INK1 }, 0, .Command("toggle-seed"), enabled)
+    pill_btn(mut v, key, seed_label(s, if seeding { "seed-stop" } else { "seed-start" }), w, CONTROL_H, if start { GREEN_SOFT } else { SURFACE }, if start { GREEN } else { INK1 }, 0, .Command("toggle-seed"), enabled)
 }
 
 priv const DECK_HEAD_H: f32 = 42.0
@@ -103,13 +103,13 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
     let can = abilities(s)
     let panel_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     let head_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
-    let tabs: Vec<str> = ["Overview", "Files", "Peers", "Trackers", "Limits"]
+    let tabs: Vec<str> = [s.words.overview.clone(), s.words.files.clone(), s.words.peers.clone(), s.words.trackers.clone(), s.words.limits.clone()]
 
     rule(mut v, "deck-top", BORDER_STRONG)
     v.col("deck", ui.Box { h: .Fixed(deck_h), min_h: deck_h, style: panel_st, gap: 0.0 }) { mut v =>
         // Deck header bar
         v.row("deck-head", ui.Box { h: .Fixed(DECK_HEAD_H), align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
-            let heading = if multi { "${s.selected.len()} transfers selected" } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
+            let heading = if multi { format_selected_count(s.words, s.selected.len()) } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
             v.text_box("dk-title", heading, .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
 
             if !multi {
@@ -119,7 +119,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
             }
 
             if multi {
-                v.text("dk-tag", "Selection summary", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                v.text("dk-tag", s.words.selection_summary, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
             } else if v.width() >= WIDE_W && sel is .Some(i) {
                 if (try parse(s.rows[i].link)) is .Ok(m) {
                     let h = std.enc.hex_str(m.hash)
@@ -127,7 +127,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                     v.text("dk-hash", short_h, v.style(font_mono(11.0, INK3)))
                 }
             }
-            pill_btn(mut v, "dk-exp", if s.deck_expanded { "Collapse" } else { "Expand" }, .Fixed(76.0), CONTROL_H, SURFACE, INK2, 0, .Command("expand-deck"))
+            pill_btn(mut v, "dk-exp", if s.deck_expanded { s.words.collapse.clone() } else { s.words.expand.clone() }, .Fixed(76.0), CONTROL_H, SURFACE, INK2, 0, .Command("expand-deck"))
         }
         rule(mut v, "deck-hrule", BORDER)
 
@@ -148,15 +148,15 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
             }
             v.row("deck-multi", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 v.col("m-left", ui.Box { w: .Fixed(INSPECTOR_CHART_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("ml-h", "Totals", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
-                    kv_row(mut v, "ms-b", "Combined", "${amount(total_done)} / ${amount(total_size)}", INK1, false)
-                    kv_row(mut v, "ms-d", "Download", rate_full(total_down), if total_down > 0 { ROSE } else { INK2 }, false)
-                    kv_row(mut v, "ms-r", "Upload", rate_full(total_up), if total_up > 0 { GREEN } else { INK2 }, false)
-                    kv_row(mut v, "ms-u", "Uploaded", amount(total_sent), INK1, false)
+                    v.text("ml-h", s.words.totals, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    kv_row(mut v, "ms-b", s.words.combined, "${amount(s.words, total_done)} / ${amount(s.words, total_size)}", INK1, false)
+                    kv_row(mut v, "ms-d", s.words.download, rate_full(s.words, total_down), if total_down > 0 { ROSE } else { INK2 }, false)
+                    kv_row(mut v, "ms-r", s.words.upload, rate_full(s.words, total_up), if total_up > 0 { GREEN } else { INK2 }, false)
+                    kv_row(mut v, "ms-u", s.words.uploaded, amount(s.words, total_sent), INK1, false)
                 }
                 vrule(mut v, "ms-v1", .Fill)
                 v.scroll("m-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("mm-h", "Selected", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.text("mm-h", s.words.selected, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     for i in 0..s.rows.len() {
                         if s.selected.contains(s.rows[i].token) {
                             v.text_box("mi$i", title(s.rows[i]), .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_REGULAR, INK2)))
@@ -165,15 +165,15 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                 }
                 vrule(mut v, "ms-v2", .Fill)
                 v.col("m-right", ui.Box { w: .Fixed(INSPECTOR_ACTIONS_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("mr-h", "Actions", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.text("mr-h", s.words.actions, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     v.row("mr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "ma-start", "Resume", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("start"), can.resume)
-                        pill_btn(mut v, "ma-pause", "Pause", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("pause"), can.pause)
+                        pill_btn(mut v, "ma-start", s.words.resume, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("start"), can.resume)
+                        pill_btn(mut v, "ma-pause", s.words.pause, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("pause"), can.pause)
                     }
                     let seed_op = seed_command(s)
                     v.row("mr-2", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "ma-seed", seed_label(seed_op), .Fill, CONTROL_H, SURFACE, INK1, 0, .Command(seed_op.clone()), !seed_op.is_empty())
-                        pill_btn(mut v, "ma-rem", "Remove…", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("remove"))
+                        pill_btn(mut v, "ma-seed", seed_label(s, seed_op), .Fill, CONTROL_H, SURFACE, INK1, 0, .Command(seed_op.clone()), !seed_op.is_empty())
+                        pill_btn(mut v, "ma-rem", s.words.remove_dialog, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("remove"))
                     }
                 }
             }
@@ -189,8 +189,8 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
             v.row("deck-single", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 // Left Pane: Live Canvas Trace + Piece Map
                 v.col("dk-left", ui.Box { w: .Fixed(INSPECTOR_CHART_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    if both || !is_seeding(r) { rate_row(mut v, "dl-head", "Download", r.history, r.rate, accent) }
-                    if both || is_seeding(r) { rate_row(mut v, "ul-head", "Upload", r.upload_history, r.upload, GREEN) }
+                    if both || !is_seeding(r) { rate_row(s, mut v, "dl-head", s.words.download, r.history, r.rate, accent) }
+                    if both || is_seeding(r) { rate_row(s, mut v, "ul-head", s.words.upload, r.upload_history, r.upload, GREEN) }
                     // Uploads are often a small fraction of downloads, so each line has its own scale.
                     v.stack("deck-spark", ui.Box { w: .Fixed(chart_w), h: .Fixed(chart_h) }) { mut v =>
                         if both || !is_seeding(r) { single_sparkline(mut v, "down", r.history, chart_w, chart_h, accent) }
@@ -203,15 +203,15 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                 // Center Pane: Tabbed Details
                 v.scroll("dk-mid", ui.Box { w: .Fill, h: .Fill, gap: ITEM_GAP }.with_pad_xy(if s.tab == 1 { PANEL_INSET - ITEM_GAP } else { PANEL_INSET }, PANEL_INSET)) { mut v =>
                     if s.tab == 0 {
-                        progress_line(mut v, r, accent)
-                        kv_row(mut v, "ov-st", "Status", r.status, if is_failed(r) || stalled { AMBER } else { INK1 }, false)
-                        kv_row(mut v, "ov-up", "Uploaded", "${amount(r.sent)} · Ratio ${ratio_text(r.sent, r.done)} · Added ${age_label(r.added, s.now_sec)}", INK2, false)
-                        kv_row(mut v, "ov-tr", "Tracker", if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
-                        kv_row(mut v, "ov-pt", "Path", r.name, INK2, true)
+                        progress_line(s, mut v, r, accent)
+                        kv_row(mut v, "ov-st", s.words.status, status_text(s.words, r), if is_failed(r) || stalled { AMBER } else { INK1 }, false)
+                        kv_row(mut v, "ov-up", s.words.uploaded, format_upload_details(s.words, amount(s.words, r.sent), ratio_text(s.words, r.sent, r.done), age_label(s.words, r.added, s.now_sec)), INK2, false)
+                        kv_row(mut v, "ov-tr", s.words.tracker, if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
+                        kv_row(mut v, "ov-pt", s.words.path, r.name, INK2, true)
                     } else if s.tab == 1 {
                         file_tree(s, r, s.metadata, mut v)
                     } else if s.tab == 2 {
-                        v.text("pr-h", "${r.peers} connected · ${r.endpoints.len()} discovered", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        v.text("pr-h", format_connections(s.words, r.peers, r.endpoints.len()), v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         if !is_paused(r) {
                             for j in 0..r.connected.len() {
                                 v.row_ix(j, ui.Box { align: .Center }) { mut v =>
@@ -226,30 +226,29 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                             v.text("disc$j", r.endpoints[j], v.style(font_mono(11.0, INK3)))
                         }
                         if r.connected.is_empty() && r.endpoints.is_empty() {
-                            v.text("no-p", "No peers found yet.", v.style(font(13.0, ui.FACE_REGULAR, INK3)))
+                            v.text("no-p", s.words.no_peers, v.style(font(13.0, ui.FACE_REGULAR, INK3)))
                         }
                     } else if s.tab == 3 {
-                        v.text("tr-h", "Trackers", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        v.text("tr-h", s.words.trackers, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         if (try parse(r.link)) is .Ok(m) {
                             if m.trackers.is_empty() {
-                                kv_row(mut v, "tr-dht", "Discovery", if s.prefs.dht { "DHT enabled" } else { "DHT disabled" }, INK2, false)
+                                kv_row(mut v, "tr-dht", s.words.discovery, if s.prefs.dht { s.words.dht_enabled.clone() } else { s.words.dht_disabled.clone() }, INK2, false)
                             }
                             for j in 0..m.trackers.len() {
                                 let host = m.trackers[j]
-                                kv_row(mut v, "tr-$j", "Tracker ${j + 1}", host, INK1, true)
+                                kv_row(mut v, "tr-$j", "${s.words.tracker} ${j + 1}", host, INK1, true)
                                 if host == r.tracker {
-                                    let peer_word = if r.endpoints.len() == 1 { "peer" } else { "peers" }
-                                    kv_row(mut v, "tr-a$j", "Announce", "${r.endpoints.len()} $peer_word · interval ${r.interval}s", INK3, false)
+                                    kv_row(mut v, "tr-a$j", s.words.announce, format_announce_detail(s.words, r.endpoints.len(), r.interval), INK3, false)
                                 }
                             }
                         }
                     } else {
-                        v.text("lm-h", "Limits for this transfer. 0 uses the global setting.", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
-                        setting(mut v, "Download limit (KiB/s)", "row_down", "${r.down_limit}")
-                        setting(mut v, "Upload limit (KiB/s)", "row_up", "${r.up_limit}")
-                        setting(mut v, "Seed ratio limit (%)", "row_ratio", "${r.ratio}")
+                        v.text("lm-h", s.words.transfer_limits_help, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                        setting(mut v, s.words.down_kib, "row_down", "${r.down_limit}")
+                        setting(mut v, s.words.up_kib, "row_up", "${r.up_limit}")
+                        setting(mut v, s.words.seed_ratio_limit, "row_ratio", "${r.ratio}")
                         if is_fetched(r) {
-                            seed_btn(mut v, "toggle-seed", is_seeding(r), .Hug, !seed_command(s).is_empty())
+                            seed_btn(s, mut v, "toggle-seed", is_seeding(r), .Hug, !seed_command(s).is_empty())
                         }
                     }
                 }
@@ -258,24 +257,24 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
 
                 // Right Pane: Quick Actions
                 v.col("dk-right", ui.Box { w: .Fixed(INSPECTOR_ACTIONS_W), h: .Fill, gap: ITEM_GAP }.with_pad_all(PANEL_INSET)) { mut v =>
-                    v.text("dr-h", "Actions", v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                    v.text("dr-h", s.words.actions, v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                     v.row("dr-1", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "a-find", "Reveal", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("reveal"), can.reveal)
-                        pill_btn(mut v, "a-ver", "Verify", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("verify"), can.verify)
+                        pill_btn(mut v, "a-find", s.words.reveal, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("reveal"), can.reveal)
+                        pill_btn(mut v, "a-ver", s.words.verify, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("verify"), can.verify)
                     }
                     v.row("dr-2", ui.Box { gap: ITEM_GAP }) { mut v =>
-                        pill_btn(mut v, "a-qf", "Queue ↑", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("first"), can.queue)
-                        pill_btn(mut v, "a-mv", "Move…", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("move"), can.relocate)
+                        pill_btn(mut v, "a-qf", s.words.queue, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("first"), can.queue)
+                        pill_btn(mut v, "a-mv", s.words.move_dialog, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("move"), can.relocate)
                     }
                     v.spacer("dr-sp", .Fixed(1.0), .Fill)
                     v.row("dr-3", ui.Box { gap: ITEM_GAP }) { mut v =>
                         if is_fetched(r) {
-                            seed_btn(mut v, "a-sd", is_seeding(r), .Fill, !seed_command(s).is_empty())
+                            seed_btn(s, mut v, "a-sd", is_seeding(r), .Fill, !seed_command(s).is_empty())
                         } else {
                             let res = is_paused(r) || is_failed(r)
-                            pill_btn(mut v, "a-pp", if res { "Resume" } else { "Pause" }, .Fill, CONTROL_H, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
+                            pill_btn(mut v, "a-pp", if res { s.words.resume.clone() } else { s.words.pause.clone() }, .Fill, CONTROL_H, SURFACE, INK1, 0, if res { .Resume(r.key) } else { .Pause(r.key) })
                         }
-                        pill_btn(mut v, "a-rm", "Remove…", .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("remove"))
+                        pill_btn(mut v, "a-rm", s.words.remove_dialog, .Fill, CONTROL_H, SURFACE, INK1, 0, .Command("remove"))
                     }
                 }
             }
@@ -283,13 +282,13 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
     }
 }
 
-priv fn rate_row(mut v: ui.View<Action>, key: str, label: str, samples: [u64], live: u64, color: u32) needs { Palette } {
+priv fn rate_row(s: Desktop, mut v: ui.View<Action>, key: str, label: str, samples: [u64], live: u64, color: u32) needs { Palette } {
     let peak: u64 = 0
     for sample in samples { peak = std.num.max(peak, sample) }
     v.row(key, ui.Box { h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        v.text("lbl", "$label · Peak ${rate_full(peak)}", v.style(font_tnum(11.0, ui.FACE_MEDIUM, INK3, .Left)))
+        v.text("lbl", format_peak(s.words, label, rate_full(s.words, peak)), v.style(font_tnum(11.0, ui.FACE_MEDIUM, INK3, .Left)))
         space(mut v)
-        v.text("val", rate_full(live), v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, if live > 0 { color } else { INK2 }, .Right)))
+        v.text("val", rate_full(s.words, live), v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, if live > 0 { color } else { INK2 }, .Right)))
     }
 }
 

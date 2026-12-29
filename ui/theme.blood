@@ -178,7 +178,7 @@ priv fn icon(mut v: ui.View<Action>, symbol: str, size: f32, color: u32) needs {
     v.decorative()
 }
 
-priv fn amount(n: u64) -> str {
+priv fn amount(words: Strings, n: u64) -> str {
     if n < 1024 { return "$n B" }
     if n >= 1073741824 {
         let whole = n / 1073741824
@@ -186,36 +186,36 @@ priv fn amount(n: u64) -> str {
         if whole >= 100 { return "${(n + 536870912) / 1073741824} GiB" }
         if whole >= 10 {
             let tenths = (n * 10 + 536870912) / 1073741824
-            return "${tenths / 10}.${tenths % 10} GiB"
+            return "${tenths / 10}${words.decimal}${tenths % 10} GiB"
         }
-        return "${n / 1073741824}.${hundredths / 10}${hundredths % 10} GiB"
+        return "${n / 1073741824}${words.decimal}${hundredths / 10}${hundredths % 10} GiB"
     }
     if n < 1048576 { return "${n / 1024} KiB" }
     let tenths = n * 10 / 1048576
-    "${tenths / 10}.${tenths % 10} MiB"
+    "${tenths / 10}${words.decimal}${tenths % 10} MiB"
 }
 
-priv fn rate_short(kib: u64) -> str {
+priv fn rate_short(words: Strings, kib: u64) -> str {
     if kib == 0 { return "—" }
     if kib >= 1024 {
         let tenths = kib * 10 / 1024
-        return "${tenths / 10}.${tenths % 10} M/s"
+        return "${tenths / 10}${words.decimal}${tenths % 10} M/s"
     }
     "$kib K/s"
 }
 
-priv fn rate_full(kib: u64) -> str {
+priv fn rate_full(words: Strings, kib: u64) -> str {
     if kib == 0 { return "0 B/s" }
     if kib >= 1024 {
         let tenths = kib * 10 / 1024
-        return "${tenths / 10}.${tenths % 10} MiB/s"
+        return "${tenths / 10}${words.decimal}${tenths % 10} MiB/s"
     }
     "$kib KiB/s"
 }
 
-priv fn ratio_text(sent: u64, done: u64) -> str {
+priv fn ratio_text(words: Strings, sent: u64, done: u64) -> str {
     let r = sent * 100 / std.num.max(1, done)
-    "${r / 100}.${r / 10 % 10}${r % 10}"
+    "${r / 100}${words.decimal}${r / 10 % 10}${r % 10}"
 }
 
 test "font_tnum keeps macOS face slots valid so layout never under-measures semibold/medium" {

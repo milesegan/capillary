@@ -312,7 +312,7 @@ priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seed
             let result: Option<()> = try serve_library(lib,seeds,port,gateway)
             if result.is_some() { reported = 0 } else if reported != port {
                 reported = port
-                let _ = updates.try_send(.Notice { text: "Could not listen on TCP port $port.", failed: true })
+                let _ = updates.try_send(.ListenFailed { port })
             }
         }
         std.tasks.sleep(std.time.Duration { ns: 500000000 }) catch { std.tasks.Cancelled { .. } => return }

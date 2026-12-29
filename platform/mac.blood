@@ -263,7 +263,16 @@ test "a binary run without its bundle is still named Capillary" {
     }
 }
 
-priv fn setup_mac() -> u64 needs { Cocoa } {
+priv fn preferred_language() -> Language needs { Cocoa } {
+    let languages = call(Cocoa.cls(c"NSLocale"), c"preferredLanguages")
+    for i in 0..call(languages, c"count") {
+        let tag = string_value(call(languages, c"objectAtIndex:", i))
+        if supported_language(tag) is .Some(language) { return language }
+    }
+    .English
+}
+
+priv fn setup_mac(s: Desktop) -> u64 needs { Cocoa } {
     let app = app_object()
     let window = call(app,c"mainWindow")
     let _ = call(window, c"setMovable:", 0)
@@ -275,25 +284,41 @@ priv fn setup_mac() -> u64 needs { Cocoa } {
     let _ = call(view,c"registerForDraggedTypes:",types)
     let bar = call(app,c"mainMenu")
     let own = call(call(bar,c"itemAtIndex:",0),c"submenu")
-    let about = call(own,c"insertItemWithTitle:action:keyEquivalent:atIndex:",ns("About Capillary"),0,ns(""),0)
+    let about = call(own,c"insertItemWithTitle:action:keyEquivalent:atIndex:",ns(s.words.about),0,ns(""),0)
     route_item(about,"about")
     let _ = call(own,c"insertItem:atIndex:",call(Cocoa.cls(c"NSMenuItem"),c"separatorItem"),1)
-    let top = call(bar,c"insertItemWithTitle:action:keyEquivalent:atIndex:",ns("Transfers"),0,ns(""),1)
-    let menu = call(call(Cocoa.cls(c"NSMenu"),c"alloc"),c"initWithTitle:",ns("Transfers"))
-    menu_item(menu,"Add Magnet…","new","n")
-    menu_item(menu,"Open Torrent…","open","o")
-    menu_item(menu,"Resume","start","")
-    menu_item(menu,"Pause","pause","")
-    menu_item(menu,"Toggle Inspector","inspect","i")
-    menu_item(menu,"Reveal in Finder","reveal","r")
-    menu_item(menu,"Check for Updates…","check-update","")
-    menu_item(menu,"Settings…","settings",",")
+    let top = call(bar,c"insertItemWithTitle:action:keyEquivalent:atIndex:",ns(s.words.transfers),0,ns(""),1)
+    let menu = transfer_menu(s.words)
     let _ = call(top,c"setSubmenu:",menu)
     let system = call(Cocoa.cls(c"NSStatusBar"),c"systemStatusBar")
     let status = Cocoa.floating(system,Cocoa.sel(c"statusItemWithLength:"),-1.0)
     let _ = call(status,c"retain")
-    let _ = call(status,c"setMenu:",call(menu,c"copy"))
+    let _ = call(status,c"setMenu:",call(call(menu, c"copy"), c"autorelease"))
     status
+}
+
+priv fn translate_menus(s: Desktop, item: u64) needs { Cocoa } {
+    let bar = call(app_object(), c"mainMenu")
+    let own = call(call(bar, c"itemAtIndex:", 0), c"submenu")
+    let _ = call(call(own, c"itemAtIndex:", 0), c"setTitle:", ns(s.words.about))
+    let top = call(bar, c"itemAtIndex:", 1)
+    let _ = call(top, c"setTitle:", ns(s.words.transfers))
+    let menu = transfer_menu(s.words)
+    let _ = call(top, c"setSubmenu:", menu)
+    let _ = call(item, c"setMenu:", call(call(menu, c"copy"), c"autorelease"))
+}
+
+priv fn transfer_menu(w: Strings) -> u64 needs { Cocoa } {
+    let menu = call(call(Cocoa.cls(c"NSMenu"), c"alloc"), c"initWithTitle:", ns(w.transfers))
+    menu_item(menu,w.add_magnet_dialog,"new","n")
+    menu_item(menu,w.open_torrent_dialog,"open","o")
+    menu_item(menu,w.resume,"start","")
+    menu_item(menu,w.pause,"pause","")
+    menu_item(menu,w.toggle_inspector,"inspect","i")
+    menu_item(menu,w.reveal_finder,"reveal","r")
+    menu_item(menu,w.check_updates,"check-update","")
+    menu_item(menu,w.settings_dialog,"settings",",")
+    call(menu, c"autorelease")
 }
 
 priv fn show_status_item(item: u64, visible: bool) needs { Cocoa } {
@@ -321,11 +346,11 @@ priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
     let title = if down + up == 0 {
         "CP"
     } else if down > 0 && up > 0 {
-        "↓${rate_short(down)} ↑${rate_short(up)}"
+        "↓${rate_short(s.words, down)} ↑${rate_short(s.words, up)}"
     } else if down > 0 {
-        "↓${rate_short(down)}"
+        "↓${rate_short(s.words, down)}"
     } else {
-        "↑${rate_short(up)}"
+        "↑${rate_short(s.words, up)}"
     }
     let _ = call(call(item,c"button"),c"setTitle:",ns(title))
     let badge = if total == 0 { 0 } else { ns("${done*100/total}%") }
@@ -335,9 +360,9 @@ priv fn update_mac(mut s: Desktop, item: u64) needs { Cocoa } {
     s.free = call(call(stats,c"objectForKey:",ns("NSFileSystemFreeSize")),c"unsignedLongLongValue")
 }
 
-priv fn notify_complete(name: str) needs { Cocoa } {
+priv fn notify_complete(s: Desktop, name: str) needs { Cocoa } {
     let note = call(Cocoa.cls(c"NSUserNotification"),c"new")
-    let _ = call(note,c"setTitle:",ns("Transfer Complete"))
+    let _ = call(note,c"setTitle:",ns(s.words.notification))
     let _ = call(note,c"setInformativeText:",ns(name))
     let _ = call(call(Cocoa.cls(c"NSUserNotificationCenter"),c"defaultUserNotificationCenter"),c"deliverNotification:",note)
     let _ = call(note,c"release")

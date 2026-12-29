@@ -1,0 +1,335 @@
+namespace capillary
+
+priv struct Strings {
+    bandwidth_limits: str
+    cap: str
+    updating: str
+    add_magnet_dialog: str
+    open_dialog: str
+    settings: str
+    toggle_inspector: str
+    resume: str
+    pause: str
+    verify: str
+    remove_dialog: str
+    clear: str
+    all: str
+    active: str
+    down: str
+    seed: str
+    paused: str
+    done: str
+    errors: str
+    downloading: str
+    seeding: str
+    all_trackers: str
+    tracker_filter: str
+    search_transfers: str
+    clear_search: str
+    transfer_column: str
+    progress_column: str
+    size_column: str
+    down_column: str
+    up_column: str
+    ratio_column: str
+    peers_column: str
+    eta_column: str
+    added_column: str
+    tracker_column: str
+    optional_columns: str
+    stop_seeding: str
+    error: str
+    stalled: str
+    empty_title: str
+    empty_help: str
+    open_torrent_dialog: str
+    no_results: str
+    no_results_help: str
+    clear_filters: str
+    dht_on: str
+    dht_off: str
+    general: str
+    bandwidth: str
+    network: str
+    appearance: str
+    default_folder: str
+    download_folder: str
+    choose: str
+    auto_seed: str
+    auto_seed_help: str
+    completion_notifications: str
+    notification_help: str
+    auto_update: str
+    auto_update_help: str
+    seed_ratio_limit: str
+    idle_limit: str
+    checking_releases: str
+    current: str
+    signed_updates: str
+    restarting: str
+    view_update: str
+    checking: str
+    installing: str
+    check_now: str
+    simultaneous: str
+    schedule_start: str
+    schedule_end: str
+    scheduled_download: str
+    scheduled_upload: str
+    dht_discovery: str
+    dht_help: str
+    require_mse: str
+    mse_help: str
+    port: str
+    listening_port: str
+    router: str
+    router_help: str
+    theme: str
+    dark: str
+    light: str
+    system: str
+    density: str
+    compact: str
+    standard: str
+    menu_bar: str
+    menu_bar_help: str
+    column_tip: str
+    close: str
+    release_help: str
+    later: str
+    install_restart: str
+    remove_many_help: str
+    remove_one_help: str
+    cancel: str
+    remove: str
+    review_files: str
+    select_all: str
+    skip_optional: str
+    save_to: str
+    start_download: str
+    add_magnet: str
+    open_torrent: str
+    magnet_link: str
+    torrent_path: str
+    choose_first: str
+    add_transfer: str
+    quitting: str
+    quitting_help: str
+    unlimited: str
+    limits_heading: str
+    global_cap: str
+    download_limit: str
+    upload_limit: str
+    scheduled_cap: str
+    off: str
+    columns: str
+    added_date: str
+    tracker_host: str
+    queue_front: str
+    queue_back: str
+    reveal_finder: str
+    move_files: str
+    verify_files: str
+    waiting_metadata: str
+    normal: str
+    high: str
+    skip: str
+    overview: str
+    files: str
+    peers: str
+    trackers: str
+    limits: str
+    selection_summary: str
+    collapse: str
+    expand: str
+    totals: str
+    combined: str
+    download: str
+    upload: str
+    uploaded: str
+    selected: str
+    actions: str
+    status: str
+    tracker: str
+    path: str
+    no_peers: str
+    discovery: str
+    dht_enabled: str
+    dht_disabled: str
+    announce: str
+    transfer_limits_help: str
+    reveal: str
+    queue: str
+    move_dialog: str
+    start_seeding: str
+    complete: str
+    incomplete_seed: str
+    missing_metadata: str
+    invalid_metadata: str
+    invalid_source: str
+    choose_destination: str
+    torrent_changed: str
+    duplicate: str
+    id_error: str
+    metadata_error: str
+    schedule_enabled: str
+    schedule_disabled: str
+    select_one: str
+    select_finished: str
+    finish_first: str
+    stop_first: str
+    move_error: str
+    choose_download: str
+    checking_updates: str
+    finish_dialog: str
+    select_first: str
+    select_queued: str
+    verification_queued: str
+    queued: str
+    waiting_seed: str
+    choose_resume: str
+    invalid_magnet: str
+    read_error: str
+    delete_error: str
+    pausing: str
+    canceling: str
+    quit_old: str
+    migrate: str
+    list_error: str
+    save_error: str
+    prefs_error: str
+    network_error: str
+    rate_error: str
+    archive_missing: str
+    sums_missing: str
+    checksum_error: str
+    bad_archive: str
+    too_large: str
+    replace_error: str
+    require_app: str
+    check_updates: str
+    settings_dialog: str
+    language: str
+    down_kib: str
+    up_kib: str
+    schedule_help: str
+    license_intro: str
+    acknowledgements: str
+    credits_intro: str
+    about: str
+    transfers: str
+    notification: str
+    io_error: str
+    checking_files: str
+    finding: str
+    connecting: str
+    saving: str
+    save_failed: str
+    disk_error: str
+    no_seed: str
+    timeout: str
+    now_label: str
+    day_unit: str
+    week_unit: str
+    decimal: str
+    require_write: str
+    locale: Language
+}
+
+@derive(Copy, Eq)
+priv enum Language { English, German }
+
+priv fn supported_language(tag: str) -> Option<Language> {
+    let code = std.text.ascii_lower_str(tag).replace("_", "-")
+    if code == "de" || code.starts_with("de-") { return .Some(.German) }
+    if code == "en" || code.starts_with("en-") { return .Some(.English) }
+    .None
+}
+
+priv fn strings_for(language: Language) -> Strings {
+    match language {
+        .English => english()
+        .German => german()
+    }
+}
+
+// Preference indices are stored on disk. Zero follows the system.
+priv fn set_language(mut s: Desktop, index: u64) {
+    s.prefs.language = if index <= 2 { index } else { 0 }
+    let language: Language = match s.prefs.language {
+        1 => .English
+        2 => .German
+        _ => s.system_language
+    }
+    if language == s.words.locale { return }
+    s.words = strings_for(language)
+    if s.toast_until > 0 {
+        s.hint = ""
+        s.confirmation = ""
+        s.toast_until = 0
+    }
+    // A translated status can stop matching the search. Never leave actions
+    // targeting hidden rows, and preserve the order of the remaining selection.
+    if !s.query.is_empty() && !s.selected.is_empty() {
+        let shown = Set.new<str>()
+        for i in visible(s) { let _ = shown.insert(s.rows[i].token.clone()) }
+        let keep: Vec<str> = []
+        for token in s.selected {
+            if shown.contains(token) { keep.push(token.clone()) }
+        }
+        if !shown.contains(s.anchor) { s.anchor = "" }
+        s.selected = move keep
+    }
+}
+
+test "system language and manual overrides select complete catalogs" {
+    assert supported_language("de-AT") is .Some(.German)
+    assert supported_language("DE_CH") is .Some(.German)
+    assert supported_language("en-GB") is .Some(.English)
+    assert supported_language("fr") is .None
+    let s = Desktop { system_language: .German }
+    set_language(mut s, 0)
+    assert s.words.settings == "Einstellungen"
+    assert format_remove_title(s.words, 1) == "Transfer entfernen?"
+    assert format_remove_title(s.words, 2) == "2 Transfers entfernen?"
+    assert rate_full(s.words, 1536) == "1,5 MiB/s"
+    assert amount(s.words, 1572864) == "1,5 MiB"
+    assert ratio_text(s.words, 1, 2) == "0,50"
+    set_language(mut s, 1)
+    assert format_remove_title(s.words, 1) == "Remove transfer?"
+    assert format_remove_title(s.words, 2) == "Remove 2 transfers?"
+    assert rate_full(s.words, 1536) == "1.5 MiB/s"
+    set_language(mut s, 99)
+    assert s.prefs.language == 0 && s.words.locale == .German
+}
+
+test "existing transfers and search follow language changes without altering saved descriptions" {
+    let s = Desktop { rows: [
+        Update { key: 1, stage: .Downloading, member_count: 2 },
+        Update { key: 2, stage: .Failed, detail: .Delete },
+        Update { key: 3, stage: .Paused, name: "Straße" }
+    ] }
+    set_language(mut s, 2)
+    assert status_text(s.words, s.rows[0]) == "Download · 2 Dateien"
+    s.query = "GELÖSCHT"
+    assert visible(s) == [1]
+    let saved = save_row(s.rows[1])
+    assert saved.status == "Could not delete partial files"
+    assert status_text(s.words, load_row(saved)) == s.words.delete_error
+    s.query = "STRASSE"
+    assert visible(s) == [2]
+    set_language(mut s, 1)
+    assert status_text(s.words, s.rows[0]) == "Downloading · 2 files"
+    s.query = "gelöscht"
+    assert visible(s).is_empty()
+}
+
+test "switching language drops selections hidden by status search" {
+    let s = Desktop { query: "paused", selected: ["name", "status"], anchor: "status", rows: [
+        Update { key: 1, token: "status", stage: .Paused },
+        Update { key: 2, token: "name", name: "Paused.iso" }
+    ] }
+    assert visible(s).len() == 2
+    set_language(mut s, 2)
+    assert visible(s) == [1] && s.selected == ["name"] && s.anchor.is_empty()
+}

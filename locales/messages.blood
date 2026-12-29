@@ -1,0 +1,247 @@
+namespace capillary
+
+// Exhaustive matches keep grammar and argument order in the catalog.
+priv fn format_listen_error(w: Strings, port: u16) -> str {
+    match w.locale {
+        .English => "Could not listen on TCP port $port."
+        .German => "TCP-Port $port konnte nicht geöffnet werden."
+    }
+}
+
+priv fn format_cleanup_error(w: Strings, path: str, resume: str) -> str {
+    match w.locale {
+        .English => "Saved $path, but could not remove $resume."
+        .German => "$path gesichert. $resume konnte nicht entfernt werden."
+    }
+}
+
+priv fn format_selected_count(w: Strings, n: u64) -> str {
+    match w.locale {
+        .English => "$n transfers selected"
+        .German => "$n Transfers ausgewählt"
+    }
+}
+
+priv fn format_file_count(w: Strings, n: u64) -> str {
+    match w.locale {
+        .English => if n == 1 { "1 file" } else { "$n files" }
+        .German => if n == 1 { "1 Datei" } else { "$n Dateien" }
+    }
+}
+
+priv fn format_transfer_count(w: Strings, n: u64) -> str {
+    match w.locale {
+        .English => if n == 1 { "1 transfer" } else { "$n transfers" }
+        .German => if n == 1 { "1 Transfer" } else { "$n Transfers" }
+    }
+}
+
+priv fn format_showing(w: Strings, n: u64, size: str, total: u64) -> str {
+    match w.locale {
+        .English => "Showing $n ($size) of $total"
+        .German => "$n ($size) von $total"
+    }
+}
+
+priv fn format_free_disk(w: Strings, size: str) -> str {
+    match w.locale {
+        .English => "Disk $size free"
+        .German => "$size frei"
+    }
+}
+
+priv fn format_installing_version(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Installing v$version…"
+        .German => "Installiere v$version…"
+    }
+}
+
+priv fn format_available(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Update available: v$version"
+        .German => "Update verfügbar: v$version"
+    }
+}
+
+priv fn format_release_title(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Capillary v$version Available"
+        .German => "Capillary v$version verfügbar"
+    }
+}
+
+priv fn format_installed_version(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Installed v$version · Verified with SHA-256 and Apple Developer ID"
+        .German => "Installiert: v$version · Mit SHA-256 und Apple Developer ID geprüft"
+    }
+}
+
+priv fn format_remove_title(w: Strings, n: u64) -> str {
+    match w.locale {
+        .English => if n == 1 { "Remove transfer?" } else { "Remove $n transfers?" }
+        .German => if n == 1 { "Transfer entfernen?" } else { "$n Transfers entfernen?" }
+    }
+}
+
+priv fn format_free_note(w: Strings, size: str) -> str {
+    match w.locale {
+        .English => " · $size free"
+        .German => " · $size frei"
+    }
+}
+
+priv fn format_selection(w: Strings, size: str, total: str, note: str) -> str {
+    match w.locale {
+        .English => "Selected $size / $total$note"
+        .German => "Auswahl: $size / $total$note"
+    }
+}
+
+priv fn format_unchecked(w: Strings, label: str) -> str {
+    match w.locale {
+        .English => "$label, off"
+        .German => "$label, aus"
+    }
+}
+
+priv fn format_local_time(w: Strings, start: str, end: str) -> str {
+    match w.locale {
+        .English => "$start–$end local"
+        .German => "$start–$end Ortszeit"
+    }
+}
+
+priv fn format_collapsed(w: Strings, name: str) -> str {
+    match w.locale {
+        .English => "$name, collapsed"
+        .German => "$name, eingeklappt"
+    }
+}
+
+priv fn format_upload_details(w: Strings, size: str, ratio: str, age: str) -> str {
+    match w.locale {
+        .English => "$size · Ratio $ratio · Added $age"
+        .German => "$size · Ratio $ratio · Seit $age"
+    }
+}
+
+priv fn format_connections(w: Strings, active: u64, found: u64) -> str {
+    match w.locale {
+        .English => "$active connected · $found discovered"
+        .German => "$active verbunden · $found gefunden"
+    }
+}
+
+priv fn format_announce_detail(w: Strings, n: u64, seconds: u64) -> str {
+    match w.locale {
+        .English => if n == 1 { "1 peer · interval ${seconds}s" } else { "$n peers · interval ${seconds}s" }
+        .German => if n == 1 { "1 Peer · Intervall ${seconds}s" } else { "$n Peers · Intervall ${seconds}s" }
+    }
+}
+
+priv fn format_peak(w: Strings, label: str, speed: str) -> str {
+    match w.locale {
+        .English => "$label · Peak $speed"
+        .German => "$label · Max. $speed"
+    }
+}
+
+priv fn format_remaining(w: Strings, time: str) -> str {
+    match w.locale {
+        .English => "$time left"
+        .German => "Noch $time"
+    }
+}
+
+priv fn format_progress(w: Strings, done: str, total: str) -> str {
+    match w.locale {
+        .English => "   $done of $total"
+        .German => "   $done von $total"
+    }
+}
+
+priv fn format_uncapped(w: Strings, kind: str) -> str {
+    match w.locale {
+        .English => "$kind limit removed."
+        .German => "$kind-Limit entfernt."
+    }
+}
+
+priv fn format_capped(w: Strings, kind: str, rate: str) -> str {
+    match w.locale {
+        .English => "$kind capped at $rate."
+        .German => "$kind auf $rate begrenzt."
+    }
+}
+
+priv fn format_verified(w: Strings, name: str) -> str {
+    match w.locale {
+        .English => "Verified · $name"
+        .German => "Geprüft · $name"
+    }
+}
+
+priv fn format_verification_failed(w: Strings, name: str) -> str {
+    match w.locale {
+        .English => "Verification failed · $name"
+        .German => "Prüfung fehlgeschlagen · $name"
+    }
+}
+
+priv fn format_up_to_date(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Capillary v$version is up to date."
+        .German => "Capillary v$version ist aktuell."
+    }
+}
+
+priv fn format_new_version(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Capillary v$version is available."
+        .German => "Capillary v$version ist verfügbar."
+    }
+}
+
+priv fn format_verifying(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Downloading and verifying Capillary v$version…"
+        .German => "Capillary v$version wird geladen und geprüft…"
+    }
+}
+
+priv fn format_updated(w: Strings, version: str) -> str {
+    match w.locale {
+        .English => "Updated to Capillary v$version. Restarting…"
+        .German => "Auf Capillary v$version aktualisiert. Neustart…"
+    }
+}
+
+priv fn format_http_error(w: Strings, code: str) -> str {
+    match w.locale {
+        .English => "GitHub returned HTTP $code."
+        .German => "GitHub meldet HTTP $code."
+    }
+}
+
+priv fn format_rejected(w: Strings, reason: str) -> str {
+    match w.locale {
+        .English => "Update verification failed: $reason."
+        .German => "Update-Prüfung fehlgeschlagen: $reason."
+    }
+}
+
+priv fn format_update_failure(w: Strings, reason: str) -> str {
+    match w.locale {
+        .English => "Update failed ($reason)."
+        .German => "Update fehlgeschlagen ($reason)."
+    }
+}
+
+priv fn format_rates(w: Strings, down: str, up: str, limited: bool) -> str {
+    match w.locale {
+        .English => if limited { "Down $down, up $up, capped" } else { "Down $down, up $up" }
+        .German => if limited { "Download $down, Upload $up, begrenzt" } else { "Download $down, Upload $up" }
+    }
+}

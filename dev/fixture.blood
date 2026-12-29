@@ -388,7 +388,7 @@ test "desktop resolves a queued magnet, downloads from cached metadata and seeds
                 assert pool_io.done.try_send(.None).is_ok()
                 dispatch(mut q, mut b, 0, jobs, pool_io, live)
                 assert q.waiting.len() == 1 && q.waiting[0].magnet.info == info
-                let occupied: Vec<Update> = [Update { key: 99, stage: .Searching, status: "Waiting for seed" }]
+                let occupied: Vec<Update> = [Update { key: 99, stage: .Searching, detail: .Waiting }]
                 assert expire_downloads(mut b, mut occupied, STALL_NS)
                 let _ = seed_sync(mut s,library)
                 dispatch(mut q, mut b, STALL_NS, jobs, pool_io, live)
@@ -419,7 +419,7 @@ test "desktop resolves a queued magnet, downloads from cached metadata and seeds
         assert std.sys.Fs.read("$dir/fixture.bin")? == data
         assert !std.sys.Fs.exists("$dir/fixture.bin.part")?
         assert is_seeding(s.rows[0]) && s.rows[0].sent == 16384 + data.len()-98304 + 3*32
-        assert ratio_text(s.rows[0].sent,s.rows[0].done) == "0.18"
+        assert ratio_text(s.words, s.rows[0].sent,s.rows[0].done) == "0.18"
     }
 }
 

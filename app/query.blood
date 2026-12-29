@@ -77,14 +77,14 @@ priv fn short_tracker(host: str) -> str {
     host.clone()
 }
 
-priv fn age_label(added: u64, now: u64) -> str {
+priv fn age_label(words: Strings, added: u64, now: u64) -> str {
     if added == 0 || now == 0 || added > now { return "—" }
     let diff = now - added
-    if diff < 60 { return "now" }
+    if diff < 60 { return words.now_label.clone() }
     if diff < 3600 { return "${diff / 60}m" }
     if diff < 86400 { return "${diff / 3600}h" }
-    if diff < 604800 { return "${diff / 86400}d" }
-    "${diff / 604800}w"
+    if diff < 604800 { return "${diff / 86400}${words.day_unit}" }
+    "${diff / 604800}${words.week_unit}"
 }
 
 priv fn tracker_counts(s: Desktop) -> Vec<(str, u64)> {
@@ -124,7 +124,7 @@ priv fn title(row: Update) -> str {
 
 priv fn visible(s: Desktop) -> Vec<u64> {
     let ids: Vec<u64> = []
-    let search = std.text.ascii_lower_str(s.query)
+    let search = search_text(s.query)
     // Only text sorts need keys. Keep them proportional to the filtered list.
     let keyed: Vec<(u64,str)> = []
     for i in 0..s.rows.len() {
@@ -138,11 +138,11 @@ priv fn visible(s: Desktop) -> Vec<u64> {
             if tracker != s.tracker_filter { continue }
         }
         let name = ""
-        if s.sort == 1 || !search.is_empty() { name = std.text.ascii_lower_str(title(r)) }
+        if s.sort == 1 || !search.is_empty() { name = search_text(title(r)) }
         if !search.is_empty() && !name.contains(search) {
             if tracker.is_empty() { tracker = row_tracker(r) }
-            if !std.text.ascii_lower_str(tracker).contains(search) &&
-                !std.text.ascii_lower_str(r.status).contains(search) { continue }
+            if !search_text(tracker).contains(search) &&
+                !search_text(status_text(s.words, r)).contains(search) { continue }
         }
         if s.sort == 1 { keyed.push((i,move name)) }
         else if s.sort == 9 {
@@ -256,13 +256,13 @@ test "active filter, tracker extraction, stalled detection, and age formatting" 
     assert tracker_host("udp://tracker.opentrackr.org:1337/announce") == "tracker.opentrackr.org"
     assert short_tracker("announce.fedoraproject.org") == "fedoraproject.org"
     assert tracker_host("") == "DHT"
-    assert age_label(1000, 1030) == "now"
-    assert age_label(1000, 1180) == "3m"
-    assert age_label(1000, 11800) == "3h"
-    assert age_label(1000, 260200) == "3d"
-    let stalled = Update { key: 1, stage: .Stalled, name: "Stalled.iso", status: "Stalled", rate: 0, peers: 0 }
-    let moving = Update { key: 2, stage: .Downloading, name: "Fast.iso", status: "Downloading", rate: 4096, peers: 3, tracker: "https://announce.fedoraproject.org/torrent" }
-    let done = Update { key: 3, stage: .Complete, name: "Done.iso", status: "Complete", done: 100, total: 100 }
+    assert age_label(english(), 1000, 1030) == "now"
+    assert age_label(english(), 1000, 1180) == "3m"
+    assert age_label(english(), 1000, 11800) == "3h"
+    assert age_label(english(), 1000, 260200) == "3d"
+    let stalled = Update { key: 1, stage: .Stalled, name: "Stalled.iso", rate: 0, peers: 0 }
+    let moving = Update { key: 2, stage: .Downloading, name: "Fast.iso", rate: 4096, peers: 3, tracker: "https://announce.fedoraproject.org/torrent" }
+    let done = Update { key: 3, stage: .Complete, name: "Done.iso", done: 100, total: 100 }
     assert is_stalled(stalled)
     assert !is_stalled(moving)
     assert !is_stalled(done)
@@ -274,14 +274,14 @@ test "active filter, tracker extraction, stalled detection, and age formatting" 
 }
 
 test "state color follows the transfer state, not the momentary rate" {
-    assert state_color(Update { key: 1, stage: .Downloading, status: "Downloading", rate: 0 }) == ROSE
-    assert state_color(Update { key: 1, stage: .Downloading, status: "Downloading", rate: 10 }) == ROSE
-    assert state_color(Update { key: 1, status: "Queued" }) == INK3
-    assert state_color(Update { key: 1, stage: .Paused, status: "Paused" }) == INK3
-    assert state_color(Update { key: 1, stage: .Complete, status: "Complete" }) == INK3
-    assert state_color(Update { key: 1, stage: .Seeding, status: "Seeding" }) == GREEN
-    assert state_color(Update { key: 1, stage: .Stalled, status: "Stalled" }) == AMBER
-    assert state_color(Update { key: 1, stage: .Failed, status: "Tracker timeout" }) == AMBER
+    assert state_color(Update { key: 1, stage: .Downloading, rate: 0 }) == ROSE
+    assert state_color(Update { key: 1, stage: .Downloading, rate: 10 }) == ROSE
+    assert state_color(Update { key: 1 }) == INK3
+    assert state_color(Update { key: 1, stage: .Paused }) == INK3
+    assert state_color(Update { key: 1, stage: .Complete }) == INK3
+    assert state_color(Update { key: 1, stage: .Seeding }) == GREEN
+    assert state_color(Update { key: 1, stage: .Stalled }) == AMBER
+    assert state_color(Update { key: 1, stage: .Failed, detail: .Timeout }) == AMBER
 }
 
 // On this 200-row fixture, allow two strings per long title (basename and
@@ -320,16 +320,32 @@ test "library sorting computes text keys once and name matches skip tracker look
 }
 
 test "search combines name, tracker and status matches with filtering and reverse sort" {
-    let s = Desktop { query: "test", sort: 1, reverse: true, rows: [
-        Update { key: 1, name: "/z/alpha", status: "Testing" },
-        Update { key: 2, name: "/a/Beta", tracker: "udp://test.example:80" },
-        Update { key: 3, name: "test.iso", tracker: "https://test.example/announce" },
+    let s = Desktop { query: "stall", sort: 1, reverse: true, rows: [
+        Update { key: 1, name: "/z/alpha", stage: .Stalled },
+        Update { key: 2, name: "/a/Beta", tracker: "udp://stall.example:80" },
+        Update { key: 3, name: "stall.iso", tracker: "https://stall.example/announce" },
         Update { key: 4, name: "unrelated" }
     ] }
     assert visible(s) == [2,1,0]
-    s.tracker_filter = "test.example"
+    s.tracker_filter = "stall.example"
     assert visible(s) == [2,1]
     s.sort = 9
     s.query = "beta"
     assert visible(s) == [1]
+}
+
+// Fold German capitals and allow either spelling of sharp S.
+priv fn search_text(value: str) -> str {
+    let lower = std.text.ascii_lower_str(value)
+    // Finder filenames may use a combining diaeresis instead of precomposed letters.
+    if lower.contains("̈") {
+        lower = lower.replace("ä", "ä").replace("ö", "ö").replace("ü", "ü")
+    }
+    if !lower.contains("Ä") && !lower.contains("Ö") && !lower.contains("Ü") && !lower.contains("ẞ") && !lower.contains("ß") { return lower }
+    lower.replace("Ä", "ä").replace("Ö", "ö").replace("Ü", "ü").replace("ẞ", "ss").replace("ß", "ss")
+}
+
+test "German search matches decomposed filenames and sharp S" {
+    assert search_text("GRÜSSE") == search_text("Grüße")
+    assert search_text("ÄÖÜẞ") == search_text("äöüss")
 }

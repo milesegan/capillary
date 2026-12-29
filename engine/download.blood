@@ -33,7 +33,7 @@ priv struct Transfer {
 
 priv fn progress(t: Transfer, b: Book, endpoint: str, rate: u64, updates: std.sync.Channel<Event>) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if t.key != 0 {
-        let update = transfer_update(t, .Downloading, "Downloading", rate)
+        let update = transfer_update(t, .Downloading, .None, rate)
         update.peer = endpoint.clone()
         update.peers = b.online
         update.done = b.done
@@ -98,7 +98,7 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
         let .Some(cursor) = turn else { return }
         let t = base.clone()
         t.peer = peers[cursor].text()
-        if t.key != 0 { report(updates, t, .Searching, "Connecting · ${cursor + 1}/${peers.len()}") }
+        if t.key != 0 { report(updates, t, .Searching, .Attempt { current: cursor + 1, total: peers.len() }) }
         // Only our own files fail with IoError. Any other failure is this peer's,
         // and the next one may still work.
         let ok = try { fetch(peers[cursor], m, peers, cursor, id, mut t, updates, directory, race,seeds)?; true } catch {
@@ -202,7 +202,7 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
     t.size = size
     let b = playbook(t, m, count)
     t.goal = b.goal
-    report(updates, t, .Checking, "Checking saved pieces")
+    report(updates, t, .Checking, .None)
     if t.scan_needed { scan_saved(mut b, t, hashes)? }
     // A subsequent peer may arrive after this attempt has written pieces.
     t.scan_needed = true
@@ -214,7 +214,7 @@ priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAdd
         TransferControl.complete()
         return
     }
-    report(updates, t, .Searching, "Waiting for seed")
+    report(updates, t, .Searching, .Waiting)
     if t.key == 0 {
         let piece_word = if count == 1 { "piece" } else { "pieces" }
         std.sys.Stdio.write_out("  Metadata      $count $piece_word · $total bytes\n  Saving to     ${t.path}\n") ?? ()
@@ -308,7 +308,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
         if t.contacted.contains(host) { continue }
         t.contacted.push(host.clone())
         t.tracker = host.clone()
-        report(updates, t, .Searching, "Finding peers")
+        report(updates, t, .Searching, .None)
         if key == 0 { std.sys.Stdio.write_out("  Tracker       $host\n")? }
         let peers = discover(host, m, id, mut t.interval)
         // Avoid waiting behind contiguous runs of addresses returned by a tracker.
@@ -331,7 +331,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
             next += 1
             t.peer = peer.text()
             if TransferControl.stopped() || updates.is_closed() { break }
-            report(updates, t, .Searching, "Connecting")
+            report(updates, t, .Searching, .Connecting)
             if key == 0 { std.sys.Stdio.write_out("  Connecting    ${peer.text()}\n")? }
             let (success, after) = compete(m, peers, cursor, id, mut t, updates, directory,seeds)
             next = after
@@ -343,12 +343,12 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
             }
             if success {
                 if key == 0 { std.sys.Stdio.write_out("\n  Verified all pieces\n")? }
-                if !t.members.is_empty() { report(updates, t, .Saving, "Saving files") }
+                if !t.members.is_empty() { report(updates, t, .Saving, .None) }
                 let saved = publish(t) catch {
                     e => {
                         if key == 0 { std.sys.Stdio.eprintln("  Could not save ${t.path}. Check the destination folder and permissions.") }
                         if key != 0 {
-                            report(updates, t, .Failed, "Save failed · check destination")
+                            report(updates, t, .Failed, .SaveFailed)
                             return 1
                         }
                         fail e
@@ -362,7 +362,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
             if t.disk_error {
                 if !TransferControl.commit() { return 3 }
                 if key == 0 { std.sys.Stdio.eprintln("  Could not write to ${t.path}.") }
-                report(updates, t, .Failed, "Disk error")
+                report(updates, t, .Failed, .Disk)
                 return 1
             }
             if key == 0 { std.sys.Stdio.eprintln("  Peer unavailable or incompatible. Trying next peer.") }
@@ -371,7 +371,7 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
     if updates.is_closed() || !TransferControl.commit() {
         return 3
     }
-    report(updates, t, .Failed, "No compatible seed")
+    report(updates, t, .Failed, .NoSeed)
     if key == 0 { std.sys.Stdio.eprintln("  Download incomplete. Need a reachable tracker and a compatible seed.") }
     1
 }
@@ -386,9 +386,9 @@ test "reject unsafe filenames" {
 // Publication owns the final outcome. A cleanup failure cannot turn an
 // already-visible file back into a pending or cancelled transfer.
 priv fn finish_publication(t: Transfer, updates: std.sync.Channel<Event>) -> bool needs { std.sys.Fs } {
-    report(updates, t, .Complete, "Complete")
+    report(updates, t, .Complete, .None)
     if (try clear_resume(t)).is_err() {
-        if t.key != 0 { let _ = updates.try_send(.Notice { text: "Saved ${t.path}, but could not remove ${t.resume}.", failed: true }) }
+        if t.key != 0 { let _ = updates.try_send(.CleanupFailed { path: t.path.clone(), resume: t.resume.clone() }) }
         return false
     }
     true

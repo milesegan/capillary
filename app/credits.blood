@@ -2,14 +2,7 @@ namespace capillary
 
 // Shown in the About dialog. Blank lines separate paragraphs `# ` starts a section and `## ` a project name.
 // Keep it in step with the licenses in package.lock and Blood's THIRD-PARTY-NOTICES.md.
-priv const CREDITS: str = r#"Capillary is open source under the MIT License.
-github.com/milesegan/capillary
-
-# Acknowledgements
-
-Capillary includes or is based in part on the work below.
-
-# MIT License
+priv const CREDITS: str = r#"# MIT License
 
 ## Blood
 Copyright (c) 2026 Anomaly

@@ -55,7 +55,7 @@ priv fn showcase_state(view: str) -> Desktop {
             token: bbb_tok.clone(),
             link: showcase_magnet("8a4f2c9e10b7d3e5f1a209c84b6e3d7a1c5f9e20", "tracker.opentrackr.org"),
             name: "/Users/user/Downloads/Big_Buck_Bunny_4K_60fps_Blender_Foundation",
-            status: "Downloading · 5 files",
+            member_count: 5,
             done: 4_692_000_000,
             total: 6_893_000_000,
             file_done: [4_580_000_000, 92_000, 88_000, 14_000, 111_806_000],
@@ -93,7 +93,7 @@ priv fn showcase_state(view: str) -> Desktop {
             token: deb_tok.clone(),
             link: showcase_magnet("3f7b1d4e9a0c82f6e5d1b4a79c2e8f3a6d0b4c12", "bttracker.debian.org"),
             name: "/Users/user/Downloads/Debian-12.9.0-arm64-netinst-collection",
-            status: "Downloading · 4 files",
+            member_count: 4,
             done: 1_736_000_000,
             total: 4_134_000_000,
             file_done: [680 * mib, 640 * mib, 336 * mib, 0],
@@ -116,7 +116,7 @@ priv fn showcase_state(view: str) -> Desktop {
             token: apollo_tok.clone(),
             link: showcase_magnet("c4e8a2f091b6d375e2a4c8f109b7d5e3a1c6f804", "bt1.archive.org"),
             name: "/Users/user/Downloads/NASA_Apollo_11_16mm_4K_Archive_Reels",
-            status: "Downloading · 12 files",
+            member_count: 12,
             done: 13_875_000_000,
             total: 15_247_000_000,
             file_done: [1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 1_000_000_000, 2_000_000_000, 1_875_000_000],
@@ -138,7 +138,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f04",
             link: showcase_magnet("5d9e2a7c40b8f163e4a9d2c705b8f3e1a6c9d402", "tracker.kiwix.org"),
             name: "/Users/user/Downloads/Wikipedia_EN_All_Maxi_2026-01.zim",
-            status: "Seeding",
             done: 102 * gib,
             total: 102 * gib,
             upload: 4_710,
@@ -158,7 +157,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f05",
             link: showcase_magnet("7b1c4e9a20d5f836e1a7c4b902d5f8e3a6c1b407", "bt1.archive.org"),
             name: "/Users/user/Downloads/Project_Gutenberg_Complete_Text_Archive_2025",
-            status: "Seeding",
             done: 28_600_000_000,
             total: 28_600_000_000,
             upload: 620,
@@ -176,7 +174,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f06",
             link: showcase_magnet("9e3a6c1b40f7d285e9a3c6b104f7d2e5a8c3b609", "bt2.archive.org"),
             name: "/Users/user/Downloads/Prelinger_Archives_1950s_Educational_Films_HD",
-            status: "Stalled",
             done: 1_946_000_000,
             total: 5_261_000_000,
             rate: 0,
@@ -195,7 +192,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f07",
             link: showcase_magnet("2c6f9a1d50e8b347c2f6a9d105e8b3c7a2f6d901", "tracker.opentrackr.org"),
             name: "/Users/user/Downloads/Sintel_4K_Open_Movie_Mastering_Frames.tar",
-            status: "Paused",
             done: 11_482_000_000,
             total: 21_260_000_000,
             tracker: "udp://tracker.opentrackr.org:6969/announce",
@@ -206,7 +202,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f08",
             link: showcase_magnet("4a8d1f3c60b9e257a4d8f1c306b9e2a7d4f8c103", "bt1.archive.org"),
             name: "/Users/user/Downloads/LibriVox_Complete_Audiobooks_Vol_04",
-            status: "Queued",
             done: 921_000_000,
             total: 7_677_000_000,
             peers: 2,
@@ -219,7 +214,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f09",
             link: showcase_magnet("6e1b4d7a90c2f538e6b1d4a709c2f5e8b6d1a405", "bt1.archive.org"),
             name: "/Users/user/Downloads/Night_of_the_Living_Dead_1968_4K_Public_Domain.mkv",
-            status: "Complete",
             done: 5_690_000_000,
             total: 5_690_000_000,
             sent: 9_217_000_000,
@@ -231,7 +225,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f0a",
             link: showcase_magnet("1d5a8c2e70f4b963d1a5c8e207f4b9d6a1c5e806", "torrent.ubuntu.com"),
             name: "/Users/user/Downloads/Ubuntu-24.04.2-LTS-Desktop-arm64.iso",
-            status: "Complete",
             done: 3_156_000_000,
             total: 3_156_000_000,
             sent: 2_682_000_000,
@@ -243,7 +236,6 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f0b",
             link: showcase_magnet("8f2c5e9b10a4d736f8c2e5b901a4d7f6c8e2b508", "bt2.archive.org"),
             name: "/Users/user/Downloads/Smithsonian_Open_Access_3D_Scans_Pack_01.zip",
-            status: "Complete",
             done: 9_395_000_000,
             total: 9_395_000_000,
             sent: 9_770_000_000,
@@ -255,7 +247,7 @@ priv fn showcase_state(view: str) -> Desktop {
             token: "a1b2c3d4e5f60718293a4b5c6d7e8f0c",
             link: showcase_magnet("0b4e7a1f30c6d829b0e4a7f103c6d8b2e0a4f70a", "tracker.opentrackr.org"),
             name: "/Users/user/Downloads/Library_of_Congress_Folk_Recordings_1939.flac",
-            status: "Tracker timeout",
+            detail: .Timeout,
             done: 449_000_000,
             total: 1_954_000_000,
             tracker: "udp://tracker.opentrackr.org:6969/announce",
@@ -322,7 +314,7 @@ priv fn showcase_state(view: str) -> Desktop {
         s.rows[0].rate = 0
         s.rows[0].upload = 0
         s.rows[0].peers = 0
-        s.rows[0].status = "Paused"
+        s.rows[0].detail = .None
     } else if view == "peers" {
         s.tab = 2
     } else if view == "bw" || view == "bw-light" {

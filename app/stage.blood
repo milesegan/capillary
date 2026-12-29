@@ -63,7 +63,11 @@ priv struct SavedRow {
     stopping: bool = false
     key: u64
     name: str = ""
+    // Keep the old English status for older readers. New readers use typed data.
     status: str = "Queued"
+    @std.Json(omit_empty)
+    detail: Option<Detail> = .None
+    member_count: u64 = 0
     file_done: Vec<u64> = []
     done: u64 = 0
     total: u64 = 0
@@ -88,9 +92,11 @@ priv struct SavedRow {
     added: u64 = 0
 }
 
-priv fn save_row(r: Update) -> SavedRow {
+priv fn save_row(r: Update, words: Strings = english()) -> SavedRow {
     SavedRow {
-        token: r.token.clone(), link: r.link.clone(), preview: r.preview, key: r.key, name: r.name.clone(), status: r.status.clone(),
+        token: r.token.clone(), link: r.link.clone(), preview: r.preview, key: r.key, name: r.name.clone(), status: status_text(words, r),
+        member_count: r.member_count,
+        detail: if (is_failed(r) || r.stage is .Paused) && !(r.detail is .None) { .Some(r.detail.clone()) } else { .None },
         paused: is_paused(r), stopping: r.stage is .Pausing, cancelling: r.stage is .Cancelling,
         finished: is_ended(r), failed: is_failed(r), seeding: is_seeding(r),
         file_done: r.file_done.clone(), done: r.done, total: r.total, ratio: r.ratio, sent: r.sent,
@@ -109,7 +115,7 @@ priv fn load_row(r: SavedRow) -> Update {
         else { .Queued }
     Update {
         token: r.token.clone(), link: r.link.clone(), preview: r.preview, key: r.key, name: r.name.clone(), stage,
-        status: if stage is .Paused { "Paused" } else { r.status.clone() },
+        detail: restored_detail(r, stage), member_count: r.member_count,
         file_done: r.file_done.clone(), done: r.done, total: r.total, ratio: r.ratio, sent: r.sent,
         tracker: r.tracker.clone(), peer: r.peer.clone(), endpoints: r.endpoints.clone(), availability: r.availability, interval: r.interval,
         history: r.history.clone(), destination: r.destination.clone(), priority: r.priority.clone(), omitted: r.omitted.clone(),
@@ -137,4 +143,98 @@ test "every stage offers at most one of pause and resume" {
         assert can_pause(r) == (i < 6) && can_resume(r) == (i == 7 || i == 9)
         assert (running(Desktop { rows: [r.clone()] }) == 1) == (i < 7 || i == 8)
     }
+}
+
+// Extra information from a worker beyond the stage itself.
+@derive(std.Json)
+priv enum Detail {
+    None
+    Waiting
+    Connecting
+    Attempt { current: u64, total: u64 }
+    Choose
+    Invalid
+    Metadata
+    Delete
+    Io
+    SaveFailed
+    Disk
+    NoSeed
+    Timeout
+    Legacy { description: str }
+}
+
+// Older lists stored descriptions only. Keep unfamiliar diagnostics intact.
+priv fn restored_detail(r: SavedRow, stage: Stage) -> Detail {
+    if !(stage is .Failed || stage is .Paused) { return .None }
+    if r.detail is .Some(detail) { return detail.clone() }
+    if stage is .Paused {
+        if r.status == "Choose files, then resume" { return .Choose }
+        if r.status == "Could not delete partial files" { return .Delete }
+        return .None
+    }
+    if r.status.is_empty() { return .None }
+    match r.status.split(" · ")[0] {
+        "Invalid magnet" => .Invalid
+        "Could not read metadata" => .Metadata
+        "Could not delete partial files" => .Delete
+        "I/O error" => .Io
+        "Save failed" => .SaveFailed
+        "Disk error" => .Disk
+        "No compatible seed" => .NoSeed
+        "Tracker timeout" => .Timeout
+        _ => .Legacy(r.status.clone())
+    }
+}
+
+priv fn status_text(w: Strings, r: Update) -> str {
+    let label = match r.detail {
+        .Waiting => w.waiting_seed.clone()
+        .Connecting => w.connecting.clone()
+        .Attempt { current, total } => "${w.connecting} · $current/$total"
+        .Choose => w.choose_resume.clone()
+        .Invalid => w.invalid_magnet.clone()
+        .Metadata => w.read_error.clone()
+        .Delete => w.delete_error.clone()
+        .Io => w.io_error.clone()
+        .SaveFailed => w.save_failed.clone()
+        .Disk => w.disk_error.clone()
+        .NoSeed => w.no_seed.clone()
+        .Timeout => w.timeout.clone()
+        .Legacy(description) => description.clone()
+        .None => match r.stage {
+            .Queued => w.queued.clone()
+            .Searching => w.finding.clone()
+            .Checking => w.checking_files.clone()
+            .Downloading => w.downloading.clone()
+            .Saving => w.saving.clone()
+            .Stalled => w.stalled.clone()
+            .Pausing => w.pausing.clone()
+            .Paused => w.paused.clone()
+            .Cancelling => w.canceling.clone()
+            .Failed => w.error.clone()
+            .Complete => w.complete.clone()
+            .Seeding => w.seeding.clone()
+        }
+    }
+    if r.member_count == 0 { return label }
+    "$label · ${format_file_count(w, r.member_count)}"
+}
+
+test "status details and member counts survive restart independently of the display language" {
+    let w = german()
+    let failed = Update { key: 1, stage: .Failed, detail: .SaveFailed, member_count: 3 }
+    let saved = save_row(failed)
+    saved.status = "Older description"
+    let restored = load_row(std.json.decode<SavedRow>(std.json.encode(saved))?)
+    assert restored.detail is .SaveFailed && restored.member_count == 3
+    assert status_text(w, restored) == status_text(w, failed)
+    let paused = Update { key: 2, stage: .Paused, detail: .Choose }
+    assert load_row(std.json.decode<SavedRow>(std.json.encode(save_row(paused)))?).detail is .Choose
+    let old = SavedRow { key: 3, failed: true, status: "Disk error · 2 files" }
+    assert load_row(old).detail is .Disk
+    old.status = "Unrecognized failure"
+    assert status_text(w, load_row(old)) == old.status
+    old.status = ""
+    assert status_text(w, load_row(old)) == w.error
 }

@@ -162,7 +162,7 @@ priv fn toggle_pill(mut v: ui.View<Action>, key: str, label: str, on: bool, acti
 }
 
 // The label for `seed_command`'s result. An empty command still needs a label for its disabled button.
-priv fn seed_label(op: str) -> str { if op == "seed-stop" { "Stop Seeding" } else { "Start Seeding" } }
+priv fn seed_label(s: Desktop, op: str) -> str { if op == "seed-stop" { s.words.stop_seeding.clone() } else { s.words.start_seeding.clone() } }
 
 priv struct Dropdown {
     menu: Menu
@@ -273,16 +273,16 @@ priv fn single_sparkline(mut v: ui.View<Action>, key: str, samples: [u64], w: f3
     }
 }
 
-priv fn progress_line(mut v: ui.View<Action>, r: Update, accent: u32) needs { Palette } {
+priv fn progress_line(s: Desktop, mut v: ui.View<Action>, r: Update, accent: u32) needs { Palette } {
     let pct = if is_fetched(r) { 100u64 } else if r.total == 0 { 0u64 } else { std.num.min(100, r.done * 100 / r.total) }
     let track = v.style(ui.Style { bg: .Some(rgb(TRACK)), corners: .Capsule })
     let fill = v.style(ui.Style { bg: .Some(rgb(accent)), corners: .Capsule })
     // The Status row below covers paused, stalled and failed transfers.
-    let left = if is_fetched(r) { "Complete" } else if r.rate > 0 && r.total > r.done { "${eta(r)} left" } else { "" }
+    let left = if is_fetched(r) { s.words.complete.clone() } else if r.rate > 0 && r.total > r.done { format_remaining(s.words, eta(r)) } else { "" }
     v.col("progress", ui.Box { gap: ITEM_GAP }) { mut v =>
         v.row("nums", ui.Box { align: .Center }) { mut v =>
             v.text("pct", "$pct%", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-            v.text("of", "   ${amount(r.done)} of ${amount(r.total)}", v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
+            v.text("of", format_progress(s.words, amount(s.words, r.done), amount(s.words, r.total)), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
             space(mut v)
             if !left.is_empty() { v.text("left", left, v.style(font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right))) }
         }

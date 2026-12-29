@@ -20,7 +20,7 @@ priv enum UpdateEvent {
     Available { version: str, notes: str, url: str }
     Installing { version: str }
     Installed { version: str, app_path: str }
-    Failed { manual: bool, message: str }
+    Failed { manual: bool, failure: UpdateFailure }
 }
 
 @derive(Eq, Hash)
@@ -32,7 +32,7 @@ priv enum UpdatePhase {
     Installing
     // Ready to restart into this app.
     Installed { app: str }
-    Failed { message: str }
+    Failed { failure: UpdateFailure }
 }
 
 @derive(Eq, Hash)
@@ -123,19 +123,54 @@ priv fn launch_app(app: str) -> bool needs { std.sys.Process } {
     result.status == .Code(0)
 }
 
-priv fn format_update_error(e: self_update.Error) -> str {
+@derive(Eq, Hash)
+priv enum UpdateFailure {
+    Network
+    RateLimited
+    Http { code: str }
+    ArchiveMissing
+    SumsMissing
+    Checksum
+    Rejected { reason: str }
+    BadArchive
+    TooLarge
+    Replace
+    RequireApp
+    RequireWrite
+    Other { reason: str }
+}
+
+priv fn update_failure(e: self_update.Error) -> UpdateFailure {
     match e {
-        .Network { .. } => "Could not reach GitHub Releases.",
-        .RateLimited { .. } => "GitHub API rate limit reached. Try again later.",
-        .HttpStatus { status, .. } => "GitHub returned HTTP $status.",
-        .AssetMissing { .. } => "Release is missing the Apple Silicon app archive.",
-        .Untrusted { why: .Missing, .. } => "Release is missing SHA256SUMS.txt.",
-        .Untrusted { why: .Mismatch, .. } => "Downloaded update failed SHA-256 verification.",
-        .Untrusted { why: .Rejected { reason }, .. } => "Update verification failed: $reason.",
-        .BadArchive { .. } => "Downloaded update archive is invalid.",
-        .TooLarge { .. } => "Update archive exceeds the size limit.",
-        .Io { .. } => "Could not replace Capillary.app on disk.",
-        _ => "Update failed (${std.text.show(e)}).",
+        .Network { .. } => .Network
+        .RateLimited { .. } => .RateLimited
+        .HttpStatus { status, .. } => .Http("$status")
+        .AssetMissing { .. } => .ArchiveMissing
+        .Untrusted { why: .Missing, .. } => .SumsMissing
+        .Untrusted { why: .Mismatch, .. } => .Checksum
+        .Untrusted { why: .Rejected { reason }, .. } => .Rejected(reason.clone())
+        .BadArchive { .. } => .BadArchive
+        .TooLarge { .. } => .TooLarge
+        .Io { .. } => .Replace
+        _ => .Other(std.text.show(e))
+    }
+}
+
+priv fn update_message(w: Strings, failure: UpdateFailure) -> str {
+    match failure {
+        .Network => w.network_error.clone()
+        .RateLimited => w.rate_error.clone()
+        .Http(code) => format_http_error(w, code)
+        .ArchiveMissing => w.archive_missing.clone()
+        .SumsMissing => w.sums_missing.clone()
+        .Checksum => w.checksum_error.clone()
+        .Rejected(reason) => format_rejected(w, reason)
+        .BadArchive => w.bad_archive.clone()
+        .TooLarge => w.too_large.clone()
+        .Replace => w.replace_error.clone()
+        .RequireApp => w.require_app.clone()
+        .RequireWrite => w.require_write.clone()
+        .Other(reason) => format_update_failure(w, reason)
     }
 }
 
@@ -196,17 +231,17 @@ priv fn update_worker(
                         }
                     }
                     .Err(e) => {
-                        let _ = events.try_send(.Failed { manual, message: format_update_error(e) })
+                        let _ = events.try_send(.Failed { manual, failure: update_failure(e) })
                     }
                 }
             }
             .Install => {
                 let .Some(app_dir) = running_app_path() else {
-                    let _ = events.try_send(.Failed { manual: true, message: "In-app updates require running from Capillary.app." })
+                    let _ = events.try_send(.Failed { manual: true, failure: .RequireApp })
                     continue
                 }
                 if !self_update.can_replace(bundle_destination(app_dir)) {
-                    let _ = events.try_send(.Failed { manual: true, message: "Capillary.app is not writable. Move it to /Applications first." })
+                    let _ = events.try_send(.Failed { manual: true, failure: .RequireWrite })
                     continue
                 }
                 let plan_opt: Option<self_update.Plan> = if cached_plan is .Some(p) {
@@ -215,7 +250,7 @@ priv fn update_worker(
                     match try self_update.check(update_config(app_dir)) {
                         .Ok(found) => move found.update,
                         .Err(e) => {
-                            let _ = events.try_send(.Failed { manual: true, message: format_update_error(e) })
+                            let _ = events.try_send(.Failed { manual: true, failure: update_failure(e) })
                             continue
                         }
                     }
@@ -232,7 +267,7 @@ priv fn update_worker(
                         let _ = events.try_send(.Installed { version: move installed.version, app_path: move installed.path })
                     }
                     .Err(e) => {
-                        let _ = events.try_send(.Failed { manual: true, message: format_update_error(e) })
+                        let _ = events.try_send(.Failed { manual: true, failure: update_failure(e) })
                     }
                 }
             }
@@ -252,25 +287,26 @@ priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
             s.updater.phase = .UpToDate
             s.updater.release = .None
             if s.overlay is .Release { s.overlay = .None }
-            if manual { notify(mut s, "Capillary v$APP_VERSION is up to date.") }
+            if manual { notify(mut s, format_up_to_date(s.words, APP_VERSION)) }
         }
         .Available { version, notes, url } => {
             s.updater.release = .Some(Release { version: version.clone(), notes: move notes, url: move url })
             if s.updater.phase is .Installing { return }
             s.updater.phase = .Available
-            notify(mut s, "Capillary v$version is available.")
+            notify(mut s, format_new_version(s.words, version))
         }
         .Installing { version } => {
             s.updater.phase = .Installing
-            notify(mut s, "Downloading and verifying Capillary v$version…")
+            notify(mut s, format_verifying(s.words, version))
         }
         .Installed { version, app_path } => {
             s.updater.phase = .Installed { app: move app_path }
-            notify(mut s, "Updated to Capillary v$version. Restarting…")
+            notify(mut s, format_updated(s.words, version))
         }
-        .Failed { manual, message } => {
+        .Failed { manual, failure } => {
             if manual {
-                s.updater.phase = .Failed { message: message.clone() }
+                let message = update_message(s.words, failure)
+                s.updater.phase = .Failed { failure: move failure }
                 toast(mut s, message)
             } else if s.updater.phase is .Checking {
                 s.updater.phase = .Idle
@@ -297,7 +333,7 @@ priv fn update_cli(install: bool) -> u8
     let found = match try self_update.check(cfg) {
         .Ok(c) => move c,
         .Err(e) => {
-            std.sys.Stdio.eprintln("  ${format_update_error(e)}")
+            std.sys.Stdio.eprintln("  ${update_message(english(), update_failure(e))}")
             return 1
         }
     }
@@ -322,7 +358,7 @@ priv fn update_cli(install: bool) -> u8
             0
         }
         .Err(e) => {
-            std.sys.Stdio.eprintln("  ${format_update_error(e)}")
+            std.sys.Stdio.eprintln("  ${update_message(english(), update_failure(e))}")
             1
         }
     }
@@ -340,11 +376,11 @@ test "updater config and state transitions handle automatic and manual flows" {
     let s = Desktop { now_sec: 1000 }
     // Silent background error does not surface a toast
     apply_update_event(mut s, .Checking)
-    apply_update_event(mut s, .Failed { manual: false, message: "offline" })
+    apply_update_event(mut s, .Failed { manual: false, failure: .Network })
     assert s.updater.phase is .Idle && s.hint.is_empty()
     // Manual error shows toast and error state
-    apply_update_event(mut s, .Failed { manual: true, message: "offline" })
-    assert s.updater.phase is .Failed { message } && message == "offline" && s.hint == "offline"
+    apply_update_event(mut s, .Failed { manual: true, failure: .Network })
+    assert s.updater.phase is .Failed { failure: .Network } && s.hint == s.words.network_error
     // Available -> Installing -> Installed, which is final
     apply_update_event(mut s, .Available { version: "99.0.0", notes: "Faster DHT", url: "https://example.com" })
     assert s.updater.phase is .Available && s.updater.release is .Some(found) && found.version == "99.0.0"
