@@ -640,10 +640,10 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Event>, jobs: std.sync.C
         match move item {
             .Progress { row } => apply(mut s, move row)
             .Uploaded { key, bytes, at } => credit_upload(mut s, key, bytes, at)
-            .ListenFailed(port) => toast(mut s, format_listen_error(s.words, port))
-            .CleanupFailed { path, resume } => toast(mut s, format_cleanup_error(s.words, path, resume))
+            .ListenFailed(port) => toast(mut s, s.words.listen_error(port))
+            .CleanupFailed { path, resume } => toast(mut s, s.words.cleanup_error(path, resume))
             .Verification { name, failed } => {
-                let text = if failed { format_verification_failed(s.words, name) } else { format_verified(s.words, name) }
+                let text = if failed { s.words.verification_failed(name) } else { s.words.verified(name) }
                 if !failed { s.confirmation = text.clone() }
                 s.hint = move text
                 s.toast_until = s.now_sec + 4

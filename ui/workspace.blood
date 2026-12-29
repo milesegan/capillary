@@ -27,7 +27,7 @@ priv fn top_strip(s: Desktop, mut v: ui.View<Action>, total_down: u64, total_up:
             bg: .Some(rgb(if bw_open { SURFACE } else { BG })), hover_bg: .Some(rgb(SURFACE)), pressed_bg: .Some(rgb(SURFACE_HOVER)),
             border: .Some(rgb(if bw_open { BLUE } else { BORDER })), border_w: 1.0
         }
-        let rates = format_rates(s.words, rate_full(s.words, total_down), rate_full(s.words, total_up), capped)
+        let rates = s.words.rates(rate_full(s.words, total_down), rate_full(s.words, total_up), capped)
         dropdown_btn(mut v, "bw-pill", Dropdown { menu: .Bandwidth, label: s.words.bandwidth_limits.clone(), value: rates, near_x: 190.0, near_y: 40.0 }, bw_st) { mut v =>
             v.text("tdown", "↓ ${rate_full(s.words, total_down)}", v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, ROSE, .Left)))
             v.text("tdot", "·", v.style(font(13.0, ui.FACE_REGULAR, INK4)))
@@ -73,7 +73,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         for r in s.rows { if s.selected.contains(r.token) { sel_bytes += r.total } }
         let bar_st = v.style(ui.Style { bg: .Some(rgb(ROW_SEL)) })
         v.row("bulk-bar", ui.Box { h: .Fixed(BAR_H), align: .Center, gap: CONTROL_GAP, style: bar_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
-            v.text("sel-cnt", format_selected_count(s.words, s.selected.len()), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
+            v.text("sel-cnt", s.words.selected_count(s.selected.len()), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
             v.text("sel-sz", "· ${amount(s.words, sel_bytes)}", v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
             vrule(mut v, "bsep", .Fixed(14.0))
             let can = abilities(s)
@@ -373,7 +373,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
                                 v.text("pau-t", s.words.paused, rs.badge_muted_txt)
                             }
                         } else if !cols.narrow && row.file_done.len() > 1 {
-                            v.text("fcnt", format_file_count(s.words, row.file_done.len()), rs.meta_left_ink3)
+                            v.text("fcnt", s.words.file_count(row.file_done.len()), rs.meta_left_ink3)
                         }
                     }
                 } else {
@@ -491,15 +491,15 @@ priv fn footer(s: Desktop, mut v: ui.View<Action>, vis_count: u64, vis_bytes: u6
     rule(mut v, "foot-rule", BORDER)
     let foot_st = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
     let summary = if vis_count == s.rows.len() {
-        format_transfer_count(s.words, vis_count)
+        s.words.transfer_count(vis_count)
     } else {
-        format_showing(s.words, vis_count, amount(s.words, vis_bytes), s.rows.len())
+        s.words.showing(vis_count, amount(s.words, vis_bytes), s.rows.len())
     }
     v.row("footer", ui.Box { h: .Fixed(32.0), align: .Center, gap: SECTION_GAP, style: foot_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
         v.text("f-sum", summary, v.style(font_tnum(11.0, ui.FACE_MEDIUM, INK2, .Left)))
         v.text("f-peers", "${s.words.peers} $peers", v.style(font_tnum(11.0, ui.FACE_MEDIUM, if peers > 0 { INK2 } else { INK3 }, .Left)))
         if s.free > 0 {
-            v.text("f-disk", format_free_disk(s.words, amount(s.words, s.free)), v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
+            v.text("f-disk", s.words.free_disk(amount(s.words, s.free)), v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
         }
         space(mut v)
         let dht_st = v.style(ui.Style {

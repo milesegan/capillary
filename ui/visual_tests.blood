@@ -84,7 +84,7 @@ priv fn capture_visual(dir: str, screen: str, size: str, theme: str) needs { ui.
             .Japanese => "ja-"
         }
         if screen == "toast" {
-            localized.hint = format_capped(localized.words, localized.words.download, rate_full(localized.words, 10240))
+            localized.hint = localized.words.capped(localized.words.download, rate_full(localized.words, 10240))
             localized.confirmation = localized.hint.clone()
         }
         assert render_screenshot(move localized, "$dir/$prefix$screen-$size-$theme.png", w, h)

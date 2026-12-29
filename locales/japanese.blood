@@ -243,3 +243,41 @@ priv fn japanese() -> Strings {
         locale: .Japanese
     }
 }
+
+priv fn japanese_messages() -> Messages {
+    Messages {
+        listen_error: { port => "TCP ポート $port で待ち受けできません。" }
+        cleanup_error: { path, resume => "$path を保存しましたが、$resume を削除できませんでした。" }
+        selected_count: { n => "$n 件を選択中" }
+        file_count: { n => "${n}ファイル" }
+        transfer_count: { n => "${n}件の転送" }
+        showing: { n, size, total => "全 $total 件中 $n 件（$size）" }
+        free_disk: { size => "空き $size" }
+        installing_version: { version => "v$version をインストール中…" }
+        available: { version => "v$version に更新できます" }
+        release_title: { version => "Capillary v$version が利用可能です" }
+        installed_version: { version => "インストール済み v$version · SHA-256 と Apple Developer ID で検証済み" }
+        remove_title: { n => if n == 1 { "転送を削除しますか？" } else { "$n 件の転送を削除しますか？" } }
+        free_note: { size => " · 空き $size" }
+        selection: { size, total, note => "選択中 $size / $total$note" }
+        unchecked: { label => "$label、オフ" }
+        local_time: { start, end => "現地時間 $start〜$end" }
+        collapsed: { name => "$name、折りたたみ" }
+        upload_details: { size, ratio, age => "$size · 共有比 $ratio · 追加 $age" }
+        connections: { active, found => "接続 $active 件 · 検出 $found 件" }
+        announce_detail: { n, seconds => "$n ピア · 間隔 $seconds 秒" }
+        peak: { label, speed => "$label · 最大 $speed" }
+        remaining: { time => "残り $time" }
+        progress: { done, total => "   $done / $total" }
+        uncapped: { kind => "${kind}の制限を解除しました。" }
+        capped: { kind, rate => "${kind}を $rate に制限しました。" }
+        verified: { name => "検証済み · $name" }
+        verification_failed: { name => "検証失敗 · $name" }
+        up_to_date: { version => "Capillary v$version は最新です。" }
+        new_version: { version => "Capillary v$version が利用可能です。" }
+        verifying: { version => "Capillary v$version をダウンロードして検証中…" }
+        updated: { version => "Capillary v$version に更新しました。再起動中…" }
+        http_error: { code => "GitHub が HTTP $code を返しました。" }
+        rates: { down, up, limited => if limited { "受信 $down、送信 $up、制限あり" } else { "受信 $down、送信 $up" } }
+    }
+}

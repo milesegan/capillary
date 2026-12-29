@@ -1,6 +1,6 @@
 namespace capillary
 
-priv struct Strings {
+pub struct Strings {
     bandwidth_limits: str
     cap: str
     updating: str
@@ -331,14 +331,14 @@ test "system language and manual overrides select complete catalogs" {
     let s = Desktop { system_language: .German }
     set_language(mut s, 0)
     assert s.words.settings == "Einstellungen"
-    assert format_remove_title(s.words, 1) == "Transfer entfernen?"
-    assert format_remove_title(s.words, 2) == "2 Transfers entfernen?"
+    assert s.words.remove_title(1) == "Transfer entfernen?"
+    assert s.words.remove_title(2) == "2 Transfers entfernen?"
     assert rate_full(s.words, 1536) == "1,5 MiB/s"
     assert amount(s.words, 1572864) == "1,5 MiB"
     assert ratio_text(s.words, 1, 2) == "0,50"
     set_language(mut s, 1)
-    assert format_remove_title(s.words, 1) == "Remove transfer?"
-    assert format_remove_title(s.words, 2) == "Remove 2 transfers?"
+    assert s.words.remove_title(1) == "Remove transfer?"
+    assert s.words.remove_title(2) == "Remove 2 transfers?"
     assert rate_full(s.words, 1536) == "1.5 MiB/s"
     set_language(mut s, 99)
     assert s.prefs.language == 0 && s.words.locale == .German
@@ -384,11 +384,11 @@ test "language choices localize counts, transfer data and search" {
         s.query = labels[index - 1].clone()
         assert visible(s) == [0]
     }
-    assert format_file_count(french(), 0) == "0 fichier"
-    assert format_file_count(french(), 2) == "2 fichiers"
-    assert format_remove_title(spanish(), 2) == "¿Quitar 2 transferencias?"
-    assert format_file_count(chinese(), 3) == "3 个文件"
-    assert format_transfer_count(japanese(), 3) == "3件の転送"
+    assert french().file_count(0) == "0 fichier"
+    assert french().file_count(2) == "2 fichiers"
+    assert spanish().remove_title(2) == "¿Quitar 2 transferencias?"
+    assert chinese().file_count(3) == "3 个文件"
+    assert japanese().transfer_count(3) == "3件の転送"
     assert rate_full(french(), 1536) == "1,5 MiB/s"
     assert rate_full(spanish(), 1536) == "1,5 MiB/s"
     assert age_label(chinese(), 60, 180) == "2分"

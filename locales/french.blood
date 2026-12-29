@@ -243,3 +243,41 @@ priv fn french() -> Strings {
         locale: .French
     }
 }
+
+priv fn french_messages() -> Messages {
+    Messages {
+        listen_error: { port => "Impossible d’écouter sur le port TCP $port." }
+        cleanup_error: { path, resume => "$path enregistré, mais impossible de supprimer $resume." }
+        selected_count: { n => "$n transferts sélectionnés" }
+        file_count: { n => if n <= 1 { "$n fichier" } else { "$n fichiers" } }
+        transfer_count: { n => if n <= 1 { "$n transfert" } else { "$n transferts" } }
+        showing: { n, size, total => "$n sur $total ($size)" }
+        free_disk: { size => "$size libres" }
+        installing_version: { version => "Installation de la v$version…" }
+        available: { version => "Mise à jour disponible : v$version" }
+        release_title: { version => "Capillary v$version est disponible" }
+        installed_version: { version => "Version installée : v$version · Vérification SHA-256 et Apple Developer ID" }
+        remove_title: { n => if n == 1 { "Retirer le transfert ?" } else { "Retirer $n transferts ?" } }
+        free_note: { size => " · $size libres" }
+        selection: { size, total, note => "Sélection : $size / $total$note" }
+        unchecked: { label => "$label, désactivé" }
+        local_time: { start, end => "$start–$end heure locale" }
+        collapsed: { name => "$name, replié" }
+        upload_details: { size, ratio, age => "$size · Ratio $ratio · Ajout : $age" }
+        connections: { active, found => "$active connectés · $found détectés" }
+        announce_detail: { n, seconds => if n <= 1 { "$n pair · intervalle $seconds s" } else { "$n pairs · intervalle $seconds s" } }
+        peak: { label, speed => "$label · Max. $speed" }
+        remaining: { time => "Reste $time" }
+        progress: { done, total => "   $done sur $total" }
+        uncapped: { kind => "Limite supprimée ($kind)." }
+        capped: { kind, rate => "$kind : limite de $rate." }
+        verified: { name => "Vérifié · $name" }
+        verification_failed: { name => "Échec de la vérification · $name" }
+        up_to_date: { version => "Capillary v$version est à jour." }
+        new_version: { version => "Capillary v$version est disponible." }
+        verifying: { version => "Téléchargement et vérification de Capillary v$version…" }
+        updated: { version => "Capillary v$version installé. Redémarrage…" }
+        http_error: { code => "GitHub a renvoyé le code HTTP $code." }
+        rates: { down, up, limited => if limited { "Réception $down, envoi $up, débit limité" } else { "Réception $down, envoi $up" } }
+    }
+}

@@ -136,7 +136,7 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
         .SetCap { upload, rate } => {
             if upload { s.prefs.up = rate } else { s.prefs.down = rate }
             let kind = if upload { s.words.upload.clone() } else { s.words.download.clone() }
-            notify(mut s, if rate == 0 { format_uncapped(s.words, kind) } else { format_capped(s.words, kind, rate_full(s.words, rate)) })
+            notify(mut s, if rate == 0 { s.words.uncapped(kind) } else { s.words.capped(kind, rate_full(s.words, rate)) })
             save_prefs(mut s)
             return
         },

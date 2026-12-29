@@ -78,7 +78,7 @@ priv fn check_row(s: Desktop, mut v: ui.View<Action>, key: str, label_txt: str, 
     }
     v.on_click(move action)
     // A row's value replaces the text that names it, so it repeats the name.
-    v.describe(if on { ui.CHECKED } else { 0 }, if on { label_txt } else { format_unchecked(s.words, label_txt) })
+    v.describe(if on { ui.CHECKED } else { 0 }, if on { label_txt } else { s.words.unchecked(label_txt) })
 }
 
 // `host` is the filter to apply. Empty shows every tracker.
@@ -116,7 +116,7 @@ priv fn popover_layer(s: Desktop, menu: Menu, mut v: ui.View<Action>, alpha: f32
                 v.row("sched-row", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                     v.col("sched-info", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                         form_label(mut v, "sc-t", s.words.scheduled_cap, .Fill)
-                        v.text("sc-s", if sched_on { format_local_time(s.words, hour_label(s.prefs.start), hour_label(s.prefs.end)) } else { s.words.off.clone() }, v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
+                        v.text("sc-s", if sched_on { s.words.local_time(hour_label(s.prefs.start), hour_label(s.prefs.end)) } else { s.words.off.clone() }, v.style(font_tnum(11.0, ui.FACE_REGULAR, INK3, .Left)))
                     }
                     toggle_pill(mut v, "sc-tog", s.words.scheduled_cap, sched_on, BLUE, .Command("sched-toggle"))
                 }

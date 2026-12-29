@@ -84,8 +84,8 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 let version = if s.updater.release is .Some(found) { found.version.clone() } else { "" }
                 let (upd_sub,upd_ink) = match s.updater.phase {
                     .Checking => (s.words.checking_releases.clone(),INK3)
-                    .Installing => (format_installing_version(s.words, version),INK3)
-                    .Available => (format_available(s.words, version),BLUE)
+                    .Installing => (s.words.installing_version(version),INK3)
+                    .Available => (s.words.available(version),BLUE)
                     .UpToDate => (s.words.current.clone(),INK3)
                     .Failed { failure } => (update_message(s.words, failure),AMBER)
                     .Idle => (s.words.signed_updates.clone(),INK3)
@@ -215,8 +215,8 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
         modal_shell(mut v, alpha, "update-modal", DIALOG_TEXT_W) { mut v =>
             v.row("up-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
                 v.col("up-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
-                    v.text("up-t", format_release_title(s.words, release.version), v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-                    v.text("up-sub", format_installed_version(s.words, APP_VERSION), v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                    v.text("up-t", s.words.release_title(release.version), v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+                    v.text("up-sub", s.words.installed_version(APP_VERSION), v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                 }
             }
             rule(mut v, "up-r1", BORDER)
@@ -239,7 +239,7 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
     }
     if s.overlay is .Remove {
         let count = s.selected.len()
-        let title_txt = format_remove_title(s.words, count)
+        let title_txt = s.words.remove_title(count)
         let desc_txt = if count > 1 {
             s.words.remove_many_help.clone()
         } else {
@@ -288,8 +288,8 @@ priv fn dialog(s: Desktop, mut v: ui.View<Action>, alpha: f32) needs { Palette }
                     pill_btn(mut v, "browse", s.words.choose, .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("browse"))
                 }
                 v.row("rv-bottom", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
-                    let free_note = if s.free > 0 { format_free_note(s.words, amount(s.words, s.free)) } else { "" }
-                    v.text_box("rv-sum", format_selection(s.words, amount(s.words, sel_bytes), amount(s.words, draft.total), free_note), .Fill, .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
+                    let free_note = if s.free > 0 { s.words.free_note(amount(s.words, s.free)) } else { "" }
+                    v.text_box("rv-sum", s.words.selection(amount(s.words, sel_bytes), amount(s.words, draft.total), free_note), .Fill, .Fixed(LINE_H), v.style(font_tnum(13.0, ui.FACE_REGULAR, if s.free > 0 && sel_bytes > s.free { AMBER } else { INK2 }, .Left)))
                     pill_btn(mut v, "rv-cancel", s.words.cancel, .Hug, CONTROL_H, SURFACE, INK2, 0, .Command("close"))
                     primary_btn(mut v, "submit", s.words.start_download, .Hug, .Add)
                 }

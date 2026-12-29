@@ -218,7 +218,7 @@ priv fn status_text(w: Strings, r: Update) -> str {
         }
     }
     if r.member_count == 0 { return label }
-    "$label · ${format_file_count(w, r.member_count)}"
+    "$label · ${w.file_count(r.member_count)}"
 }
 
 test "status details and member counts survive restart independently of the display language" {

@@ -30,7 +30,7 @@ priv fn file_tree(s: Desktop, r: Update, files: Vec<Member>, mut v: ui.View<Acti
                     v.text_box("name", chunks[j], .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, INK2)))
                 }
                 v.on_click(.Command("folder:$folder"))
-                v.describe(if closed { 0 } else { ui.EXPANDED }, if closed { format_collapsed(s.words, chunks[j]) } else { chunks[j].clone() })
+                v.describe(if closed { 0 } else { ui.EXPANDED }, if closed { s.words.collapsed(chunks[j]) } else { chunks[j].clone() })
             }
             if s.collapsed.contains(folder) { break true }
         } else { false }
@@ -109,7 +109,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
     v.col("deck", ui.Box { h: .Fixed(deck_h), min_h: deck_h, style: panel_st, gap: 0.0 }) { mut v =>
         // Deck header bar
         v.row("deck-head", ui.Box { h: .Fixed(DECK_HEAD_H), align: .Center, gap: CONTROL_GAP, style: head_st }.with_pad_xy(PANEL_INSET, 0.0)) { mut v =>
-            let heading = if multi { format_selected_count(s.words, s.selected.len()) } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
+            let heading = if multi { s.words.selected_count(s.selected.len()) } else if sel is .Some(i) { title(s.rows[i]) } else { "" }
             v.text_box("dk-title", heading, .Fill, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_SEMIBOLD, INK1)))
 
             if !multi {
@@ -205,13 +205,13 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                     if s.tab == 0 {
                         progress_line(s, mut v, r, accent)
                         kv_row(mut v, "ov-st", s.words.status, status_text(s.words, r), if is_failed(r) || stalled { AMBER } else { INK1 }, false)
-                        kv_row(mut v, "ov-up", s.words.uploaded, format_upload_details(s.words, amount(s.words, r.sent), ratio_text(s.words, r.sent, r.done), age_label(s.words, r.added, s.now_sec)), INK2, false)
+                        kv_row(mut v, "ov-up", s.words.uploaded, s.words.upload_details(amount(s.words, r.sent), ratio_text(s.words, r.sent, r.done), age_label(s.words, r.added, s.now_sec)), INK2, false)
                         kv_row(mut v, "ov-tr", s.words.tracker, if r.tracker.is_empty() { row_tracker(r) } else { r.tracker.clone() }, INK2, true)
                         kv_row(mut v, "ov-pt", s.words.path, r.name, INK2, true)
                     } else if s.tab == 1 {
                         file_tree(s, r, s.metadata, mut v)
                     } else if s.tab == 2 {
-                        v.text("pr-h", format_connections(s.words, r.peers, r.endpoints.len()), v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
+                        v.text("pr-h", s.words.connections(r.peers, r.endpoints.len()), v.style(font(11.0, ui.FACE_MEDIUM, INK3)))
                         if !is_paused(r) {
                             for j in 0..r.connected.len() {
                                 v.row_ix(j, ui.Box { align: .Center }) { mut v =>
@@ -238,7 +238,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                                 let host = m.trackers[j]
                                 kv_row(mut v, "tr-$j", "${s.words.tracker} ${j + 1}", host, INK1, true)
                                 if host == r.tracker {
-                                    kv_row(mut v, "tr-a$j", s.words.announce, format_announce_detail(s.words, r.endpoints.len(), r.interval), INK3, false)
+                                    kv_row(mut v, "tr-a$j", s.words.announce, s.words.announce_detail(r.endpoints.len(), r.interval), INK3, false)
                                 }
                             }
                         }
@@ -286,7 +286,7 @@ priv fn rate_row(s: Desktop, mut v: ui.View<Action>, key: str, label: str, sampl
     let peak: u64 = 0
     for sample in samples { peak = std.num.max(peak, sample) }
     v.row(key, ui.Box { h: .Fixed(LINE_H), align: .Center }) { mut v =>
-        v.text("lbl", format_peak(s.words, label, rate_full(s.words, peak)), v.style(font_tnum(11.0, ui.FACE_MEDIUM, INK3, .Left)))
+        v.text("lbl", s.words.peak(label, rate_full(s.words, peak)), v.style(font_tnum(11.0, ui.FACE_MEDIUM, INK3, .Left)))
         space(mut v)
         v.text("val", rate_full(s.words, live), v.style(font_tnum(13.0, ui.FACE_SEMIBOLD, if live > 0 { color } else { INK2 }, .Right)))
     }

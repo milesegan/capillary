@@ -243,3 +243,41 @@ priv fn german() -> Strings {
         locale: .German
     }
 }
+
+priv fn german_messages() -> Messages {
+    Messages {
+        listen_error: { port => "TCP-Port $port konnte nicht geöffnet werden." }
+        cleanup_error: { path, resume => "$path gesichert. $resume konnte nicht entfernt werden." }
+        selected_count: { n => "$n Transfers ausgewählt" }
+        file_count: { n => if n == 1 { "1 Datei" } else { "$n Dateien" } }
+        transfer_count: { n => if n == 1 { "1 Transfer" } else { "$n Transfers" } }
+        showing: { n, size, total => "$n ($size) von $total" }
+        free_disk: { size => "$size frei" }
+        installing_version: { version => "Installiere v$version…" }
+        available: { version => "Update verfügbar: v$version" }
+        release_title: { version => "Capillary v$version verfügbar" }
+        installed_version: { version => "Installiert: v$version · Mit SHA-256 und Apple Developer ID geprüft" }
+        remove_title: { n => if n == 1 { "Transfer entfernen?" } else { "$n Transfers entfernen?" } }
+        free_note: { size => " · $size frei" }
+        selection: { size, total, note => "Auswahl: $size / $total$note" }
+        unchecked: { label => "$label, aus" }
+        local_time: { start, end => "$start–$end Ortszeit" }
+        collapsed: { name => "$name, eingeklappt" }
+        upload_details: { size, ratio, age => "$size · Ratio $ratio · Seit $age" }
+        connections: { active, found => "$active verbunden · $found gefunden" }
+        announce_detail: { n, seconds => if n == 1 { "1 Peer · Intervall ${seconds}s" } else { "$n Peers · Intervall ${seconds}s" } }
+        peak: { label, speed => "$label · Max. $speed" }
+        remaining: { time => "Noch $time" }
+        progress: { done, total => "   $done von $total" }
+        uncapped: { kind => "$kind-Limit entfernt." }
+        capped: { kind, rate => "$kind auf $rate begrenzt." }
+        verified: { name => "Geprüft · $name" }
+        verification_failed: { name => "Prüfung fehlgeschlagen · $name" }
+        up_to_date: { version => "Capillary v$version ist aktuell." }
+        new_version: { version => "Capillary v$version ist verfügbar." }
+        verifying: { version => "Capillary v$version wird geladen und geprüft…" }
+        updated: { version => "Auf Capillary v$version aktualisiert. Neustart…" }
+        http_error: { code => "GitHub meldet HTTP $code." }
+        rates: { down, up, limited => if limited { "Download $down, Upload $up, begrenzt" } else { "Download $down, Upload $up" } }
+    }
+}

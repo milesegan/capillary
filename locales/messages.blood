@@ -1,365 +1,86 @@
 namespace capillary
 
-// Exhaustive matches keep grammar and argument order in the catalog.
-priv fn format_listen_error(w: Strings, port: u16) -> str {
+// UI runner state cannot contain closures. Select the noncapturing functions
+// on demand so each language defines its own labels and grammar together.
+priv struct Messages {
+    listen_error: fn(u16) -> str
+    cleanup_error: fn(str, str) -> str
+    selected_count: fn(u64) -> str
+    file_count: fn(u64) -> str
+    transfer_count: fn(u64) -> str
+    showing: fn(u64, str, u64) -> str
+    free_disk: fn(str) -> str
+    installing_version: fn(str) -> str
+    available: fn(str) -> str
+    release_title: fn(str) -> str
+    installed_version: fn(str) -> str
+    remove_title: fn(u64) -> str
+    free_note: fn(str) -> str
+    selection: fn(str, str, str) -> str
+    unchecked: fn(str) -> str
+    local_time: fn(str, str) -> str
+    collapsed: fn(str) -> str
+    upload_details: fn(str, str, str) -> str
+    connections: fn(u64, u64) -> str
+    announce_detail: fn(u64, u64) -> str
+    peak: fn(str, str) -> str
+    remaining: fn(str) -> str
+    progress: fn(str, str) -> str
+    uncapped: fn(str) -> str
+    capped: fn(str, str) -> str
+    verified: fn(str) -> str
+    verification_failed: fn(str) -> str
+    up_to_date: fn(str) -> str
+    new_version: fn(str) -> str
+    verifying: fn(str) -> str
+    updated: fn(str) -> str
+    http_error: fn(u64) -> str
+    rates: fn(str, str, bool) -> str
+}
+
+priv fn messages(w: Strings) -> Messages {
     match w.locale {
-        .English => "Could not listen on TCP port $port."
-        .German => "TCP-Port $port konnte nicht geöffnet werden."
-        .French => "Impossible d’écouter sur le port TCP $port."
-        .Spanish => "No se pudo escuchar en el puerto TCP $port."
-        .Chinese => "无法监听 TCP 端口 $port。"
-        .Japanese => "TCP ポート $port で待ち受けできません。"
+        .English => english_messages()
+        .German => german_messages()
+        .French => french_messages()
+        .Spanish => spanish_messages()
+        .Chinese => chinese_messages()
+        .Japanese => japanese_messages()
     }
 }
 
-priv fn format_cleanup_error(w: Strings, path: str, resume: str) -> str {
-    match w.locale {
-        .English => "Saved $path, but could not remove $resume."
-        .German => "$path gesichert. $resume konnte nicht entfernt werden."
-        .French => "$path enregistré, mais impossible de supprimer $resume."
-        .Spanish => "Se guardó $path, pero no se pudo eliminar $resume."
-        .Chinese => "已保存 $path，但无法删除 $resume。"
-        .Japanese => "$path を保存しましたが、$resume を削除できませんでした。"
-    }
-}
-
-priv fn format_selected_count(w: Strings, n: u64) -> str {
-    match w.locale {
-        .English => "$n transfers selected"
-        .German => "$n Transfers ausgewählt"
-        .French => "$n transferts sélectionnés"
-        .Spanish => "$n seleccionadas"
-        .Chinese => "已选择 $n 个任务"
-        .Japanese => "$n 件を選択中"
-    }
-}
-
-priv fn format_file_count(w: Strings, n: u64) -> str {
-    match w.locale {
-        .English => if n == 1 { "1 file" } else { "$n files" }
-        .German => if n == 1 { "1 Datei" } else { "$n Dateien" }
-        .French => if n <= 1 { "$n fichier" } else { "$n fichiers" }
-        .Spanish => if n == 1 { "1 archivo" } else { "$n archivos" }
-        .Chinese => "$n 个文件"
-        .Japanese => "${n}ファイル"
-    }
-}
-
-priv fn format_transfer_count(w: Strings, n: u64) -> str {
-    match w.locale {
-        .English => if n == 1 { "1 transfer" } else { "$n transfers" }
-        .German => if n == 1 { "1 Transfer" } else { "$n Transfers" }
-        .French => if n <= 1 { "$n transfert" } else { "$n transferts" }
-        .Spanish => if n == 1 { "1 transferencia" } else { "$n transferencias" }
-        .Chinese => "$n 个任务"
-        .Japanese => "${n}件の転送"
-    }
-}
-
-priv fn format_showing(w: Strings, n: u64, size: str, total: u64) -> str {
-    match w.locale {
-        .English => "Showing $n ($size) of $total"
-        .German => "$n ($size) von $total"
-        .French => "$n sur $total ($size)"
-        .Spanish => "$n de $total ($size)"
-        .Chinese => "显示 $n 项（$size），共 $total 项"
-        .Japanese => "全 $total 件中 $n 件（$size）"
-    }
-}
-
-priv fn format_free_disk(w: Strings, size: str) -> str {
-    match w.locale {
-        .English => "Disk $size free"
-        .German => "$size frei"
-        .French => "$size libres"
-        .Spanish => "$size libres"
-        .Chinese => "可用空间 $size"
-        .Japanese => "空き $size"
-    }
-}
-
-priv fn format_installing_version(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Installing v$version…"
-        .German => "Installiere v$version…"
-        .French => "Installation de la v$version…"
-        .Spanish => "Instalando v$version…"
-        .Chinese => "正在安装 v$version…"
-        .Japanese => "v$version をインストール中…"
-    }
-}
-
-priv fn format_available(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Update available: v$version"
-        .German => "Update verfügbar: v$version"
-        .French => "Mise à jour disponible : v$version"
-        .Spanish => "Actualización disponible: v$version"
-        .Chinese => "有可用更新：v$version"
-        .Japanese => "v$version に更新できます"
-    }
-}
-
-priv fn format_release_title(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Capillary v$version Available"
-        .German => "Capillary v$version verfügbar"
-        .French => "Capillary v$version est disponible"
-        .Spanish => "Capillary v$version disponible"
-        .Chinese => "Capillary v$version 可用"
-        .Japanese => "Capillary v$version が利用可能です"
-    }
-}
-
-priv fn format_installed_version(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Installed v$version · Verified with SHA-256 and Apple Developer ID"
-        .German => "Installiert: v$version · Mit SHA-256 und Apple Developer ID geprüft"
-        .French => "Version installée : v$version · Vérification SHA-256 et Apple Developer ID"
-        .Spanish => "Versión instalada: v$version · Verificada con SHA-256 y Apple Developer ID"
-        .Chinese => "已安装 v$version · 已通过 SHA-256 和 Apple Developer ID 验证"
-        .Japanese => "インストール済み v$version · SHA-256 と Apple Developer ID で検証済み"
-    }
-}
-
-priv fn format_remove_title(w: Strings, n: u64) -> str {
-    match w.locale {
-        .English => if n == 1 { "Remove transfer?" } else { "Remove $n transfers?" }
-        .German => if n == 1 { "Transfer entfernen?" } else { "$n Transfers entfernen?" }
-        .French => if n == 1 { "Retirer le transfert ?" } else { "Retirer $n transferts ?" }
-        .Spanish => if n == 1 { "¿Quitar la transferencia?" } else { "¿Quitar $n transferencias?" }
-        .Chinese => if n == 1 { "移除此任务吗？" } else { "移除这 $n 个任务吗？" }
-        .Japanese => if n == 1 { "転送を削除しますか？" } else { "$n 件の転送を削除しますか？" }
-    }
-}
-
-priv fn format_free_note(w: Strings, size: str) -> str {
-    match w.locale {
-        .English => " · $size free"
-        .German => " · $size frei"
-        .French => " · $size libres"
-        .Spanish => " · $size libres"
-        .Chinese => " · 可用 $size"
-        .Japanese => " · 空き $size"
-    }
-}
-
-priv fn format_selection(w: Strings, size: str, total: str, note: str) -> str {
-    match w.locale {
-        .English => "Selected $size / $total$note"
-        .German => "Auswahl: $size / $total$note"
-        .French => "Sélection : $size / $total$note"
-        .Spanish => "Selección: $size / $total$note"
-        .Chinese => "已选择 $size / $total$note"
-        .Japanese => "選択中 $size / $total$note"
-    }
-}
-
-priv fn format_unchecked(w: Strings, label: str) -> str {
-    match w.locale {
-        .English => "$label, off"
-        .German => "$label, aus"
-        .French => "$label, désactivé"
-        .Spanish => "$label, desactivado"
-        .Chinese => "$label，已关闭"
-        .Japanese => "$label、オフ"
-    }
-}
-
-priv fn format_local_time(w: Strings, start: str, end: str) -> str {
-    match w.locale {
-        .English => "$start–$end local"
-        .German => "$start–$end Ortszeit"
-        .French => "$start–$end heure locale"
-        .Spanish => "$start–$end hora local"
-        .Chinese => "当地时间 $start–$end"
-        .Japanese => "現地時間 $start〜$end"
-    }
-}
-
-priv fn format_collapsed(w: Strings, name: str) -> str {
-    match w.locale {
-        .English => "$name, collapsed"
-        .German => "$name, eingeklappt"
-        .French => "$name, replié"
-        .Spanish => "$name, contraído"
-        .Chinese => "$name，已折叠"
-        .Japanese => "$name、折りたたみ"
-    }
-}
-
-priv fn format_upload_details(w: Strings, size: str, ratio: str, age: str) -> str {
-    match w.locale {
-        .English => "$size · Ratio $ratio · Added $age"
-        .German => "$size · Ratio $ratio · Seit $age"
-        .French => "$size · Ratio $ratio · Ajout : $age"
-        .Spanish => "$size · Ratio $ratio · Añadido: $age"
-        .Chinese => "$size · 分享率 $ratio · 添加时间 $age"
-        .Japanese => "$size · 共有比 $ratio · 追加 $age"
-    }
-}
-
-priv fn format_connections(w: Strings, active: u64, found: u64) -> str {
-    match w.locale {
-        .English => "$active connected · $found discovered"
-        .German => "$active verbunden · $found gefunden"
-        .French => "$active connectés · $found détectés"
-        .Spanish => "$active conectados · $found detectados"
-        .Chinese => "已连接 $active 个 · 已发现 $found 个"
-        .Japanese => "接続 $active 件 · 検出 $found 件"
-    }
-}
-
-priv fn format_announce_detail(w: Strings, n: u64, seconds: u64) -> str {
-    match w.locale {
-        .English => if n == 1 { "1 peer · interval ${seconds}s" } else { "$n peers · interval ${seconds}s" }
-        .German => if n == 1 { "1 Peer · Intervall ${seconds}s" } else { "$n Peers · Intervall ${seconds}s" }
-        .French => if n <= 1 { "$n pair · intervalle $seconds s" } else { "$n pairs · intervalle $seconds s" }
-        .Spanish => if n == 1 { "1 par · intervalo $seconds s" } else { "$n pares · intervalo $seconds s" }
-        .Chinese => "$n 个节点 · 间隔 $seconds 秒"
-        .Japanese => "$n ピア · 間隔 $seconds 秒"
-    }
-}
-
-priv fn format_peak(w: Strings, label: str, speed: str) -> str {
-    match w.locale {
-        .English => "$label · Peak $speed"
-        .German => "$label · Max. $speed"
-        .French => "$label · Max. $speed"
-        .Spanish => "$label · Máx. $speed"
-        .Chinese => "$label · 峰值 $speed"
-        .Japanese => "$label · 最大 $speed"
-    }
-}
-
-priv fn format_remaining(w: Strings, time: str) -> str {
-    match w.locale {
-        .English => "$time left"
-        .German => "Noch $time"
-        .French => "Reste $time"
-        .Spanish => "Resta: $time"
-        .Chinese => "剩余 $time"
-        .Japanese => "残り $time"
-    }
-}
-
-priv fn format_progress(w: Strings, done: str, total: str) -> str {
-    match w.locale {
-        .English => "   $done of $total"
-        .German => "   $done von $total"
-        .French => "   $done sur $total"
-        .Spanish => "   $done de $total"
-        .Chinese => "   $done / $total"
-        .Japanese => "   $done / $total"
-    }
-}
-
-priv fn format_uncapped(w: Strings, kind: str) -> str {
-    match w.locale {
-        .English => "$kind limit removed."
-        .German => "$kind-Limit entfernt."
-        .French => "Limite supprimée ($kind)."
-        .Spanish => "$kind sin límite."
-        .Chinese => "已取消${kind}限速。"
-        .Japanese => "${kind}の制限を解除しました。"
-    }
-}
-
-priv fn format_capped(w: Strings, kind: str, rate: str) -> str {
-    match w.locale {
-        .English => "$kind capped at $rate."
-        .German => "$kind auf $rate begrenzt."
-        .French => "$kind : limite de $rate."
-        .Spanish => "$kind limitada a $rate."
-        .Chinese => "${kind}限速已设为 $rate。"
-        .Japanese => "${kind}を $rate に制限しました。"
-    }
-}
-
-priv fn format_verified(w: Strings, name: str) -> str {
-    match w.locale {
-        .English => "Verified · $name"
-        .German => "Geprüft · $name"
-        .French => "Vérifié · $name"
-        .Spanish => "Verificado · $name"
-        .Chinese => "校验通过 · $name"
-        .Japanese => "検証済み · $name"
-    }
-}
-
-priv fn format_verification_failed(w: Strings, name: str) -> str {
-    match w.locale {
-        .English => "Verification failed · $name"
-        .German => "Prüfung fehlgeschlagen · $name"
-        .French => "Échec de la vérification · $name"
-        .Spanish => "Error de verificación · $name"
-        .Chinese => "校验失败 · $name"
-        .Japanese => "検証失敗 · $name"
-    }
-}
-
-priv fn format_up_to_date(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Capillary v$version is up to date."
-        .German => "Capillary v$version ist aktuell."
-        .French => "Capillary v$version est à jour."
-        .Spanish => "Capillary v$version está al día."
-        .Chinese => "Capillary v$version 已是最新版本。"
-        .Japanese => "Capillary v$version は最新です。"
-    }
-}
-
-priv fn format_new_version(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Capillary v$version is available."
-        .German => "Capillary v$version ist verfügbar."
-        .French => "Capillary v$version est disponible."
-        .Spanish => "Capillary v$version está disponible."
-        .Chinese => "Capillary v$version 已发布。"
-        .Japanese => "Capillary v$version が利用可能です。"
-    }
-}
-
-priv fn format_verifying(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Downloading and verifying Capillary v$version…"
-        .German => "Capillary v$version wird geladen und geprüft…"
-        .French => "Téléchargement et vérification de Capillary v$version…"
-        .Spanish => "Descargando y verificando Capillary v$version…"
-        .Chinese => "正在下载并验证 Capillary v$version…"
-        .Japanese => "Capillary v$version をダウンロードして検証中…"
-    }
-}
-
-priv fn format_updated(w: Strings, version: str) -> str {
-    match w.locale {
-        .English => "Updated to Capillary v$version. Restarting…"
-        .German => "Auf Capillary v$version aktualisiert. Neustart…"
-        .French => "Capillary v$version installé. Redémarrage…"
-        .Spanish => "Actualizado a Capillary v$version. Reiniciando…"
-        .Chinese => "已更新至 Capillary v$version。正在重启…"
-        .Japanese => "Capillary v$version に更新しました。再起動中…"
-    }
-}
-
-priv fn format_http_error(w: Strings, code: u64) -> str {
-    match w.locale {
-        .English => "GitHub returned HTTP $code."
-        .German => "GitHub meldet HTTP $code."
-        .French => "GitHub a renvoyé le code HTTP $code."
-        .Spanish => "GitHub devolvió HTTP $code."
-        .Chinese => "GitHub 返回 HTTP $code。"
-        .Japanese => "GitHub が HTTP $code を返しました。"
-    }
-}
-
-priv fn format_rates(w: Strings, down: str, up: str, limited: bool) -> str {
-    match w.locale {
-        .English => if limited { "Down $down, up $up, capped" } else { "Down $down, up $up" }
-        .German => if limited { "Download $down, Upload $up, begrenzt" } else { "Download $down, Upload $up" }
-        .French => if limited { "Réception $down, envoi $up, débit limité" } else { "Réception $down, envoi $up" }
-        .Spanish => if limited { "Descarga $down, subida $up, con límite" } else { "Descarga $down, subida $up" }
-        .Chinese => if limited { "下载 $down，上传 $up，已限速" } else { "下载 $down，上传 $up" }
-        .Japanese => if limited { "受信 $down、送信 $up、制限あり" } else { "受信 $down、送信 $up" }
-    }
-}
+// Blood treats a stored function's result as borrowing its string arguments.
+// Clone those results so they can outlive the arguments in UI state.
+pub fn Strings.listen_error(w: Strings, port: u16) -> str { (messages(w).listen_error)(port) }
+pub fn Strings.cleanup_error(w: Strings, path: str, resume: str) -> str { (messages(w).cleanup_error)(path, resume).clone() }
+pub fn Strings.selected_count(w: Strings, n: u64) -> str { (messages(w).selected_count)(n) }
+pub fn Strings.file_count(w: Strings, n: u64) -> str { (messages(w).file_count)(n) }
+pub fn Strings.transfer_count(w: Strings, n: u64) -> str { (messages(w).transfer_count)(n) }
+pub fn Strings.showing(w: Strings, n: u64, size: str, total: u64) -> str { (messages(w).showing)(n, size, total).clone() }
+pub fn Strings.free_disk(w: Strings, size: str) -> str { (messages(w).free_disk)(size).clone() }
+pub fn Strings.installing_version(w: Strings, version: str) -> str { (messages(w).installing_version)(version).clone() }
+pub fn Strings.available(w: Strings, version: str) -> str { (messages(w).available)(version).clone() }
+pub fn Strings.release_title(w: Strings, version: str) -> str { (messages(w).release_title)(version).clone() }
+pub fn Strings.installed_version(w: Strings, version: str) -> str { (messages(w).installed_version)(version).clone() }
+pub fn Strings.remove_title(w: Strings, n: u64) -> str { (messages(w).remove_title)(n) }
+pub fn Strings.free_note(w: Strings, size: str) -> str { (messages(w).free_note)(size).clone() }
+pub fn Strings.selection(w: Strings, size: str, total: str, note: str) -> str { (messages(w).selection)(size, total, note).clone() }
+pub fn Strings.unchecked(w: Strings, label: str) -> str { (messages(w).unchecked)(label).clone() }
+pub fn Strings.local_time(w: Strings, start: str, end: str) -> str { (messages(w).local_time)(start, end).clone() }
+pub fn Strings.collapsed(w: Strings, name: str) -> str { (messages(w).collapsed)(name).clone() }
+pub fn Strings.upload_details(w: Strings, size: str, ratio: str, age: str) -> str { (messages(w).upload_details)(size, ratio, age).clone() }
+pub fn Strings.connections(w: Strings, active: u64, found: u64) -> str { (messages(w).connections)(active, found) }
+pub fn Strings.announce_detail(w: Strings, n: u64, seconds: u64) -> str { (messages(w).announce_detail)(n, seconds) }
+pub fn Strings.peak(w: Strings, label: str, speed: str) -> str { (messages(w).peak)(label, speed).clone() }
+pub fn Strings.remaining(w: Strings, time: str) -> str { (messages(w).remaining)(time).clone() }
+pub fn Strings.progress(w: Strings, done: str, total: str) -> str { (messages(w).progress)(done, total).clone() }
+pub fn Strings.uncapped(w: Strings, kind: str) -> str { (messages(w).uncapped)(kind).clone() }
+pub fn Strings.capped(w: Strings, kind: str, rate: str) -> str { (messages(w).capped)(kind, rate).clone() }
+pub fn Strings.verified(w: Strings, name: str) -> str { (messages(w).verified)(name).clone() }
+pub fn Strings.verification_failed(w: Strings, name: str) -> str { (messages(w).verification_failed)(name).clone() }
+pub fn Strings.up_to_date(w: Strings, version: str) -> str { (messages(w).up_to_date)(version).clone() }
+pub fn Strings.new_version(w: Strings, version: str) -> str { (messages(w).new_version)(version).clone() }
+pub fn Strings.verifying(w: Strings, version: str) -> str { (messages(w).verifying)(version).clone() }
+pub fn Strings.updated(w: Strings, version: str) -> str { (messages(w).updated)(version).clone() }
+pub fn Strings.http_error(w: Strings, code: u64) -> str { (messages(w).http_error)(code) }
+pub fn Strings.rates(w: Strings, down: str, up: str, limited: bool) -> str { (messages(w).rates)(down, up, limited).clone() }

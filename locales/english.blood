@@ -243,3 +243,41 @@ priv fn english() -> Strings {
         locale: .English
     }
 }
+
+priv fn english_messages() -> Messages {
+    Messages {
+        listen_error: { port => "Could not listen on TCP port $port." }
+        cleanup_error: { path, resume => "Saved $path, but could not remove $resume." }
+        selected_count: { n => "$n transfers selected" }
+        file_count: { n => if n == 1 { "1 file" } else { "$n files" } }
+        transfer_count: { n => if n == 1 { "1 transfer" } else { "$n transfers" } }
+        showing: { n, size, total => "Showing $n ($size) of $total" }
+        free_disk: { size => "Disk $size free" }
+        installing_version: { version => "Installing v$version…" }
+        available: { version => "Update available: v$version" }
+        release_title: { version => "Capillary v$version Available" }
+        installed_version: { version => "Installed v$version · Verified with SHA-256 and Apple Developer ID" }
+        remove_title: { n => if n == 1 { "Remove transfer?" } else { "Remove $n transfers?" } }
+        free_note: { size => " · $size free" }
+        selection: { size, total, note => "Selected $size / $total$note" }
+        unchecked: { label => "$label, off" }
+        local_time: { start, end => "$start–$end local" }
+        collapsed: { name => "$name, collapsed" }
+        upload_details: { size, ratio, age => "$size · Ratio $ratio · Added $age" }
+        connections: { active, found => "$active connected · $found discovered" }
+        announce_detail: { n, seconds => if n == 1 { "1 peer · interval ${seconds}s" } else { "$n peers · interval ${seconds}s" } }
+        peak: { label, speed => "$label · Peak $speed" }
+        remaining: { time => "$time left" }
+        progress: { done, total => "   $done of $total" }
+        uncapped: { kind => "$kind limit removed." }
+        capped: { kind, rate => "$kind capped at $rate." }
+        verified: { name => "Verified · $name" }
+        verification_failed: { name => "Verification failed · $name" }
+        up_to_date: { version => "Capillary v$version is up to date." }
+        new_version: { version => "Capillary v$version is available." }
+        verifying: { version => "Downloading and verifying Capillary v$version…" }
+        updated: { version => "Updated to Capillary v$version. Restarting…" }
+        http_error: { code => "GitHub returned HTTP $code." }
+        rates: { down, up, limited => if limited { "Down $down, up $up, capped" } else { "Down $down, up $up" } }
+    }
+}

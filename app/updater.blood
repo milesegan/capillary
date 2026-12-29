@@ -160,7 +160,7 @@ priv fn update_message(w: Strings, failure: UpdateFailure) -> str {
     match failure {
         .Network => w.network_error.clone()
         .RateLimited => w.rate_error.clone()
-        .Http(code) => format_http_error(w, code)
+        .Http(code) => w.http_error(code)
         .ArchiveMissing => w.archive_missing.clone()
         .SumsMissing => w.sums_missing.clone()
         .Checksum => w.checksum_error.clone()
@@ -287,21 +287,21 @@ priv fn apply_update_event(mut s: Desktop, move ev: UpdateEvent) {
             s.updater.phase = .UpToDate
             s.updater.release = .None
             if s.overlay is .Release { s.overlay = .None }
-            if manual { notify(mut s, format_up_to_date(s.words, APP_VERSION)) }
+            if manual { notify(mut s, s.words.up_to_date(APP_VERSION)) }
         }
         .Available { version, notes, url } => {
             s.updater.release = .Some(Release { version: version.clone(), notes: move notes, url: move url })
             if s.updater.phase is .Installing { return }
             s.updater.phase = .Available
-            notify(mut s, format_new_version(s.words, version))
+            notify(mut s, s.words.new_version(version))
         }
         .Installing { version } => {
             s.updater.phase = .Installing
-            notify(mut s, format_verifying(s.words, version))
+            notify(mut s, s.words.verifying(version))
         }
         .Installed { version, app_path } => {
             s.updater.phase = .Installed { app: move app_path }
-            notify(mut s, format_updated(s.words, version))
+            notify(mut s, s.words.updated(version))
         }
         .Failed { manual, failure } => {
             if manual {

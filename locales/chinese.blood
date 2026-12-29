@@ -243,3 +243,41 @@ priv fn chinese() -> Strings {
         locale: .Chinese
     }
 }
+
+priv fn chinese_messages() -> Messages {
+    Messages {
+        listen_error: { port => "无法监听 TCP 端口 $port。" }
+        cleanup_error: { path, resume => "已保存 $path，但无法删除 $resume。" }
+        selected_count: { n => "已选择 $n 个任务" }
+        file_count: { n => "$n 个文件" }
+        transfer_count: { n => "$n 个任务" }
+        showing: { n, size, total => "显示 $n 项（$size），共 $total 项" }
+        free_disk: { size => "可用空间 $size" }
+        installing_version: { version => "正在安装 v$version…" }
+        available: { version => "有可用更新：v$version" }
+        release_title: { version => "Capillary v$version 可用" }
+        installed_version: { version => "已安装 v$version · 已通过 SHA-256 和 Apple Developer ID 验证" }
+        remove_title: { n => if n == 1 { "移除此任务吗？" } else { "移除这 $n 个任务吗？" } }
+        free_note: { size => " · 可用 $size" }
+        selection: { size, total, note => "已选择 $size / $total$note" }
+        unchecked: { label => "$label，已关闭" }
+        local_time: { start, end => "当地时间 $start–$end" }
+        collapsed: { name => "$name，已折叠" }
+        upload_details: { size, ratio, age => "$size · 分享率 $ratio · 添加时间 $age" }
+        connections: { active, found => "已连接 $active 个 · 已发现 $found 个" }
+        announce_detail: { n, seconds => "$n 个节点 · 间隔 $seconds 秒" }
+        peak: { label, speed => "$label · 峰值 $speed" }
+        remaining: { time => "剩余 $time" }
+        progress: { done, total => "   $done / $total" }
+        uncapped: { kind => "已取消${kind}限速。" }
+        capped: { kind, rate => "${kind}限速已设为 $rate。" }
+        verified: { name => "校验通过 · $name" }
+        verification_failed: { name => "校验失败 · $name" }
+        up_to_date: { version => "Capillary v$version 已是最新版本。" }
+        new_version: { version => "Capillary v$version 已发布。" }
+        verifying: { version => "正在下载并验证 Capillary v$version…" }
+        updated: { version => "已更新至 Capillary v$version。正在重启…" }
+        http_error: { code => "GitHub 返回 HTTP $code。" }
+        rates: { down, up, limited => if limited { "下载 $down，上传 $up，已限速" } else { "下载 $down，上传 $up" } }
+    }
+}

@@ -278,11 +278,11 @@ priv fn progress_line(s: Desktop, mut v: ui.View<Action>, r: Update, accent: u32
     let track = v.style(ui.Style { bg: .Some(rgb(TRACK)), corners: .Capsule })
     let fill = v.style(ui.Style { bg: .Some(rgb(accent)), corners: .Capsule })
     // The Status row below covers paused, stalled and failed transfers.
-    let left = if is_fetched(r) { s.words.complete.clone() } else if r.rate > 0 && r.total > r.done { format_remaining(s.words, eta(s.words, r)) } else { "" }
+    let left = if is_fetched(r) { s.words.complete.clone() } else if r.rate > 0 && r.total > r.done { s.words.remaining(eta(s.words, r)) } else { "" }
     v.col("progress", ui.Box { gap: ITEM_GAP }) { mut v =>
         v.row("nums", ui.Box { align: .Center }) { mut v =>
             v.text("pct", "$pct%", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-            v.text("of", format_progress(s.words, amount(s.words, r.done), amount(s.words, r.total)), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
+            v.text("of", s.words.progress(amount(s.words, r.done), amount(s.words, r.total)), v.style(font_tnum(13.0, ui.FACE_REGULAR, INK2, .Left)))
             space(mut v)
             if !left.is_empty() { v.text("left", left, v.style(font_tnum(13.0, ui.FACE_MEDIUM, INK1, .Right))) }
         }

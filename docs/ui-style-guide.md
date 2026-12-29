@@ -7,9 +7,9 @@ Tokens and formatting live in [theme.blood](../ui/theme.blood), shared controls 
 ## Localization
 
 - Use the active `s.words` catalog for controls, accessibility text, menus and messages. Add required fields to [Strings](../locales/strings.blood) and supply them in every [language catalog](../locales/). Keep fields required and construct each catalog in full.
-- For text with arguments, write a typed function in [messages.blood](../locales/messages.blood). Match every language explicitly and translate the whole message, including plural forms. Keep worker events typed and format their messages in the UI using the active language.
+- For text with arguments, add a required function field to [Messages](../locales/messages.blood) and expose it as a method such as `s.words.file_count(n)`. Translate the whole message, including plural forms, in each language’s `*_messages()` constructor. Keep worker events typed and format their messages in the UI using the active language.
 - Use typed state for transfer details and errors. Keep control IDs, actions, paths, user content and protocol values independent of the display language. Search and the inspector share `status_text`.
-- Settings → Appearance selects the language. System uses the first supported macOS language at launch and falls back to English. Keep preference numbers stable. When adding a language, extend the language enum, system tag matching, preference mapping, selector and screenshot coverage together.
+- Settings → Appearance selects the language. System uses the first supported macOS language at launch and falls back to English. Keep preference numbers stable. When adding a language, extend the language enum, system tag matching, label and message selectors, preference mapping, selector and screenshot coverage together.
 - Review all languages at both window sizes in light and dark mode. English captures have no prefix. The others use `de-`, `fr-`, `es-`, `zh-` and `ja-`.
 
 ## Spacing
