@@ -3,7 +3,7 @@ namespace capillary
 priv fn visual_state(screen: str, theme: str, w: f32) -> Desktop {
     let base = match screen {
         "settings-general" | "settings-bandwidth" | "settings-network" | "settings-appearance" => "settings",
-        "trackers" | "limits" | "open" | "no-match" | "toast" | "standard" | "remove-multi" => "default",
+        "quitting" | "trackers" | "limits" | "open" | "no-match" | "toast" | "standard" | "remove-multi" => "default",
         _ => screen,
     }
     let s = showcase_state(base)
@@ -14,7 +14,11 @@ priv fn visual_state(screen: str, theme: str, w: f32) -> Desktop {
     } else {
         s.prefs.theme = if theme == "light" { 1 } else { 0 }
     }
-    if screen == "standard" {
+    if screen == "quitting" {
+        s.quitting = true
+        s.quit_elapsed = QUIT_DELAY_NS + QUIT_SWEEP_NS / 2
+        s.reduce_motion = false
+    } else if screen == "standard" {
         s.prefs.compact = false
         s.inspect = false
         s.show_tracker = true
@@ -75,7 +79,7 @@ test "render Capillary visual references" {
             "default", "list", "standard", "expanded", "files", "peers", "trackers", "limits",
             "bulk", "bw", "tracker", "context", "columns", "new", "open", "review",
             "remove", "remove-multi", "settings-general", "settings-bandwidth",
-            "settings-network", "settings-appearance", "about", "update", "empty", "no-match", "toast",
+            "settings-network", "settings-appearance", "about", "update", "quitting", "empty", "no-match", "toast",
         ]
         let captures = 0u64
         for theme in ["light", "dark"] {

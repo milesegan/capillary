@@ -110,7 +110,7 @@ priv fn has_expected_size(path: str, length: u64) -> bool needs { std.sys.Fs } {
     stat.kind == .File && stat.len == length
 }
 
-priv fn verify_saved(s: Desktop,r: Update) -> bool needs { std.sys.Fs } {
+priv fn verify_saved(s: Desktop,r: Update, stopping: || -> bool) -> bool needs { std.sys.Fs } {
     let .Ok(m) = try cached(s,r) else { return false }
     let .Ok(t) = try published(r,m) else { return false }
     let .Ok(hashes) = try digests(m) else { return false }
@@ -118,12 +118,14 @@ priv fn verify_saved(s: Desktop,r: Update) -> bool needs { std.sys.Fs } {
     t.omitted = r.omitted.clone()
     if t.members.is_empty() && !has_expected_size(t.path,t.total) { return false }
     for i in 0..t.members.len() {
+        if stopping() { return false }
         let member = t.members[i]
         if stored_member(t,i) && !has_expected_size(std.path.join(t.path,member.relative),member.length) { return false }
     }
     let proofs = if r.omitted.is_empty() { Vec.new<u8>() } else { std.sys.Fs.read("${cache_path(s,r.token)}.proofs") ?? [] }
     let plan = playbook(t,m,count)
     for i in 0..count {
+        if stopping() { return false }
         if plan.demand[i] == 0 { continue }
         let block: Option<Vec<u8>> = try verified_bytes(t,hashes,i,proofs)
         if block.is_none() { return false }
@@ -257,6 +259,8 @@ priv fn nat_map(ip: str, port: u16, seconds: u32) needs { std.sys.Net, std.sys.P
     q.push_u16_be(port)
     q.push_u32_be(seconds)
     std.sys.Net.send(fd,q)?
+    // Removal is best effort. No retry depends on the router's reply.
+    if seconds == 0 { return }
     let p = watch(fd)?
     defer release(mut p)
     ready(mut p,2)?
@@ -294,7 +298,7 @@ priv fn serve_bound(server: std.os.Fd, lib: Mutex<Library>, seeds: std.sync.Chan
 }
 
 priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     provide { TransferControl.Unrestricted } {
         // Keep retrying a busy port, but report it once.
         let reported = 0u16
@@ -310,7 +314,7 @@ priv fn listen_seeds(lib: Mutex<Library>, updates: std.sync.Channel<Event>, seed
                     let _ = updates.try_send(.Notice { text: "Could not listen on TCP port $port.", failed: true })
                 }
             }
-            std.sys.Clock.sleep(std.time.Duration { ns: 500000000 })
+            std.tasks.sleep(std.time.Duration { ns: 500000000 }) catch { std.tasks.Cancelled { .. } => return }
         }
     }
 }
@@ -327,13 +331,14 @@ test "verify rejects extra bytes and missing empty members" {
         std.sys.Fs.write_all(fd,data)?
         std.sys.Fs.create_dir_mode("saved",448)?
         assert materialize(fd,"saved",layout(info)?.members)?
-        assert verify_saved(s,r)
+        assert !verify_saved(s,r) { true }
+        assert verify_saved(s,r) { false }
         std.sys.Fs.remove("saved/nested/empty.txt")?
-        assert !verify_saved(s,r)
+        assert !verify_saved(s,r) { false }
         std.sys.write_text("saved/nested/empty.txt","")?
         let file = std.sys.Fs.open("saved/first.bin",.ReadWriteNoFollow)?
         defer std.sys.Fs.close_quiet(move file)
         let _ = std.sys.Fs.write_at(file,7,"extra")?
-        assert !verify_saved(s,r)
+        assert !verify_saved(s,r) { false }
     }
 }

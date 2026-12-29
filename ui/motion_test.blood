@@ -128,3 +128,26 @@ test "the first inspector click opens a restored list with no selection and the 
         }
     }
 }
+
+test "quit dialog delays feedback and respects Reduce Motion" {
+    let s = Desktop { quitting: true, quit_elapsed: QUIT_DELAY_NS - 1 }
+    let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+    let sh = ui.Window.headless(.Light)
+    let status = ui.key("root").child("quit-modal").child("m-center").child("m-mid").child("m-card").child("status")
+    let segment = status.child("track").child("segment")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(status).is_none()
+    s.quit_elapsed = QUIT_DELAY_NS
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(start) = scene.rect_of(segment) else { assert false; return }
+    s.quit_elapsed += QUIT_SWEEP_NS
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let .Some(end) = scene.rect_of(segment) else { assert false; return }
+    assert end.x > start.x && end.w == start.w
+    s.reduce_motion = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert scene.rect_of(status).is_some() && scene.rect_of(segment).is_none()
+}

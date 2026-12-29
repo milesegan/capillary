@@ -158,26 +158,36 @@ test "quitting ends a peer lookup without trying the remaining routers" {
     let calls = std.sync.Channel.new<bool>(0)
     defer std.sync.Channel.release(move calls)
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, std.sim.SimNet, PatientPoll,
-        SlowNames(calls), std.tasks.PoolTasks, Traffic.Unlimited } {
+        SlowNames(calls), MacRename, std.tasks.PoolTasks, Traffic.Unlimited } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-quit-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let file = "${std.r#test.TempDir.path(tmp)}/list"
         let info = fixture_info(fixture_data(),false)
         let row = Update { key: 1, stage: .Seeding, token: "seed", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}" }
         std.sys.Fs.write(cache_path(Desktop { file: file.clone() },row.token),info)?
-        let updates = std.sync.Channel.new<Event>(0)
-        defer std.sync.Channel.release(move updates)
+        let channels = DesktopChannels {}
+        defer release_desktop(move channels)
+        let pool_io = WorkerChannels {}
+        defer release_channels(move pool_io)
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let s = Desktop { file: file.clone(), rows: [row.clone()] }
         let seeds = std.sync.Channel.new<SeedSocket>(1)
         defer drain_seeds(move seeds)
         // Port 0 keeps the listener closed.
         let library = Mutex.new(Library { rows: [move row], file: move file, dht: true })
         defer { let _ = Mutex.into_inner(move library) }
         scope {
-            let sharing = fork { share_loop(library,updates,seeds) }
+            let background = fork { run_workers("", "", channels, library, seeds, pool_io, live) }
             let asked = calls.recv_timeout(3000000000)
-            library.with { mut l => l.quitting = true }
-            std.tasks.Task.join_ok(move sharing)
+            let _ = channels.updates.try_send(.Uploaded { key: 1, bytes: 123, at: 1 })
+            let _ = channels.shutdown.try_send(s.clone())
+            channels.shutdown.close()
+            std.tasks.Task.join_ok(move background)
             assert asked is .Ok(true)
+            assert channels.finished.is_closed()
+            let saved = std.json.decode<Vec<SavedRow>>(std.sys.Fs.read_text(s.file)?)?
+            assert saved.len() == 1 && saved[0].sent == 123
         }
         assert !(calls.try_recv() is .Ok(_))
     }

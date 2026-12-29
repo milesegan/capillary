@@ -64,6 +64,7 @@ priv enum FileChoice {
 }
 
 priv enum Action {
+    Quit
     WindowDrag { kind: ui.DragKind }
     FilePriority { index: u64, choice: FileChoice }
     Command { op: str }
@@ -129,6 +130,8 @@ priv fn open_magnet(mut s: Desktop, move link: str) {
 }
 
 priv struct Desktop {
+    quitting: bool = false
+    quit_elapsed: u64 = 0
     pending: Vec<str> = []
     choose_files: bool = false
     filter: u64 = 0
@@ -318,7 +321,8 @@ priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Event>, dir: s
         let .Ok(job) = try pool_io.ready.recv() else { break }
         defer { let _ = pool_io.done.try_send(if job.magnet.preview { .None } else { .Some(job.key) }) }
         if job.verify is .Some(r) {
-            let ok = verify_saved(Desktop { file: job.cache.clone() }, r)
+            let ok = verify_saved(Desktop { file: job.cache.clone() }, r) { pool_io.ready.is_closed() }
+            if pool_io.ready.is_closed() { break }
             let status = if ok { "Verified · ${title(r)}" } else { "Verification failed · ${title(r)}" }
             let _ = updates.try_send(.Notice { text: move status, failed: !ok })
             continue
@@ -710,7 +714,69 @@ test "Capillary takes over Perfusion's saved transfers once Perfusion quits" {
     }
 }
 
-priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>, update_events: std.sync.Channel<UpdateEvent>) -> u8 needs { MacRename, Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+priv struct DesktopChannels {
+    update_reqs: std.sync.Channel<UpdateReq> = std.sync.Channel.new<UpdateReq>(0)
+    update_events: std.sync.Channel<UpdateEvent> = std.sync.Channel.new<UpdateEvent>(0)
+    jobs: std.sync.Channel<Job> = std.sync.Channel.new<Job>(0)
+    updates: std.sync.Channel<Event> = std.sync.Channel.new<Event>(0)
+    shutdown: std.sync.Channel<Desktop> = std.sync.Channel.new<Desktop>(1)
+    finished: std.sync.Channel<bool> = std.sync.Channel.new<bool>(1)
+}
+
+priv fn release_desktop(move channels: DesktopChannels) {
+    let DesktopChannels { update_reqs, update_events, jobs, updates, shutdown, finished } = move channels
+    std.sync.Channel.release(move update_reqs)
+    std.sync.Channel.release(move update_events)
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move updates)
+    std.sync.Channel.release(move shutdown)
+    std.sync.Channel.release(move finished)
+}
+
+priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: Mutex<Library>,
+    seeds: std.sync.Channel<SeedSocket>, pool_io: WorkerChannels, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
+    needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    defer channels.finished.close()
+    let snapshot = Desktop {}
+    scope {
+        let sharing = fork { share_loop(library, channels.updates, seeds) }
+        let workers = fork { pool(pool_io, channels.updates, dir, live, seeds) }
+        let updater = fork {
+            provide { std.sys.Env.Empty, http.DnsLookup } {
+                provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
+                    provide { self_update.Fetch.Anonymous } {
+                        provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                            update_worker(channels.update_reqs, channels.update_events, support)
+                        }
+                    }
+                }
+            }
+        }
+        snapshot = channels.shutdown.recv() ?? Desktop { locked: true }
+        channels.update_reqs.close()
+        channels.update_events.close()
+        library.with { mut state => state.quitting = true }
+        channels.jobs.close()
+        std.sync.Shared.with_mutex(live) { mut entries => entries.clear() }
+        pool_io.ready.close()
+        pool_io.grow.close()
+        std.tasks.Task.cancel(move sharing)
+        std.tasks.Task.cancel(move workers)
+        std.tasks.Task.cancel(move updater)
+    }
+    save_prefs(mut snapshot)
+    channels.updates.close()
+    let _ = drain(mut snapshot, channels.updates, channels.jobs, live)
+    save(mut snapshot)
+}
+
+priv fn desktop_window(s: Desktop, mut shell: ui.app.Shell<u64, Action>) {
+    shell.window(1, "Capillary", s.prefs.width.to_f32(), s.prefs.height.to_f32())
+    shell.on_close(.Quit)
+    shell.on_quit(.Quit)
+}
+
+priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
     if !adopt_support(std.path.join(std.path.parent(support) ?? ".", "Perfusion"), support)? {
         show_alert("Quit Perfusion first", "Capillary is the new name for Perfusion. Quit Perfusion, then open Capillary again to bring your transfers over.")
         return 2
@@ -720,10 +786,8 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     let guard = std.sys.Fs.try_lock_path(s.file)?
     let .Some(lock) = move guard else { return 2 }
     let relaunch = ""
-    let jobs = std.sync.Channel.new<Job>(0)
-    defer std.sync.Channel.release(move jobs)
-    let updates = std.sync.Channel.new<Event>(0)
-    defer std.sync.Channel.release(move updates)
+    let channels = DesktopChannels {}
+    defer release_desktop(move channels)
     let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     s.prefs = get_prefs(s.file)
     s.prefs.concurrent = std.num.max(1, s.prefs.concurrent)
@@ -737,8 +801,8 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     s.inspect = s.prefs.inspect
     s.now_sec = std.sys.Clock.wall().ns.to_u64() / 1000000000
     s.hour = local_hour()
-    if s.prefs.auto_update { let _ = update_reqs.try_send(.Check { manual: false }) }
-    let loaded: Option<()> = try restore(mut s, jobs, live)
+    if s.prefs.auto_update { let _ = channels.update_reqs.try_send(.Check { manual: false }) }
+    let loaded: Option<()> = try restore(mut s, channels.jobs, live)
     if loaded.is_none() {
         s.locked = true
         s.hint = "Could not read transfers.json. Your existing transfer list was preserved."
@@ -756,34 +820,37 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
     let pool_io = WorkerChannels {}
     defer release_channels(move pool_io)
     let budget = std.sync.Shared.new_mutex(Budget { prefs: s.prefs.clone() })
+    // The outer scope keeps AppKit running while the inner scope cancels
+    // and joins every worker. Only the final snapshot is written after join.
     provide { Traffic.Meter(budget.share()) } {
         scope {
-            let sharing = fork { share_loop(library, updates, seeds) }
-            let workers = fork { pool(pool_io, updates, dir, live, seeds) }
+            let background = fork {
+                run_workers(dir, support, channels, library, seeds, pool_io, live)
+            }
             loop {
                 let instant = std.sys.Clock.now()
                 let stalled = std.sync.Shared.with_mutex(budget) { mut b =>
                     sync_upload_caps(mut b,s.rows)
                     let changed = expire_downloads(mut b, mut s.rows, instant)
-                    dispatch(mut queue, mut b, instant, jobs, pool_io, live)
+                    dispatch(mut queue, mut b, instant, channels.jobs, pool_io, live)
                     changed
                 }
                 if stalled { runner.invalidate_all() }
                 let busy = running(s) > 0 || updating(s.updater)
                 runner.set_idle_wait_ms(if busy { 100 } else { 1000 })
                 let more = runner.next(mut s,
-                    { _state, mut shell => shell.window(1, "Capillary", _state.prefs.width.to_f32(), _state.prefs.height.to_f32()) },
+                    desktop_window,
                     { _id, state, mut v => draw(state, mut v) },
-                    { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, jobs, live) })
+                    { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, channels.jobs, live) })
                 std.sync.Shared.with_mutex(budget) { mut b => b.prefs = s.prefs.clone() }
-                if !more || runner.open_count() == 0 { break }
-                if std.mem.replace(mut s.updater.request,.None) is .Some(req) { let _ = update_reqs.try_send(req) }
-                if drain_updates(mut s, update_events) { runner.invalidate_all() }
+                if s.quitting || !more || runner.open_count() == 0 { break }
+                if std.mem.replace(mut s.updater.request,.None) is .Some(req) { let _ = channels.update_reqs.try_send(req) }
+                if drain_updates(mut s, channels.update_events) { runner.invalidate_all() }
                 if s.updater.phase is .Installed { app } {
                     relaunch = app.clone()
                     break
                 }
-                let changed = drain(mut s, updates, jobs, live)
+                let changed = drain(mut s, channels.updates, channels.jobs, live)
                 if item == 0 { item = setup_mac() }
                 show_status_item(item, s.prefs.menu_bar)
                 if runner.window(1) is .Some(win) {
@@ -795,7 +862,7 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                 while call(box, c"count") > 0 {
                     let op = string_value(call(box, c"firstObject"))
                     let _ = call(box, c"removeObjectAtIndex:", 0)
-                    if op.starts_with("!") { act(mut s, .Command(op[1..].clone()), jobs, live) }
+                    if op.starts_with("!") { act(mut s, .Command(op[1..].clone()), channels.jobs, live) }
                     else { s.pending.push(move op) }
                     runner.invalidate_all()
                 }
@@ -847,22 +914,25 @@ priv fn desktop(dir: str, support: str, update_reqs: std.sync.Channel<UpdateReq>
                 }
             }
             std.sync.Shared.with_mutex(budget) { mut b => b.upload_caps.clear() }
-            library.with { mut state => state.quitting = true }
-            std.tasks.Task.cancel(move sharing)
-            jobs.close()
-            std.sync.Shared.with_mutex(live) { mut entries => entries.clear() }
-            pool_io.ready.close()
-            pool_io.grow.close()
-            std.tasks.Task.cancel(move workers)
+            s.quitting = true
+            let started = std.sys.Clock.now()
+            // One producer sends exactly once into an empty, buffered channel.
+            let _ = channels.shutdown.try_send(s.clone())
+            channels.shutdown.close()
+            runner.set_idle_wait_ms(33)
+            while !channels.finished.is_closed() && runner.open_count() > 0 {
+                s.quit_elapsed = std.sys.Clock.now() - started
+                runner.invalidate_all()
+                if !runner.next(mut s, desktop_window,
+                    { _id, state, mut v => draw(state, mut v) },
+                    { mut _state, move _action, mut _cmds => () }) { break }
+            }
+            std.tasks.Task.join_ok(move background)
         }
     }
     let _ = Mutex.into_inner(move library)
     std.sync.Shared.release_mutex(move budget)
-    save_prefs(mut s)
-    updates.close()
-    let _ = drain(mut s, updates, jobs, live)
     std.sync.Shared.release_mutex(move live)
-    save(mut s)
     std.sys.Fs.Lock.release(move lock)
     if !relaunch.is_empty() { let _ = launch_app(relaunch) }
     0
@@ -1173,6 +1243,35 @@ test "native Add Magnet menu accepts the first typed character after opening" {
                 }
             }
             assert s.input == "m"
+        }
+    }
+}
+
+test "window close and app quit keep pumping events until workers finish" {
+    provide { TestHost, Cocoa, ui.WindowHost } {
+        let channels = DesktopChannels {}
+        defer release_desktop(move channels)
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        for mods in [0u32, ui.QUIT_APP] {
+            let s = Desktop { locked: true }
+            let runner = ui.app.Runner.open_headless<u64, Action>()
+            defer runner.close()
+            runner.set_idle_wait_ms(0)
+            for turn in 0..4 {
+                assert runner.next(mut s, desktop_window,
+                    { _id, state, mut v => draw(state, mut v) },
+                    { mut state, move action, mut cmds => handle_ui(mut state, move action, mut cmds, channels.jobs, live) })
+                assert runner.open_count() == 1
+                if turn == 0 {
+                    assert !s.quitting
+                } else {
+                    assert s.quitting
+                    s.quit_elapsed = QUIT_DELAY_NS + turn * 100000000
+                    runner.invalidate_all()
+                }
+                assert runner.with_window(1, { mut sh => assert sh.post_event(ui.engine.EV_QUIT, mods, 0, 0) })
+            }
         }
     }
 }

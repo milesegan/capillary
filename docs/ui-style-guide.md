@@ -126,6 +126,7 @@ Use `QUICK_MOTION` for fades and `STANDARD_MOTION` for position and size, with t
 | Inspector | Reveal inside a clipped container. Expand and collapse with the same timing, deriving panel and chart heights together |
 | Progress | `v.spring_size()` with an explicit standard transition on fixed-width fills that stay mounted at zero and full. Key inspector progress by transfer. Numbers update immediately |
 | Popovers and dialogs | Fade in with `overlay_opacity` from the persistent root. Dismiss immediately |
+| Quitting | Keep the window responsive. After 400 ms, show the quit dialog with an indeterminate bar. With Reduce Motion, show only the status text. |
 | Toasts | `fade_enter` and `fade_exit` on the wrapper. The fading copy takes no clicks |
 
 With Reduce Motion on, `Palette.motion()` is false: use final values and skip transitions, springs and fades. Test intermediate and settled frames in [motion_test.blood](../ui/motion_test.blood).

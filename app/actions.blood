@@ -91,6 +91,7 @@ priv fn notify(mut s: Desktop, msg: str) {
 
 priv fn handle_ui(mut s: Desktop, move action: Action, mut cmds: ui.Cmds<Action>, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    if s.quitting { return }
     let opening = !(s.overlay is .Magnet)
     let focus = action is .Command("focus-magnet")
     let clear_search = action is .Command("clear-search")
@@ -103,11 +104,13 @@ priv fn handle_ui(mut s: Desktop, move action: Action, mut cmds: ui.Cmds<Action>
 
 priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
     needs { Cocoa, std.sys.Fs, std.sys.Random, std.sys.Clock } {
-    if s.locked && !(action is .WindowDrag) { return }
+    if s.quitting { return }
+    if s.locked && !(action is .WindowDrag || action is .Quit) { return }
     if dialog_open(s) && (action is .Nav || action is .QuickToggle) { return }
     if s.overlay is .Review { .. } && action is .Select { return }
     if s.overlay is .Remove && action is .Select { s.overlay = .None }
     match move action {
+        .Quit => { s.quitting = true; return },
         .WindowDrag(kind) => { drag_window(mut s, kind); return },
         .Search(query) => { s.query = move query; s.selected.clear(); close_for_selection(mut s); return },
         .Filter(index) => { s.filter = index; s.selected.clear(); close_for_selection(mut s); return },

@@ -386,3 +386,29 @@ test "Escape closes every dialog and About keeps an open draft" {
         }
     }
 }
+
+// A slow peer has no useful percentage. Sweep a segment until the last
+// worker exits, leaving the status text alone with Reduce Motion enabled.
+priv const QUIT_DELAY_NS: u64 = 400000000
+priv const QUIT_SWEEP_NS: u64 = 900000000
+priv const QUIT_WIDTH: f32 = 340.0
+
+priv fn quit_dialog(mut v: ui.View<Action>, elapsed: u64) needs { Palette } {
+    modal_shell(mut v, 1.0, "quit-modal", QUIT_WIDTH) { mut v =>
+        v.col("status", ui.Box { gap: CONTROL_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
+            v.text("title", "Quitting Capillary…", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
+            v.text("detail", "Closing connections and saving progress.", v.style(font(13.0, ui.FACE_REGULAR, INK2)))
+            if Palette.motion() {
+                let width = QUIT_WIDTH - 2.0 * DIALOG_INSET
+                let phase = (elapsed - QUIT_DELAY_NS) % (2 * QUIT_SWEEP_NS)
+                let offset = std.num.min(phase, 2 * QUIT_SWEEP_NS - phase).to_f32() / QUIT_SWEEP_NS.to_f32()
+                let track = v.style(ui.Style { bg: .Some(rgb(TRACK)), corners: .Capsule })
+                let fill = v.style(ui.Style { bg: .Some(rgb(BLUE)), corners: .Capsule })
+                v.row("track", ui.Box { w: .Fixed(width), h: .Fixed(TEXT_GAP), style: track, gap: 0.0 }) { mut v =>
+                    v.spacer("lead", .Fixed(width * 0.75 * offset), .Fill)
+                    v.rect("segment", ui.Box { w: .Fixed(width * 0.25), h: .Fill, style: fill })
+                }
+            }
+        }
+    }
+}

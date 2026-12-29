@@ -541,6 +541,11 @@ priv fn paint(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             footer(s, mut v, list.len(), vis_bytes, total_peers)
         }
 
+        if s.quitting && s.quit_elapsed >= QUIT_DELAY_NS {
+            quit_dialog(mut v, s.quit_elapsed)
+            return
+        }
+
         // Layer 1: Floating Popovers (Bandwidth, Tracker, Context Menu, Columns)
         let pop_alpha = overlay_opacity(mut v, "popover-opacity", s.overlay is .Menu { .. })
         if s.overlay is .Menu { menu } { popover_layer(s, menu, mut v, pop_alpha) }

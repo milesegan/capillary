@@ -47,34 +47,12 @@ pub fn main() -> u8 {
         if std.os.args().is_empty() {
             let home = std.sys.Env.var("HOME") ?? "."
             let support = std.path.join(home, "Library/Application Support/Capillary")
-            let update_reqs = std.sync.Channel.new<UpdateReq>(0)
-            defer std.sync.Channel.release(move update_reqs)
-            let update_events = std.sync.Channel.new<UpdateEvent>(0)
-            defer std.sync.Channel.release(move update_events)
-            let code: u8 = 2
-            scope {
-                let updater = fork {
-                    provide { std.sys.Env.Empty, http.DnsLookup } {
-                        provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
-                            provide { self_update.Fetch.Anonymous } {
-                                provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
-                                    update_worker(update_reqs, update_events, support)
-                                }
-                            }
-                        }
-                    }
-                }
-                provide { Cocoa } {
-                    raise_file_limit()
-                    name_app()
-                    install_handlers()
-                    code = desktop(std.path.join(home, "Downloads"), support, update_reqs, update_events) ?? 2
-                }
-                update_reqs.close()
-                update_events.close()
-                std.tasks.Task.cancel(move updater)
+            provide { Cocoa } {
+                raise_file_limit()
+                name_app()
+                install_handlers()
+                return desktop(std.path.join(home, "Downloads"), support) ?? 2
             }
-            return code
         }
         provide { TransferControl.Unrestricted, Traffic.Unlimited, http.DnsLookup } {
             provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
