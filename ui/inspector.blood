@@ -217,7 +217,7 @@ priv fn inspector_body(s: Desktop, mut v: ui.View<Action>, deck_h: f32, sel: Opt
                                 v.row_ix(j, ui.Box { align: .Center }) { mut v =>
                                     v.text("ep", r.connected[j], v.style(font_mono(11.0, INK1)))
                                     space(mut v)
-                                    v.text("st", "connected", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                                    v.text("st", s.words.connected, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
                                 }
                             }
                         }

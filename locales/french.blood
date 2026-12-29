@@ -16,14 +16,14 @@ priv fn french() -> Strings {
         clear: "Désélectionner"
         all: "Tous"
         active: "Actifs"
-        down: "Récep."
+        down: "Récept."
         seed: "Partage"
         paused: "En pause"
         done: "Terminé"
         errors: "Erreurs"
         downloading: "Téléchargement"
         seeding: "Partage"
-        all_trackers: "Tous trackers"
+        all_trackers: "Tous les trackers"
         tracker_filter: "Filtrer par tracker"
         search_transfers: "Rechercher…"
         clear_search: "Effacer la recherche"
@@ -57,7 +57,7 @@ priv fn french() -> Strings {
         download_folder: "Dossier de réception"
         choose: "Choisir…"
         auto_seed: "Partager les transferts terminés"
-        auto_seed_help: "Partager les fichiers vérifiés tant que Capillary est ouvert. 0 signifie sans limite."
+        auto_seed_help: "Partager les fichiers terminés tant que Capillary est ouvert. 0 signifie sans limite."
         completion_notifications: "Notifications de fin de transfert"
         notification_help: "Afficher une notification à la fin d’un transfert."
         auto_update: "Rechercher les mises à jour automatiquement"
@@ -72,7 +72,7 @@ priv fn french() -> Strings {
         checking: "Recherche…"
         installing: "Installation…"
         check_now: "Vérifier maintenant"
-        simultaneous: "Transferts simultanés"
+        simultaneous: "Réceptions simultanées"
         schedule_start: "Début (0–23 h)"
         schedule_end: "Fin (0–23 h)"
         scheduled_download: "Réception planifiée"
@@ -94,7 +94,7 @@ priv fn french() -> Strings {
         standard: "Normale"
         menu_bar: "Afficher dans la barre des menus"
         menu_bar_help: "Accéder aux débits et aux commandes depuis n’importe quelle app."
-        column_tip: "Cliquez sur un en-tête pour trier. Utilisez ⋯ pour afficher la date d’ajout et le tracker."
+        column_tip: "Cliquez sur un en-tête pour trier. Utilisez ⋯ dans l’en-tête pour afficher « Date d’ajout » et « Hôte du tracker »."
         close: "Fermer"
         release_help: "Une nouvelle version signée de Capillary est prête à être installée."
         later: "Plus tard"
@@ -132,7 +132,7 @@ priv fn french() -> Strings {
         move_files: "Déplacer les fichiers…"
         verify_files: "Vérifier les fichiers"
         waiting_metadata: "En attente des métadonnées…"
-        normal: "Normal"
+        normal: "Normale"
         high: "Haute"
         skip: "Ignorer"
         overview: "Aperçu"
@@ -153,6 +153,7 @@ priv fn french() -> Strings {
         status: "État"
         tracker: "Tracker"
         path: "Chemin"
+        connected: "Connecté"
         no_peers: "Aucun pair trouvé."
         discovery: "Découverte"
         dht_enabled: "DHT activée"
@@ -165,15 +166,15 @@ priv fn french() -> Strings {
         start_seeding: "Partager"
         complete: "Terminé"
         incomplete_seed: "Seuls les transferts complets peuvent être partagés."
-        missing_metadata: "Métadonnées du torrent manquantes."
-        invalid_metadata: "Métadonnées du torrent manquantes ou invalides."
+        missing_metadata: "Les métadonnées du torrent sont manquantes."
+        invalid_metadata: "Les métadonnées du torrent sont manquantes ou non valides."
         invalid_source: "Saisissez un lien magnet ou un chemin valide vers un fichier .torrent."
         choose_destination: "Choisissez un dossier de destination existant."
-        torrent_changed: "Le torrent a changé. Vérifiez à nouveau les fichiers."
+        torrent_changed: "Le fichier torrent a changé. Choisissez à nouveau les fichiers."
         duplicate: "Ce transfert existe déjà dans ce dossier."
         id_error: "Impossible de créer un identifiant de transfert."
         metadata_error: "Impossible d’enregistrer les métadonnées du torrent."
-        schedule_enabled: "Limite planifiée activée (21 h–6 h)."
+        schedule_enabled: "Limite planifiée activée (21:00–06:00)."
         schedule_disabled: "Limite planifiée désactivée."
         select_one: "Sélectionnez un seul transfert."
         select_finished: "Sélectionnez un transfert terminé."
@@ -201,12 +202,12 @@ priv fn french() -> Strings {
         prefs_error: "Impossible d’enregistrer les réglages."
         network_error: "GitHub Releases est inaccessible."
         rate_error: "Limite de l’API GitHub atteinte. Réessayez plus tard."
-        archive_missing: "Archive de l’app pour puce Apple manquante."
-        sums_missing: "Fichier SHA256SUMS.txt manquant."
+        archive_missing: "L’archive de l’app pour puce Apple est manquante."
+        sums_missing: "Le fichier SHA256SUMS.txt est manquant."
         checksum_error: "Échec de la vérification SHA-256 de la mise à jour."
         verification_error: "Échec de la vérification de la mise à jour."
         update_error: "Échec de la mise à jour."
-        bad_archive: "Archive de mise à jour invalide."
+        bad_archive: "L’archive de mise à jour n’est pas valide."
         too_large: "L’archive de mise à jour dépasse la taille limite."
         replace_error: "Impossible de remplacer Capillary.app sur le disque."
         require_app: "Ouvrez Capillary.app pour effectuer la mise à jour."
@@ -215,7 +216,7 @@ priv fn french() -> Strings {
         down_kib: "Réception (KiB/s)"
         up_kib: "Envoi (KiB/s)"
         schedule_help: "Limites en KiB/s. 0 signifie sans limite. Des heures identiques désactivent la planification."
-        license_intro: "Capillary est un logiciel libre sous licence MIT."
+        license_intro: "Capillary est un logiciel open source sous licence MIT."
         acknowledgements: "Remerciements"
         credits_intro: "Capillary intègre ou utilise en partie les projets suivants."
         about: "À propos de Capillary"
@@ -253,7 +254,7 @@ priv fn french_messages() -> Messages {
         transfer_count: { n => if n <= 1 { "$n transfert" } else { "$n transferts" } }
         showing: { n, size, total => "$n sur $total ($size)" }
         free_disk: { size => "$size libres" }
-        installing_version: { version => "Installation de la v$version…" }
+        installing_version: { version => "Installation de v$version…" }
         available: { version => "Mise à jour disponible : v$version" }
         release_title: { version => "Capillary v$version est disponible" }
         installed_version: { version => "Version installée : v$version · Vérification SHA-256 et Apple Developer ID" }
@@ -264,7 +265,11 @@ priv fn french_messages() -> Messages {
         local_time: { start, end => "$start–$end heure locale" }
         collapsed: { name => "$name, replié" }
         upload_details: { size, ratio, age => "$size · Ratio $ratio · Ajout : $age" }
-        connections: { active, found => "$active connectés · $found détectés" }
+        connections: { active, found =>
+            let a = if active <= 1 { "$active connecté" } else { "$active connectés" }
+            let f = if found <= 1 { "$found détecté" } else { "$found détectés" }
+            "$a · $f"
+        }
         announce_detail: { n, seconds => if n <= 1 { "$n pair · intervalle $seconds s" } else { "$n pairs · intervalle $seconds s" } }
         peak: { label, speed => "$label · Max. $speed" }
         remaining: { time => "Reste $time" }

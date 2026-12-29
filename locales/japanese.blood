@@ -57,12 +57,12 @@ priv fn japanese() -> Strings {
         download_folder: "ダウンロード先"
         choose: "選択…"
         auto_seed: "完了した転送を自動でシード"
-        auto_seed_help: "Capillary の起動中に検証済みのファイルを共有します。0 は無制限です。"
+        auto_seed_help: "Capillary の起動中に完了したファイルを共有します。0 は無制限です。"
         completion_notifications: "完了通知"
         notification_help: "転送が完了したときに通知します。"
         auto_update: "アップデートを自動的に確認"
         auto_update_help: "GitHub Releases で署名済みのアップデートを毎日確認します。"
-        seed_ratio_limit: "共有比の上限 (%)"
+        seed_ratio_limit: "共有比の上限（%）"
         idle_limit: "アイドル時間の上限（分）"
         checking_releases: "GitHub Releases を確認中…"
         current: "最新です"
@@ -73,10 +73,10 @@ priv fn japanese() -> Strings {
         installing: "インストール中…"
         check_now: "今すぐ確認"
         simultaneous: "同時ダウンロード数"
-        schedule_start: "開始時刻（0〜23 時）"
-        schedule_end: "終了時刻（0〜23 時）"
-        scheduled_download: "指定時間の受信"
-        scheduled_upload: "指定時間の送信"
+        schedule_start: "開始時刻（0〜23時）"
+        schedule_end: "終了時刻（0〜23時）"
+        scheduled_download: "時間指定の受信上限"
+        scheduled_upload: "時間指定の送信上限"
         dht_discovery: "DHT でピアを検索"
         dht_help: "公開トレントでトラッカーを使わずにピアを探します。"
         require_mse: "MSE 暗号化を必須にする"
@@ -94,7 +94,7 @@ priv fn japanese() -> Strings {
         standard: "標準"
         menu_bar: "メニューバーに表示"
         menu_bar_help: "どのアプリからでも速度を確認し、すぐに操作できます。"
-        column_tip: "列見出しをクリックして並べ替えます。⋯ で追加日とトラッカーを表示できます。"
+        column_tip: "列見出しをクリックして並べ替えられます。表ヘッダの ⋯ で「追加日」と「トラッカーホスト」を表示できます。"
         close: "閉じる"
         release_help: "署名済みの新しいバージョンの Capillary をダウンロードしてインストールできます。"
         later: "後で"
@@ -105,7 +105,7 @@ priv fn japanese() -> Strings {
         remove: "削除"
         review_files: "ファイルを確認"
         select_all: "すべて選択"
-        skip_optional: "任意項目を除外"
+        skip_optional: "任意ファイルを除外"
         save_to: "保存先"
         start_download: "ダウンロード開始"
         add_magnet: "マグネットを追加"
@@ -153,11 +153,12 @@ priv fn japanese() -> Strings {
         status: "状態"
         tracker: "トラッカー"
         path: "パス"
-        no_peers: "ピアが見つかりません。"
+        connected: "接続済み"
+        no_peers: "ピアはまだ見つかっていません。"
         discovery: "ピア検索"
         dht_enabled: "DHT 有効"
         dht_disabled: "DHT 無効"
-        announce: "通知"
+        announce: "アナウンス"
         transfer_limits_help: "この転送の上限です。0 で全体の設定を使います。"
         reveal: "表示"
         queue: "先頭へ ↑"
@@ -169,14 +170,14 @@ priv fn japanese() -> Strings {
         invalid_metadata: "トレントのメタデータがないか、無効です。"
         invalid_source: "マグネットリンクまたは有効な .torrent ファイルのパスを入力してください。"
         choose_destination: "既存の保存先フォルダを選択してください。"
-        torrent_changed: "トレントが変更されました。ファイルを再確認してください。"
+        torrent_changed: "トレントファイルが変更されました。ファイルを再確認してください。"
         duplicate: "このフォルダにはすでに同じ転送があります。"
         id_error: "転送 ID を作成できませんでした。"
         metadata_error: "トレントのメタデータを保存できませんでした。"
         schedule_enabled: "時間指定の制限を有効にしました（21:00〜06:00）。"
         schedule_disabled: "時間指定の制限を無効にしました。"
-        select_one: "転送を 1 つ選択してください。"
-        select_finished: "完了した転送を 1 つ選択してください。"
+        select_one: "転送を1件選択してください。"
+        select_finished: "完了した転送を1件選択してください。"
         finish_first: "先にダウンロードを完了してください。"
         stop_first: "ファイルを移動する前にシードを停止してください。"
         move_error: "ファイルを移動できません。アクセス権と既存のファイルを確認してください。"
@@ -201,19 +202,19 @@ priv fn japanese() -> Strings {
         prefs_error: "設定を保存できませんでした。"
         network_error: "GitHub Releases に接続できません。"
         rate_error: "GitHub API の上限に達しました。後でもう一度お試しください。"
-        archive_missing: "Apple シリコン用のアプリのアーカイブがありません。"
-        sums_missing: "SHA256SUMS.txt がありません。"
+        archive_missing: "このリリースには Apple シリコン用アプリアーカイブがありません。"
+        sums_missing: "このリリースには SHA256SUMS.txt がありません。"
         checksum_error: "アップデートの SHA-256 検証に失敗しました。"
         verification_error: "アップデートの検証に失敗しました。"
         update_error: "アップデートに失敗しました。"
-        bad_archive: "アップデートのアーカイブが無効です。"
-        too_large: "アップデートのアーカイブがサイズの上限を超えています。"
+        bad_archive: "ダウンロードしたアップデートアーカイブが無効です。"
+        too_large: "アップデートアーカイブがサイズ上限を超えています。"
         replace_error: "ディスク上の Capillary.app を置き換えられません。"
         require_app: "アプリ内で更新するには Capillary.app から起動してください。"
         check_updates: "アップデートを確認…"
         settings_dialog: "設定…"
-        down_kib: "受信上限 (KiB/s)"
-        up_kib: "送信上限 (KiB/s)"
+        down_kib: "受信上限（KiB/s）"
+        up_kib: "送信上限（KiB/s）"
         schedule_help: "単位は KiB/s です。0 は無制限です。開始と終了を同じ時刻にすると時間指定が無効になります。"
         license_intro: "Capillary は MIT ライセンスのオープンソースソフトウェアです。"
         acknowledgements: "謝辞"
@@ -221,12 +222,12 @@ priv fn japanese() -> Strings {
         about: "Capillary について"
         transfers: "転送"
         notification: "転送完了"
-        io_error: "入出力エラー・フォルダのアクセス権を確認"
+        io_error: "入出力エラー · フォルダのアクセス権を確認"
         checking_files: "保存済みピースを検証中"
         finding: "ピアを検索中"
         connecting: "接続中"
         saving: "ファイルを保存中"
-        save_failed: "保存失敗・保存先を確認"
+        save_failed: "保存失敗 · 保存先を確認"
         disk_error: "ディスクエラー"
         no_seed: "互換性のあるシーダーがいません"
         timeout: "トラッカーがタイムアウトしました"
@@ -248,24 +249,24 @@ priv fn japanese_messages() -> Messages {
     Messages {
         listen_error: { port => "TCP ポート $port で待ち受けできません。" }
         cleanup_error: { path, resume => "$path を保存しましたが、$resume を削除できませんでした。" }
-        selected_count: { n => "$n 件を選択中" }
+        selected_count: { n => "${n}件を選択中" }
         file_count: { n => "${n}ファイル" }
         transfer_count: { n => "${n}件の転送" }
-        showing: { n, size, total => "全 $total 件中 $n 件（$size）" }
+        showing: { n, size, total => "全${total}件中 ${n}件（$size）" }
         free_disk: { size => "空き $size" }
         installing_version: { version => "v$version をインストール中…" }
         available: { version => "v$version に更新できます" }
         release_title: { version => "Capillary v$version が利用可能です" }
-        installed_version: { version => "インストール済み v$version · SHA-256 と Apple Developer ID で検証済み" }
-        remove_title: { n => if n == 1 { "転送を削除しますか？" } else { "$n 件の転送を削除しますか？" } }
+        installed_version: { version => "現在のバージョン v$version · SHA-256 と Apple Developer ID で検証済み" }
+        remove_title: { n => if n == 1 { "この転送を削除しますか？" } else { "${n}件の転送を削除しますか？" } }
         free_note: { size => " · 空き $size" }
         selection: { size, total, note => "選択中 $size / $total$note" }
         unchecked: { label => "$label、オフ" }
         local_time: { start, end => "現地時間 $start〜$end" }
         collapsed: { name => "$name、折りたたみ" }
         upload_details: { size, ratio, age => "$size · 共有比 $ratio · 追加 $age" }
-        connections: { active, found => "接続 $active 件 · 検出 $found 件" }
-        announce_detail: { n, seconds => "$n ピア · 間隔 $seconds 秒" }
+        connections: { active, found => "接続 ${active}件 · 検出 ${found}件" }
+        announce_detail: { n, seconds => "${n}ピア · 間隔 ${seconds}秒" }
         peak: { label, speed => "$label · 最大 $speed" }
         remaining: { time => "残り $time" }
         progress: { done, total => "   $done / $total" }

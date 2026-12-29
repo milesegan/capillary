@@ -14,8 +14,8 @@ priv fn spanish() -> Strings {
         verify: "Verificar"
         remove_dialog: "Quitar…"
         clear: "Deseleccionar"
-        all: "Todo"
-        active: "Activos"
+        all: "Todas"
+        active: "Activas"
         down: "Bajar"
         seed: "Envío"
         paused: "En pausa"
@@ -57,7 +57,7 @@ priv fn spanish() -> Strings {
         download_folder: "Carpeta de descargas"
         choose: "Elegir…"
         auto_seed: "Compartir al terminar la descarga"
-        auto_seed_help: "Comparte los archivos verificados mientras Capillary esté abierto. 0 indica que no hay límite."
+        auto_seed_help: "Comparte los archivos completados mientras Capillary esté abierto. 0 significa sin límite."
         completion_notifications: "Avisos de finalización"
         notification_help: "Muestra una notificación al terminar una transferencia."
         auto_update: "Buscar actualizaciones automáticamente"
@@ -94,7 +94,7 @@ priv fn spanish() -> Strings {
         standard: "Normal"
         menu_bar: "Mostrar en la barra de menús"
         menu_bar_help: "Consulta la velocidad y las acciones rápidas desde cualquier app."
-        column_tip: "Pulsa una cabecera para ordenar. Usa ⋯ para mostrar la fecha de adición y el tracker."
+        column_tip: "Haz clic en una cabecera para ordenar. Usa ⋯ en la cabecera para mostrar «Fecha de adición» y «Host del tracker»."
         close: "Cerrar"
         release_help: "Hay una nueva versión firmada de Capillary lista para instalar."
         later: "Más tarde"
@@ -147,12 +147,13 @@ priv fn spanish() -> Strings {
         combined: "Total"
         download: "Descarga"
         upload: "Subida"
-        uploaded: "Enviado"
+        uploaded: "Subido"
         selected: "Selección"
         actions: "Acciones"
         status: "Estado"
         tracker: "Tracker"
         path: "Ruta"
+        connected: "Conectado"
         no_peers: "Aún no se han encontrado pares."
         discovery: "Detección"
         dht_enabled: "DHT activa"
@@ -169,8 +170,8 @@ priv fn spanish() -> Strings {
         invalid_metadata: "Los metadatos del torrent faltan o no son válidos."
         invalid_source: "Introduce un enlace magnet o una ruta válida a un archivo .torrent."
         choose_destination: "Elige una carpeta de destino existente."
-        torrent_changed: "El torrent ha cambiado. Revisa los archivos de nuevo."
-        duplicate: "Esta transferencia ya existe en esta carpeta."
+        torrent_changed: "El archivo torrent ha cambiado. Revisa los archivos de nuevo."
+        duplicate: "La transferencia ya existe en esta carpeta."
         id_error: "No se pudo crear el identificador de transferencia."
         metadata_error: "No se pudieron guardar los metadatos del torrent."
         schedule_enabled: "Límite programado activado (21:00–06:00)."
@@ -205,7 +206,7 @@ priv fn spanish() -> Strings {
         sums_missing: "Falta SHA256SUMS.txt."
         checksum_error: "La actualización no superó la verificación SHA-256."
         verification_error: "No se pudo verificar la actualización."
-        update_error: "No se pudo actualizar la aplicación."
+        update_error: "No se pudo actualizar la app."
         bad_archive: "El archivo de actualización no es válido."
         too_large: "El archivo de actualización supera el tamaño máximo."
         replace_error: "No se pudo reemplazar Capillary.app en el disco."
@@ -214,7 +215,7 @@ priv fn spanish() -> Strings {
         settings_dialog: "Ajustes…"
         down_kib: "Descarga (KiB/s)"
         up_kib: "Subida (KiB/s)"
-        schedule_help: "Límites en KiB/s. 0 indica que no hay límite. Las horas iguales desactivan la programación."
+        schedule_help: "Límites en KiB/s; 0 significa sin límite. Si las horas de inicio y fin son iguales, la programación se desactiva."
         license_intro: "Capillary es de código abierto con licencia MIT."
         acknowledgements: "Agradecimientos"
         credits_intro: "Capillary incluye o se basa en parte en los siguientes proyectos."
@@ -264,7 +265,11 @@ priv fn spanish_messages() -> Messages {
         local_time: { start, end => "$start–$end hora local" }
         collapsed: { name => "$name, contraído" }
         upload_details: { size, ratio, age => "$size · Ratio $ratio · Añadido: $age" }
-        connections: { active, found => "$active conectados · $found detectados" }
+        connections: { active, found =>
+            let a = if active == 1 { "1 conectado" } else { "$active conectados" }
+            let f = if found == 1 { "1 detectado" } else { "$found detectados" }
+            "$a · $f"
+        }
         announce_detail: { n, seconds => if n == 1 { "1 par · intervalo $seconds s" } else { "$n pares · intervalo $seconds s" } }
         peak: { label, speed => "$label · Máx. $speed" }
         remaining: { time => "Resta: $time" }

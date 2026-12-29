@@ -8,7 +8,7 @@ priv fn german() -> Strings {
         add_magnet_dialog: "Magnet hinzufügen…"
         open_dialog: "Öffnen…"
         settings: "Einstellungen"
-        toggle_inspector: "Inspektor umschalten"
+        toggle_inspector: "Inspektor ein-/ausblenden"
         resume: "Fortsetzen"
         pause: "Pause"
         verify: "Prüfen"
@@ -57,8 +57,8 @@ priv fn german() -> Strings {
         download_folder: "Downloadordner"
         choose: "Auswählen…"
         auto_seed: "Fertige Transfers automatisch teilen"
-        auto_seed_help: "Geprüfte Dateien teilen, solange Capillary läuft. 0 bedeutet unbegrenzt."
-        completion_notifications: "Abschluss melden"
+        auto_seed_help: "Fertige Dateien teilen, solange Capillary geöffnet ist. 0 bedeutet unbegrenzt."
+        completion_notifications: "Bei Abschluss benachrichtigen"
         notification_help: "Benachrichtigen, wenn ein Transfer abgeschlossen ist."
         auto_update: "Automatisch nach Updates suchen"
         auto_update_help: "Täglich auf GitHub Releases nach signierten Updates suchen."
@@ -80,7 +80,7 @@ priv fn german() -> Strings {
         dht_discovery: "Peers über DHT suchen"
         dht_help: "Bei öffentlichen Torrents auch ohne Tracker nach Peers suchen."
         require_mse: "MSE-Verschlüsselung verlangen"
-        mse_help: "Nur verschlüsselte Verbindungen zulassen. Dies bietet keine Anonymität."
+        mse_help: "Nur verschlüsselte Peer-Verbindungen zulassen. Dies bietet keine Anonymität."
         port: "Port"
         listening_port: "Eingehender Port"
         router: "NAT-PMP-Router (IPv4)"
@@ -93,8 +93,8 @@ priv fn german() -> Strings {
         compact: "Kompakt"
         standard: "Standard"
         menu_bar: "In der Menüleiste anzeigen"
-        menu_bar_help: "Tempo und Schnellaktionen in jeder App anzeigen."
-        column_tip: "Zum Sortieren auf einen Spaltentitel klicken. Über ⋯ lassen sich Datum und Tracker einblenden."
+        menu_bar_help: "Geschwindigkeit und Schnellaktionen in jeder App anzeigen."
+        column_tip: "Zum Sortieren auf einen Spaltentitel klicken. Über ⋯ im Tabellenkopf lassen sich „Hinzugefügt“ und „Tracker-Host“ einblenden."
         close: "Schließen"
         release_help: "Eine neue signierte Version von Capillary steht zur Installation bereit."
         later: "Später"
@@ -115,7 +115,7 @@ priv fn german() -> Strings {
         choose_first: "Zuerst Dateien auswählen"
         add_transfer: "Transfer hinzufügen"
         quitting: "Capillary wird beendet…"
-        quitting_help: "Verbindungen werden geschlossen und der Fortschritt gespeichert."
+        quitting_help: "Verbindungen werden geschlossen und der Fortschritt gesichert."
         unlimited: "Unbegrenzt"
         limits_heading: "Bandbreitenlimits"
         global_cap: "Globales Limit"
@@ -131,7 +131,7 @@ priv fn german() -> Strings {
         reveal_finder: "Im Finder zeigen"
         move_files: "Dateien bewegen…"
         verify_files: "Dateien prüfen"
-        waiting_metadata: "Warte auf Metadaten…"
+        waiting_metadata: "Warten auf Metadaten…"
         normal: "Normal"
         high: "Hoch"
         skip: "Auslassen"
@@ -140,7 +140,7 @@ priv fn german() -> Strings {
         peers: "Peers"
         trackers: "Tracker"
         limits: "Limits"
-        selection_summary: "Auswahl"
+        selection_summary: "Auswahlübersicht"
         collapse: "Kleiner"
         expand: "Größer"
         totals: "Gesamt"
@@ -153,11 +153,12 @@ priv fn german() -> Strings {
         status: "Status"
         tracker: "Tracker"
         path: "Pfad"
+        connected: "Verbunden"
         no_peers: "Noch keine Peers gefunden."
-        discovery: "Suche"
+        discovery: "Peer-Suche"
         dht_enabled: "DHT aktiviert"
         dht_disabled: "DHT deaktiviert"
-        announce: "Meldung"
+        announce: "Announce"
         transfer_limits_help: "Limits für diesen Transfer. 0 übernimmt das globale Limit."
         reveal: "Zeigen"
         queue: "Vorn ↑"
@@ -169,8 +170,8 @@ priv fn german() -> Strings {
         invalid_metadata: "Torrent-Metadaten fehlen oder sind ungültig."
         invalid_source: "Magnet-Link oder gültigen Pfad zu einer .torrent-Datei eingeben."
         choose_destination: "Einen vorhandenen Zielordner auswählen."
-        torrent_changed: "Torrent-Datei geändert. Dateien erneut prüfen."
-        duplicate: "Dieser Transfer ist für diesen Ordner bereits vorhanden."
+        torrent_changed: "Die Torrent-Datei wurde geändert. Dateien erneut auswählen."
+        duplicate: "Der Transfer ist in diesem Ordner bereits vorhanden."
         id_error: "Transfer-ID konnte nicht erstellt werden."
         metadata_error: "Torrent-Metadaten konnten nicht gesichert werden."
         schedule_enabled: "Geplantes Limit aktiv (21:00–06:00)."
@@ -179,7 +180,7 @@ priv fn german() -> Strings {
         select_finished: "Einen fertigen Transfer auswählen."
         finish_first: "Zuerst den Download abschließen."
         stop_first: "Vor dem Bewegen der Dateien das Teilen stoppen."
-        move_error: "Dateien konnten nicht bewegt werden. Rechte und vorhandene Dateien prüfen."
+        move_error: "Dateien konnten nicht bewegt werden. Zugriffsrechte und vorhandene Dateien prüfen."
         choose_download: "Einen vorhandenen Downloadordner auswählen."
         checking_updates: "Suche nach Updates…"
         finish_dialog: "Zuerst diesen Dialog abschließen oder abbrechen."
@@ -187,7 +188,7 @@ priv fn german() -> Strings {
         select_queued: "Einen wartenden Transfer auswählen."
         verification_queued: "Prüfung vorgemerkt."
         queued: "Wartet"
-        waiting_seed: "Warte auf Seeder"
+        waiting_seed: "Warten auf Seeder"
         choose_resume: "Dateien auswählen, dann fortsetzen"
         invalid_magnet: "Ungültiger Magnet-Link"
         read_error: "Metadaten nicht lesbar"
@@ -197,36 +198,36 @@ priv fn german() -> Strings {
         quit_old: "Zuerst Perfusion beenden"
         migrate: "Perfusion heißt jetzt Capillary. Perfusion beenden und Capillary erneut öffnen, um die Transfers zu übernehmen."
         list_error: "transfers.json konnte nicht gelesen werden. Die bisherige Transferliste blieb erhalten."
-        save_error: "Transferliste konnte nicht gesichert werden. Speicherplatz und Rechte prüfen."
+        save_error: "Transferliste konnte nicht gesichert werden. Speicherplatz und Zugriffsrechte prüfen."
         prefs_error: "Einstellungen konnten nicht gesichert werden."
-        network_error: "GitHub Releases nicht erreichbar."
+        network_error: "GitHub Releases ist nicht erreichbar."
         rate_error: "GitHub-API-Limit erreicht. Später erneut versuchen."
-        archive_missing: "App-Archiv für Apple Silicon fehlt."
-        sums_missing: "SHA256SUMS.txt fehlt."
+        archive_missing: "In dieser Version fehlt das App-Archiv für Apple Silicon."
+        sums_missing: "In dieser Version fehlt SHA256SUMS.txt."
         checksum_error: "SHA-256-Prüfung des Updates fehlgeschlagen."
         verification_error: "Update-Prüfung fehlgeschlagen."
         update_error: "Update fehlgeschlagen."
-        bad_archive: "Ungültiges Update-Archiv."
-        too_large: "Update-Archiv zu groß."
+        bad_archive: "Das geladene Update-Archiv ist ungültig."
+        too_large: "Das Update-Archiv überschreitet das Größenlimit."
         replace_error: "Capillary.app konnte nicht ersetzt werden."
-        require_app: "Für Updates muss Capillary.app ausgeführt werden."
+        require_app: "Für App-Updates muss Capillary.app ausgeführt werden."
         check_updates: "Nach Updates suchen…"
         settings_dialog: "Einstellungen…"
         down_kib: "Downloadlimit (KiB/s)"
         up_kib: "Uploadlimit (KiB/s)"
         schedule_help: "Limits in KiB/s. 0 bedeutet unbegrenzt. Gleiche Uhrzeiten deaktivieren den Zeitplan."
-        license_intro: "Capillary ist freie Software unter der MIT-Lizenz."
+        license_intro: "Capillary ist Open-Source-Software unter der MIT-Lizenz."
         acknowledgements: "Danksagung"
         credits_intro: "Capillary enthält oder nutzt Teile der folgenden Projekte."
         about: "Über Capillary"
         transfers: "Transfers"
         notification: "Transfer abgeschlossen"
         io_error: "E/A-Fehler · Ordnerzugriff prüfen"
-        checking_files: "Gesicherte Teile prüfen"
-        finding: "Peer-Suche"
+        checking_files: "Gesicherte Teile werden geprüft"
+        finding: "Suche nach Peers"
         connecting: "Verbindungsaufbau"
-        saving: "Dateien sichern"
-        save_failed: "Speichern fehlgeschlagen · Ziel prüfen"
+        saving: "Dateien werden gesichert"
+        save_failed: "Sichern fehlgeschlagen · Ziel prüfen"
         disk_error: "Datenträgerfehler"
         no_seed: "Kein kompatibler Seeder"
         timeout: "Tracker-Zeitüberschreitung"
@@ -247,13 +248,13 @@ priv fn german() -> Strings {
 priv fn german_messages() -> Messages {
     Messages {
         listen_error: { port => "TCP-Port $port konnte nicht geöffnet werden." }
-        cleanup_error: { path, resume => "$path gesichert. $resume konnte nicht entfernt werden." }
+        cleanup_error: { path, resume => "$path wurde gesichert, aber $resume konnte nicht entfernt werden." }
         selected_count: { n => "$n Transfers ausgewählt" }
         file_count: { n => if n == 1 { "1 Datei" } else { "$n Dateien" } }
         transfer_count: { n => if n == 1 { "1 Transfer" } else { "$n Transfers" } }
         showing: { n, size, total => "$n ($size) von $total" }
         free_disk: { size => "$size frei" }
-        installing_version: { version => "Installiere v$version…" }
+        installing_version: { version => "v$version wird installiert…" }
         available: { version => "Update verfügbar: v$version" }
         release_title: { version => "Capillary v$version verfügbar" }
         installed_version: { version => "Installiert: v$version · Mit SHA-256 und Apple Developer ID geprüft" }
@@ -265,7 +266,7 @@ priv fn german_messages() -> Messages {
         collapsed: { name => "$name, eingeklappt" }
         upload_details: { size, ratio, age => "$size · Ratio $ratio · Seit $age" }
         connections: { active, found => "$active verbunden · $found gefunden" }
-        announce_detail: { n, seconds => if n == 1 { "1 Peer · Intervall ${seconds}s" } else { "$n Peers · Intervall ${seconds}s" } }
+        announce_detail: { n, seconds => if n == 1 { "1 Peer · Intervall ${seconds} s" } else { "$n Peers · Intervall ${seconds} s" } }
         peak: { label, speed => "$label · Max. $speed" }
         remaining: { time => "Noch $time" }
         progress: { done, total => "   $done von $total" }

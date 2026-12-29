@@ -152,6 +152,7 @@ pub struct Strings {
     status: str
     tracker: str
     path: str
+    connected: str
     no_peers: str
     discovery: str
     dht_enabled: str
@@ -335,9 +336,13 @@ test "catalogs localize counts, transfer data and search" {
     }
     assert french().file_count(0) == "0 fichier"
     assert french().file_count(2) == "2 fichiers"
+    assert french().connections(1, 1) == "1 connecté · 1 détecté"
+    assert french().connections(2, 3) == "2 connectés · 3 détectés"
     assert spanish().remove_title(2) == "¿Quitar 2 transferencias?"
+    assert spanish().connections(1, 1) == "1 conectado · 1 detectado"
     assert chinese().file_count(3) == "3 个文件"
     assert japanese().transfer_count(3) == "3件の転送"
+    assert japanese().connected == "接続済み"
     assert rate_full(french(), 1536) == "1,5 MiB/s"
     assert rate_full(spanish(), 1536) == "1,5 MiB/s"
     assert age_label(chinese(), 60, 180) == "2分"

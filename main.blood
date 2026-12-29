@@ -20,7 +20,7 @@ priv fn run() -> u8 needs { MacRename, ui.WindowHost, self_update.Fetch, self_up
     let encrypted = !args.is_empty() && args[0] == "--mse"
     if encrypted { let _ = args.try_remove(0) }
     if args.is_empty() || args.len() > 2 || (args.len() > 0 && (args[0] == "--help" || args[0] == "-h")) {
-        std.sys.Stdio.write_out("  Usage: capillary [--mse] <magnet-link-or-torrent-file> [output-path]\n\n  Options:\n    --mse           Require MSE-encrypted peer sessions\n    --version       Print the Capillary version\n    --check-update  Check GitHub Releases for an update\n    --update        Install a signed Capillary.app update\n    --help          Show this help message\n\n  Supports single-file and multi-file torrents · Press Ctrl-C to stop\n")?
+        std.sys.Stdio.write_out("  Usage: capillary [--mse] <magnet-link-or-torrent-file> [output-path]\n\n  Options:\n    --mse           Require MSE-encrypted peer connections\n    --version       Print the Capillary version\n    --check-update  Check GitHub Releases for an update\n    --update        Install a signed Capillary.app update\n    --help          Show this help message\n\n  Supports single-file and multi-file torrents · Press Ctrl-C to stop\n")?
         return 0
     }
     let link = args[0].clone()
