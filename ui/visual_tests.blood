@@ -44,6 +44,11 @@ priv fn visual_state(screen: str, theme: str, w: f32) -> Desktop {
         s.settings_tab = 2
     } else if screen == "settings-appearance" {
         s.settings_tab = 3
+        if w >= WIDE_W {
+            s.prefs.theme = 2
+            s.system_light = theme == "light"
+            s.prefs.compact = false
+        }
     } else if screen == "no-match" {
         s.query = "nonexistent"
         s.selected.clear()
@@ -72,9 +77,9 @@ priv fn capture_visual(dir: str, screen: str, size: str, theme: str) needs { ui.
     let w: f32 = if small { 900.0 } else { 1180.0 }
     let h: f32 = if small { 600.0 } else { 740.0 }
     let s = visual_state(screen, theme, w)
-    for i in 0..LANGUAGES.len() {
+    for language in LANGUAGES {
         let localized = s.clone()
-        set_language(mut localized, i + 1)
+        localized.words = strings_for(language)
         let prefix = match localized.words.locale {
             .English => ""
             .German => "de-"

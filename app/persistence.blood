@@ -108,6 +108,12 @@ priv fn upgrade_prefs(move p: Preferences) -> Preferences {
     p
 }
 
+test "legacy language overrides do not discard other preferences" {
+    let prefs = std.json.decode<Preferences>(r#"{"language":3,"theme":2,"port":4567}"#)?
+    assert prefs.theme == 2 && prefs.port == 4567
+    assert !std.json.encode(prefs).contains("language")
+}
+
 test "saved seeding defaults upgrade once and custom choices survive" {
     let old = upgrade_prefs(Preferences { seed: false, ratio: 100, idle: 60 })
     assert old.seed && old.ratio == 0 && old.idle == 0 && old.revision == 1

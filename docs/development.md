@@ -19,6 +19,8 @@ codesign --force --sign - Capillary.app
 open Capillary.app
 ```
 
+For release builds, use `blood build --release --lto full -o capillary`. Full link-time optimization lets the compiler inline the language selector and load just the requested formatter.
+
 ## CLI Usage
 
 Run the binary directly for a one-shot terminal download (automatic resume and seeding are GUI features):

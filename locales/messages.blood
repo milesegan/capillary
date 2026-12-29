@@ -38,6 +38,9 @@ priv struct Messages {
     rates: fn(str, str, bool) -> str
 }
 
+// Inline this selector and the six constructors so release LTO can select
+// a single function without materializing the entire table per call.
+@inline(always)
 priv fn messages(w: Strings) -> Messages {
     match w.locale {
         .English => english_messages()

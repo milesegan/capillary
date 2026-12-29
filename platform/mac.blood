@@ -297,17 +297,6 @@ priv fn setup_mac(s: Desktop) -> u64 needs { Cocoa } {
     status
 }
 
-priv fn translate_menus(s: Desktop, item: u64) needs { Cocoa } {
-    let bar = call(app_object(), c"mainMenu")
-    let own = call(call(bar, c"itemAtIndex:", 0), c"submenu")
-    let _ = call(call(own, c"itemAtIndex:", 0), c"setTitle:", ns(s.words.about))
-    let top = call(bar, c"itemAtIndex:", 1)
-    let _ = call(top, c"setTitle:", ns(s.words.transfers))
-    let menu = transfer_menu(s.words)
-    let _ = call(top, c"setSubmenu:", menu)
-    let _ = call(item, c"setMenu:", call(call(menu, c"copy"), c"autorelease"))
-}
-
 priv fn transfer_menu(w: Strings) -> u64 needs { Cocoa } {
     let menu = call(call(Cocoa.cls(c"NSMenu"), c"alloc"), c"initWithTitle:", ns(w.transfers))
     menu_item(menu,w.add_magnet_dialog,"new","n")

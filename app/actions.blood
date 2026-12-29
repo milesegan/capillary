@@ -121,13 +121,6 @@ priv fn act(mut s: Desktop, move action: Action, jobs: std.sync.Channel<Job>, li
             return
         },
         .Tab(index) => { s.tab = index; s.inspect = true; save_prefs(mut s); return },
-        .SetLanguage(index) => {
-            let before = chosen(s)
-            set_language(mut s, index)
-            if chosen(s) != before { load_details(mut s) }
-            save_prefs(mut s)
-            return
-        },
         .SettingsTab(index) => { s.settings_tab = index; return },
         .FilePriority { index, choice } => {
             choose_file(mut s,index,choice)

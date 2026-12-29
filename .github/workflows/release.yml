@@ -75,7 +75,7 @@ jobs:
           blood check
           blood test
           blood lint
-          blood build -o capillary
+          blood build --release --lto full -o capillary
 
       - name: Assemble Capillary.app
         run: |

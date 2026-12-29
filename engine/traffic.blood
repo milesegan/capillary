@@ -22,7 +22,6 @@ pub struct Preferences {
     encrypted: bool = false
     dht: bool = true
     gateway: str = ""
-    language: u64 = 0
     theme: u64 = 0
     width: u64 = 1080
     height: u64 = 714

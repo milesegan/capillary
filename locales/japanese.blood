@@ -212,7 +212,6 @@ priv fn japanese() -> Strings {
         require_app: "アプリ内で更新するには Capillary.app から起動してください。"
         check_updates: "アップデートを確認…"
         settings_dialog: "設定…"
-        language: "言語"
         down_kib: "受信上限 (KiB/s)"
         up_kib: "送信上限 (KiB/s)"
         schedule_help: "単位は KiB/s です。0 は無制限です。開始と終了を同じ時刻にすると時間指定が無効になります。"
@@ -244,6 +243,7 @@ priv fn japanese() -> Strings {
     }
 }
 
+@inline(always)
 priv fn japanese_messages() -> Messages {
     Messages {
         listen_error: { port => "TCP ポート $port で待ち受けできません。" }

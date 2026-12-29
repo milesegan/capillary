@@ -9,7 +9,7 @@ Tokens and formatting live in [theme.blood](../ui/theme.blood), shared controls 
 - Use the active `s.words` catalog for controls, accessibility text, menus and messages. Add required fields to [Strings](../locales/strings.blood) and supply them in every [language catalog](../locales/). Keep fields required and construct each catalog in full.
 - For text with arguments, add a required function field to [Messages](../locales/messages.blood) and expose it as a method such as `s.words.file_count(n)`. Translate the whole message, including plural forms, in each language’s `*_messages()` constructor. Keep worker events typed and format their messages in the UI using the active language.
 - Use typed state for transfer details and errors. Keep control IDs, actions, paths, user content and protocol values independent of the display language. Search and the inspector share `status_text`.
-- Settings → Appearance selects the language. System uses the first supported macOS language at launch and falls back to English. Keep preference numbers stable. When adding a language, extend the language enum, system tag matching, label and message selectors, preference mapping, selector and screenshot coverage together.
+- Use the first supported macOS language at launch and fall back to English. When adding a language, extend the language enum, system tag matching, label and message selectors, and screenshot coverage together.
 - Review all languages at both window sizes in light and dark mode. English captures have no prefix. The others use `de-`, `fr-`, `es-`, `zh-` and `ja-`.
 
 ## Spacing
@@ -19,6 +19,7 @@ Tokens and formatting live in [theme.blood](../ui/theme.blood), shared controls 
 | `PANEL_INSET` | Workspace side margins, inspector columns, popover edges |
 | `DIALOG_INSET` | Sides of every dialog section, all sides of standalone dialog bodies |
 | `SECTION_GAP` | Between form groups, around dividers, above and below dialog headers and footers |
+| `FORM_GAP` | Between rows on dense settings pages |
 | `CONTROL_GAP` | Between controls, between table columns |
 | `ITEM_GAP` | Between related items, such as file rows or inspector actions, and the side padding of menu and file rows |
 | `ICON_GAP`, `TEXT_GAP` | Between an icon and its label, between a title and its subtitle |
@@ -123,6 +124,7 @@ Use one for a short list of exclusive choices, a toggle for on/off (including th
 - **Inspector** ([inspector.blood](../ui/inspector.blood)): its toolbar button reflects whether the panel is actually visible. With nothing selected, one click selects the first visible transfer and opens it. Keep transfer rows visible above the expanded panel on small windows.
 - **Charts**: derive width from the column and insets, and height from the panel. Show upload history while seeding, and download and upload together for unfinished transfers. Those two use separate scales, so label each with its peak. Record both once a second. Draw each series in its own canvas within `CHART_SAMPLES`.
 - **Progress bars** use `PROGRESS_H` in the inspector and quit dialog. The table keeps its slimmer track.
+- **Appearance** uses selectable previews for theme choices. Use the actual palettes and row density, show both palettes for System, and keep the whole preview and caption clickable.
 - **Dialogs and menus** ([modals.blood](../ui/modals.blood), [popovers.blood](../ui/popovers.blood)): scope keyboard actions to the open dialog, focus the main input on entry and block clicks to the list underneath.
 
 ## Motion

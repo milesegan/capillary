@@ -211,7 +211,6 @@ pub struct Strings {
     require_app: str
     check_updates: str
     settings_dialog: str
-    language: str
     down_kib: str
     up_kib: str
     schedule_help: str
@@ -245,19 +244,7 @@ pub struct Strings {
 @derive(Copy, Eq)
 priv enum Language { English, German, French, Spanish, Chinese, Japanese }
 
-// The order is the on-disk preference. Zero follows the system.
 priv const LANGUAGES: [Language; 6] = [.English, .German, .French, .Spanish, .Chinese, .Japanese]
-
-priv fn language_name(language: Language) -> str {
-    match language {
-        .English => "English"
-        .German => "Deutsch"
-        .French => "Français"
-        .Spanish => "Español"
-        .Chinese => "简体中文"
-        .Japanese => "日本語"
-    }
-}
 
 priv fn supported_language(tag: str) -> Option<Language> {
     let code = std.text.ascii_lower_str(tag).replace("_", "-")
@@ -294,32 +281,7 @@ priv fn strings_for(language: Language) -> Strings {
     }
 }
 
-// Preference indices are stored on disk. Zero follows the system.
-priv fn set_language(mut s: Desktop, index: u64) {
-    s.prefs.language = if index <= LANGUAGES.len() { index } else { 0 }
-    let language = if s.prefs.language == 0 { s.system_language } else { LANGUAGES[s.prefs.language - 1] }
-    if language == s.words.locale { return }
-    s.words = strings_for(language)
-    if s.toast_until > 0 {
-        s.hint = ""
-        s.confirmation = ""
-        s.toast_until = 0
-    }
-    // A translated status can stop matching the search. Never leave actions
-    // targeting hidden rows, and preserve the order of the remaining selection.
-    if !s.query.is_empty() && !s.selected.is_empty() {
-        let shown = Set.new<str>()
-        for i in visible(s) { let _ = shown.insert(s.rows[i].token.clone()) }
-        let keep: Vec<str> = []
-        for token in s.selected {
-            if shown.contains(token) { keep.push(token.clone()) }
-        }
-        if !shown.contains(s.anchor) { s.anchor = "" }
-        s.selected = move keep
-    }
-}
-
-test "system language and manual overrides select complete catalogs" {
+test "system language tags select supported catalogs" {
     assert supported_language("de-AT") is .Some(.German)
     assert supported_language("DE_CH") is .Some(.German)
     assert supported_language("en-GB") is .Some(.English)
@@ -328,20 +290,17 @@ test "system language and manual overrides select complete catalogs" {
     assert supported_language("zh-Hans-CN") is .Some(.Chinese)
     assert supported_language("ja-JP") is .Some(.Japanese)
     assert supported_language("it") is .None
-    let s = Desktop { system_language: .German }
-    set_language(mut s, 0)
+    let s = Desktop { words: strings_for(.German) }
     assert s.words.settings == "Einstellungen"
     assert s.words.remove_title(1) == "Transfer entfernen?"
     assert s.words.remove_title(2) == "2 Transfers entfernen?"
     assert rate_full(s.words, 1536) == "1,5 MiB/s"
     assert amount(s.words, 1572864) == "1,5 MiB"
     assert ratio_text(s.words, 1, 2) == "0,50"
-    set_language(mut s, 1)
+    s.words = english()
     assert s.words.remove_title(1) == "Remove transfer?"
     assert s.words.remove_title(2) == "Remove 2 transfers?"
     assert rate_full(s.words, 1536) == "1.5 MiB/s"
-    set_language(mut s, 99)
-    assert s.prefs.language == 0 && s.words.locale == .German
 }
 
 test "existing transfers and search follow language changes without altering saved descriptions" {
@@ -350,7 +309,7 @@ test "existing transfers and search follow language changes without altering sav
         Update { key: 2, stage: .Failed, detail: .Delete },
         Update { key: 3, stage: .Paused, name: "Straße" }
     ] }
-    set_language(mut s, 2)
+    s.words = german()
     assert status_text(s.words, s.rows[0]) == "Download · 2 Dateien"
     s.query = "GELÖSCHT"
     assert visible(s) == [1]
@@ -359,29 +318,19 @@ test "existing transfers and search follow language changes without altering sav
     assert status_text(s.words, load_row(saved)) == s.words.delete_error
     s.query = "STRASSE"
     assert visible(s) == [2]
-    set_language(mut s, 1)
+    s.words = english()
     assert status_text(s.words, s.rows[0]) == "Downloading · 2 files"
     s.query = "gelöscht"
     assert visible(s).is_empty()
 }
 
-test "switching language drops selections hidden by status search" {
-    let s = Desktop { query: "paused", selected: ["name", "status"], anchor: "status", rows: [
-        Update { key: 1, token: "status", stage: .Paused },
-        Update { key: 2, token: "name", name: "Paused.iso" }
-    ] }
-    assert visible(s).len() == 2
-    set_language(mut s, 2)
-    assert visible(s) == [1] && s.selected == ["name"] && s.anchor.is_empty()
-}
-
-test "language choices localize counts, transfer data and search" {
+test "catalogs localize counts, transfer data and search" {
     let s = Desktop { rows: [Update { key: 1, stage: .Downloading, member_count: 2 }] }
     let labels = ["Downloading", "Download", "Téléchargement", "Descargando", "下载中", "ダウンロード中"]
-    for index in 1..=6u64 {
-        set_language(mut s, index)
-        assert s.words.locale == LANGUAGES[index - 1]
-        s.query = labels[index - 1].clone()
+    for index in 0..LANGUAGES.len() {
+        s.words = strings_for(LANGUAGES[index])
+        assert s.words.locale == LANGUAGES[index]
+        s.query = labels[index].clone()
         assert visible(s) == [0]
     }
     assert french().file_count(0) == "0 fichier"

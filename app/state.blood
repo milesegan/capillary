@@ -77,7 +77,6 @@ priv enum Action {
     Tracker { host: str }
     Sort { col: u64 }
     Tab { index: u64 }
-    SetLanguage { index: u64 }
     SettingsTab { index: u64 }
     SetCap { upload: bool, rate: u64 }
     QuickToggle { key: u64 }
@@ -134,7 +133,6 @@ priv fn open_magnet(mut s: Desktop, move link: str) {
 }
 
 priv struct Desktop {
-    system_language: Language = .English
     words: Strings = english()
     quitting: bool = false
     quit_elapsed: u64 = 0
@@ -809,14 +807,13 @@ priv fn desktop_window(s: Desktop, mut shell: ui.app.Shell<u64, Action>) {
 }
 
 priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
-    let system_language = preferred_language()
+    let words = strings_for(preferred_language())
     if !adopt_support(std.path.join(std.path.parent(support) ?? ".", "Perfusion"), support)? {
-        let words = strings_for(system_language)
         show_alert(words.quit_old, words.migrate)
         return 2
     }
     std.sys.Fs.make_dir_all(support)?
-    let s = Desktop { file: std.path.join(support, "transfers.json"), directory: dir.clone() }
+    let s = Desktop { words: move words, file: std.path.join(support, "transfers.json"), directory: dir.clone() }
     let guard = std.sys.Fs.try_lock_path(s.file)?
     let .Some(lock) = move guard else { return 2 }
     let relaunch = ""
@@ -824,8 +821,6 @@ priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.Windo
     defer release_desktop(move channels)
     let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     s.prefs = get_prefs(s.file)
-    s.system_language = system_language
-    set_language(mut s, s.prefs.language)
     s.prefs.concurrent = std.num.max(1, s.prefs.concurrent)
     s.prefs.width = std.num.clamp(s.prefs.width, 900, 4096)
     s.prefs.height = std.num.clamp(s.prefs.height, 600, 2400)
@@ -844,7 +839,6 @@ priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.Windo
         s.hint = s.words.list_error.clone()
     }
     let item: u64 = 0
-    let menu_language = s.words.locale
     let tick: u64 = 0
     s.reduce_motion = mac_reduce_motion()
     let runner = ui.app.Runner.open<u64, Action>()
@@ -889,10 +883,6 @@ priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.Windo
                 }
                 let changed = drain(mut s, channels.updates, channels.jobs, live)
                 if item == 0 { item = setup_mac(s) }
-                if menu_language != s.words.locale {
-                    translate_menus(s, item)
-                    menu_language = s.words.locale
-                }
                 show_status_item(item, s.prefs.menu_bar)
                 if runner.window(1) is .Some(win) {
                     s.prefs.width = std.num.max(900, win.w.to_u64())

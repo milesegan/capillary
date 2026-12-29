@@ -212,7 +212,6 @@ priv fn spanish() -> Strings {
         require_app: "Abre Capillary.app para actualizar desde la app."
         check_updates: "Buscar actualizaciones…"
         settings_dialog: "Ajustes…"
-        language: "Idioma"
         down_kib: "Descarga (KiB/s)"
         up_kib: "Subida (KiB/s)"
         schedule_help: "Límites en KiB/s. 0 indica que no hay límite. Las horas iguales desactivan la programación."
@@ -244,6 +243,7 @@ priv fn spanish() -> Strings {
     }
 }
 
+@inline(always)
 priv fn spanish_messages() -> Messages {
     Messages {
         listen_error: { port => "No se pudo escuchar en el puerto TCP $port." }

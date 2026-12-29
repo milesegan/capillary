@@ -212,7 +212,6 @@ priv fn english() -> Strings {
         require_app: "In-app updates require running from Capillary.app."
         check_updates: "Check for Updates…"
         settings_dialog: "Settings…"
-        language: "Language"
         down_kib: "Download limit (KiB/s)"
         up_kib: "Upload limit (KiB/s)"
         schedule_help: "Limits are in KiB/s; 0 means unlimited. Equal start and end hours disable the schedule."
@@ -244,6 +243,7 @@ priv fn english() -> Strings {
     }
 }
 
+@inline(always)
 priv fn english_messages() -> Messages {
     Messages {
         listen_error: { port => "Could not listen on TCP port $port." }

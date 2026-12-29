@@ -212,7 +212,6 @@ priv fn german() -> Strings {
         require_app: "Für Updates muss Capillary.app ausgeführt werden."
         check_updates: "Nach Updates suchen…"
         settings_dialog: "Einstellungen…"
-        language: "Sprache"
         down_kib: "Downloadlimit (KiB/s)"
         up_kib: "Uploadlimit (KiB/s)"
         schedule_help: "Limits in KiB/s. 0 bedeutet unbegrenzt. Gleiche Uhrzeiten deaktivieren den Zeitplan."
@@ -244,6 +243,7 @@ priv fn german() -> Strings {
     }
 }
 
+@inline(always)
 priv fn german_messages() -> Messages {
     Messages {
         listen_error: { port => "TCP-Port $port konnte nicht geöffnet werden." }

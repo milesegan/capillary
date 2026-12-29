@@ -212,7 +212,6 @@ priv fn chinese() -> Strings {
         require_app: "请从 Capillary.app 启动以使用应用内更新。"
         check_updates: "检查更新…"
         settings_dialog: "设置…"
-        language: "语言"
         down_kib: "下载限速 (KiB/s)"
         up_kib: "上传限速 (KiB/s)"
         schedule_help: "限速单位为 KiB/s，0 表示不限制。开始和结束时间相同则关闭定时限速。"
@@ -244,6 +243,7 @@ priv fn chinese() -> Strings {
     }
 }
 
+@inline(always)
 priv fn chinese_messages() -> Messages {
     Messages {
         listen_error: { port => "无法监听 TCP 端口 $port。" }

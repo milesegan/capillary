@@ -44,10 +44,80 @@ priv fn toggle_row(mut v: ui.View<Action>, key: str, label_txt: str, sub_txt: st
         v.col("lbls", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
             form_label(mut v, "l", label_txt, .Fill)
             if !sub_txt.is_empty() {
-                v.text("s", sub_txt, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+                v.text_box("s", sub_txt, .Fill, .Hug, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
             }
         }
         toggle_pill(mut v, "sw", label_txt, on, active_col, .Command(op.clone()))
+    }
+}
+
+// The two halves share the same rows. System shows the light and dark
+// palettes side by side, independent of the current window appearance.
+priv fn theme_half(mut v: ui.View<Action>, left: bool, light: bool, compact: bool) {
+    provide { Palette.Display(light, true) } {
+        let bg = v.style(ui.Style { bg: .Some(rgb(BG)) })
+        let bar = v.style(ui.Style { bg: .Some(rgb(SURFACE)) })
+        let muted = v.style(ui.Style { corners: .Capsule, bg: .Some(rgb(INK3)) })
+        let row_h = if compact { LINE_H } else { CONTROL_H }
+        v.col(if left { "names" } else { "progress" }, ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+            v.row("bar", ui.Box { h: .Fixed(LINE_H), align: .Center, gap: TEXT_GAP, style: bar }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
+                if left {
+                    for i in 0..3 {
+                        v.rect("dot-$i", ui.Box { w: .Fixed(TEXT_GAP), h: .Fixed(TEXT_GAP), style: muted })
+                    }
+                } else {
+                    space(mut v)
+                    let add = v.style(ui.Style { radius: RADIUS_BADGE, bg: .Some(rgb(ROSE_FILL)) })
+                    v.rect("add", ui.Box { w: .Fixed(CONTROL_H), h: .Fixed(CONTROL_GAP), style: add })
+                }
+            }
+            for i in 0..(if compact { 3u64 } else { 2u64 }) {
+                let accent = if i == 0 { ROSE } else if i == 1 { GREEN } else { INK3 }
+                let mark = v.style(ui.Style { corners: .Capsule, bg: .Some(rgb(accent)) })
+                let row = v.style(ui.Style { bg: .Some(rgb(if i == 0 { ROW_SEL } else { BG })) })
+                v.row("row-$i", ui.Box { h: .Fixed(row_h), align: .Center, gap: ICON_GAP, style: row }.with_pad_xy(ITEM_GAP, 0.0)) { mut v =>
+                    if left {
+                        v.rect("dot", ui.Box { w: .Fixed(PROGRESS_H), h: .Fixed(PROGRESS_H), style: mark })
+                        v.rect("title", ui.Box { w: if i == 1 { .Fixed(BAR_H) } else { .Fill }, h: .Fixed(TEXT_GAP), style: muted })
+                    } else {
+                        v.rect("value", ui.Box { w: if i == 0 { .Fixed(BAR_H) } else if i == 1 { .Fill } else { .Fixed(CONTROL_H) }, h: .Fixed(TEXT_GAP), style: mark })
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn theme_picker(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
+    let labels = [s.words.dark.clone(), s.words.light.clone(), s.words.system.clone()]
+    let ops = ["theme-dark", "theme-light", "theme-system"]
+    v.col("ap-theme", ui.Box { gap: ITEM_GAP }) { mut v =>
+        form_label(mut v, "th-l", s.words.theme, .Fill)
+        v.row("th-seg", ui.Box { gap: CONTROL_GAP }) { mut v =>
+            for i in 0..labels.len() {
+                let selected = s.prefs.theme == i
+                let frame = v.style(ui.Style {
+                    radius: RADIUS_CONTROL, border_w: if selected { 2.0 } else { 1.0 },
+                    border: .Some(rgb(if selected { BLUE } else { BORDER_STRONG })),
+                    bg: .Some(rgb(if selected { BLUE_SOFT } else { STRIP })),
+                    hover_bg: .Some(rgb(SURFACE_HOVER)), pressed_bg: .Some(rgb(BORDER_STRONG))
+                })
+                v.col("theme-$i", ui.Box { w: .Fill, gap: ITEM_GAP, style: frame }.with_pad_all(ITEM_GAP)) { mut v =>
+                    let preview = v.style(ui.Style { radius: RADIUS_INNER, clip_children: true })
+                    v.row("preview", ui.Box { h: .Fixed(LINE_H + CONTROL_H * 2.0), style: preview }) { mut v =>
+                        theme_half(mut v, true, i != 0, s.prefs.compact)
+                        theme_half(mut v, false, i == 1, s.prefs.compact)
+                    }
+                    v.decorative()
+                    v.row("caption", ui.Box { align: .Center, justify: .Center, gap: TEXT_GAP }) { mut v =>
+                        if selected { icon(mut v, "checkmark", ICON_TEXT, BLUE) }
+                        form_label(mut v, "name", labels[i], .Hug)
+                    }
+                }
+                v.on_click(.Command(ops[i].clone()))
+                v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, labels[i])
+            }
+        }
     }
 }
 
@@ -62,11 +132,11 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
         segmented_control(mut v, "set-tabs", tabs.len(), SegmentStyle { pad: 12.0 }) { i =>
             Segment { label: tabs[i].clone(), selected: s.settings_tab == i, action: .SettingsTab(i) }
         }
-        pill_btn(mut v, "save", s.words.done, .Hug, CONTROL_H, SURFACE, INK1, 0, .Command("save"))
+        primary_btn(mut v, "save", s.words.done, .Hug, .Command("save"))
     }
     rule(mut v, "set-rule", BORDER)
 
-    v.scroll("set-body", ui.Box { h: .Fixed(394.0), gap: SECTION_GAP }.with_pad_all(DIALOG_INSET)) { mut v =>
+    v.scroll("set-body", ui.Box { h: .Fixed(394.0), gap: if s.settings_tab == 0 { FORM_GAP } else { SECTION_GAP } }.with_pad_all(DIALOG_INSET)) { mut v =>
         if s.settings_tab == 0 {
             v.row("def-dir", ui.Box { align: .Center, gap: CONTROL_GAP }) { mut v =>
                 form_label(mut v, "dl", s.words.default_folder, .Fixed(SETTING_LABEL_W))
@@ -93,7 +163,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
                 }
                 v.col("upd-info", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
                     v.text("upd-ver", "Capillary v$APP_VERSION", v.style(font(13.0, ui.FACE_MEDIUM, INK1)))
-                    v.text_box("upd-st", upd_sub, .Fill, .Fixed(LINE_H_SMALL), v.style(font(11.0, ui.FACE_REGULAR, upd_ink)))
+                    v.text_box("upd-st", upd_sub, .Fill, .Hug, v.style(font(11.0, ui.FACE_REGULAR, upd_ink)))
                 }
                 let busy = updating(s.updater)
                 if s.updater.release.is_some() && !busy {
@@ -120,24 +190,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             setting(mut v, s.words.router, "gateway", p.gateway)
             v.text_box("net-note", s.words.router_help, .Fill, .Hug, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else {
-            v.row("ap-language", ui.Box { align: .Center }) { mut v =>
-                form_label(mut v, "language-label", s.words.language, .Hug)
-                space(mut v)
-                let languages: Vec<str> = [s.words.system.clone()]
-                for language in LANGUAGES { languages.push(language_name(language)) }
-                segmented_control(mut v, "languages", languages.len(), SegmentStyle { pad: ITEM_GAP }) { i =>
-                    Segment { label: languages[i].clone(), selected: p.language == i, action: .SetLanguage(i) }
-                }
-            }
-            v.row("ap-theme", ui.Box { align: .Center }) { mut v =>
-                form_label(mut v, "th-l", s.words.theme, .Hug)
-                space(mut v)
-                let themes: Vec<str> = [s.words.dark.clone(), s.words.light.clone(), s.words.system.clone()]
-                let ops: Vec<str> = ["theme-dark", "theme-light", "theme-system"]
-                segmented_control(mut v, "th-seg", themes.len(), SegmentStyle {}) { i =>
-                    Segment { label: themes[i].clone(), selected: p.theme == i, action: .Command(ops[i].clone()) }
-                }
-            }
+            theme_picker(s, mut v)
             v.row("ap-dens", ui.Box { align: .Center }) { mut v =>
                 form_label(mut v, "dn-l", s.words.density, .Hug)
                 space(mut v)
@@ -158,7 +211,7 @@ priv fn about(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
     v.row("ab-head", ui.Box { align: .Center, gap: CONTROL_GAP, style: band_st }.with_pad_xy(DIALOG_INSET, SECTION_GAP)) { mut v =>
         v.col("ab-titles", ui.Box { w: .Fill, gap: TEXT_GAP }) { mut v =>
             v.text("ab-t", "Capillary", v.style(font(16.0, ui.FACE_SEMIBOLD, INK1)))
-            v.text("ab-sub", "Version $APP_VERSION · © 2026 Miles Egan", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text("ab-sub", "v$APP_VERSION · © 2026 Miles Egan", v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         }
     }
     rule(mut v, "ab-r1", BORDER)
@@ -431,26 +484,49 @@ priv fn quit_dialog(s: Desktop, mut v: ui.View<Action>, elapsed: u64, alpha: f32
     }
 }
 
-test "Appearance switches languages in place and persists each choice" {
+test "Appearance uses the active catalog without a language picker" {
+    provide { TestHost, Cocoa } {
+        let expected = ["Done", "Fertig", "Terminé", "Listo", "完成", "完了"]
+        for index in 0..LANGUAGES.len() {
+            let s = showcase_state("settings")
+            s.settings_tab = 3
+            s.words = strings_for(LANGUAGES[index])
+            s.reduce_motion = true
+            let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
+            let sh = ui.Window.headless(.Dark)
+            let card = ui.key("root").child("settings-modal").child("m-center").child("m-mid").child("m-card")
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+            assert scene.rect_of(card.child("set-body").child("ap-language")) is .None
+            // Access.speak substitutes '?' for non-ASCII bytes. Check the actual UTF-8 label.
+            let .Some(node) = scene.a11y.node(card.child("set-head").child("save")) else { assert false; return }
+            let start = node.label_at.to_u64()
+            let bytes = scene.a11y.curr.name_bytes()
+            let label = std.text.from_utf8_slice(bytes[start..start + node.label_len.to_u64()])?
+            assert label == expected[index]
+        }
+    }
+}
+
+test "theme previews and captions select and persist each appearance" {
     provide { TestHost, Cocoa } {
         provide { std.sys.MemFs } {
             let jobs = std.sync.Channel.new<Job>(0)
             defer std.sync.Channel.release(move jobs)
             let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
             defer std.sync.Shared.release_mutex(move live)
-            let s = showcase_state("settings")
-            s.settings_tab = 3
+            let s = showcase_state("appearance")
             s.file = "list"
-            s.reduce_motion = true
             let scene = ui.Scene.open<Action>(256, 900.0, 600.0)
             let sh = ui.Window.headless(.Dark)
             let card = ui.key("root").child("settings-modal").child("m-center").child("m-mid").child("m-card")
-            let choices = card.child("set-body").child("ap-language").child("languages")
-            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-            for index in [2u64, 3, 4, 5, 6, 1, 0] {
-                let .Some(rect) = scene.rect_of(choices.index(index)) else { assert false; return }
-                let x = rect.x + 4.0
-                let y = rect.y + 4.0
+            let choices = card.child("set-body").child("ap-theme").child("th-seg")
+            for index in [1u64, 2, 0] {
+                s.prefs.compact = index != 2
+                let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
+                let tile = choices.child("theme-$index")
+                let .Some(rect) = scene.rect_of(tile.child(if index == 0 { "caption" } else { "preview" })) else { assert false; return }
+                let x = rect.x + rect.w / 2.0
+                let y = rect.y + rect.h / 2.0
                 let events: Vec<ui.Input> = [.Down { x, y }, .Up { x, y }]
                 for ev in events {
                     scene.input_with(mut s, ev, draw, { mut state, move msg, move cmds =>
@@ -459,14 +535,7 @@ test "Appearance switches languages in place and persists each choice" {
                     })
                     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
                 }
-                assert s.overlay is .Settings && get_prefs(s.file).language == index
-                // Access.speak substitutes '?' for non-ASCII bytes. Check the actual UTF-8 label.
-                let .Some(node) = scene.a11y.node(card.child("set-head").child("save")) else { assert false; return }
-                let start = node.label_at.to_u64()
-                let bytes = scene.a11y.curr.name_bytes()
-                let label = std.text.from_utf8_slice(bytes[start..start + node.label_len.to_u64()])?
-                let expected = ["Done", "Done", "Fertig", "Terminé", "Listo", "完成", "完了"]
-                assert label == expected[index]
+                assert s.overlay is .Settings && s.prefs.theme == index && get_prefs(s.file).theme == index
             }
         }
     }

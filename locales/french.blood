@@ -212,7 +212,6 @@ priv fn french() -> Strings {
         require_app: "Ouvrez Capillary.app pour effectuer la mise à jour."
         check_updates: "Rechercher des mises à jour…"
         settings_dialog: "Réglages…"
-        language: "Langue"
         down_kib: "Réception (KiB/s)"
         up_kib: "Envoi (KiB/s)"
         schedule_help: "Limites en KiB/s. 0 signifie sans limite. Des heures identiques désactivent la planification."
@@ -244,6 +243,7 @@ priv fn french() -> Strings {
     }
 }
 
+@inline(always)
 priv fn french_messages() -> Messages {
     Messages {
         listen_error: { port => "Impossible d’écouter sur le port TCP $port." }
