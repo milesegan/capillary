@@ -54,13 +54,13 @@ priv fn is_active_row(row: Update) -> bool {
 
 priv fn tracker_host(raw: str) -> str {
     if raw.is_empty() || raw == "DHT" { return "DHT" }
-    let rest = if raw.starts_with("https://") { raw[8..].clone() }
-        else if raw.starts_with("http://") { raw[7..].clone() }
-        else if raw.starts_with("udp://") { raw[6..].clone() }
-        else { raw.clone() }
-    let host_port = rest.split("/")[0].clone()
-    let host = host_port.split(":")[0].clone()
-    if host.is_empty() { "DHT" } else { host }
+    // Only the host is needed. Avoid allocating the path and port components.
+    let start: u64 = if raw.starts_with("https://") { 8 }
+        else if raw.starts_with("http://") { 7 }
+        else if raw.starts_with("udp://") { 6 }
+        else { 0 }
+    let end = std.num.min(raw.find_from("/",start) ?? raw.len(), raw.find_from(":",start) ?? raw.len())
+    if start == end { "DHT" } else { raw[start..end].clone() }
 }
 
 priv fn row_tracker(row: Update) -> str {
@@ -125,19 +125,36 @@ priv fn title(row: Update) -> str {
 priv fn visible(s: Desktop) -> Vec<u64> {
     let ids: Vec<u64> = []
     let search = std.text.ascii_lower_str(s.query)
+    // Only text sorts need keys. Keep them proportional to the filtered list.
+    let keyed: Vec<(u64,str)> = []
     for i in 0..s.rows.len() {
         let r = s.rows[i]
         if s.filter == 6 {
             if !is_active_row(r) { continue }
         } else if s.filter != 0 && group(r) != s.filter { continue }
-        if !s.tracker_filter.is_empty() && row_tracker(r) != s.tracker_filter { continue }
-        if !search.is_empty() {
-            let matches_name = std.text.ascii_lower_str(title(r)).contains(search)
-            let matches_tracker = std.text.ascii_lower_str(row_tracker(r)).contains(search)
-            let matches_status = std.text.ascii_lower_str(r.status).contains(search)
-            if !matches_name && !matches_tracker && !matches_status { continue }
+        let tracker = ""
+        if !s.tracker_filter.is_empty() {
+            tracker = row_tracker(r)
+            if tracker != s.tracker_filter { continue }
         }
-        ids.push(i)
+        let name = ""
+        if s.sort == 1 || !search.is_empty() { name = std.text.ascii_lower_str(title(r)) }
+        if !search.is_empty() && !name.contains(search) {
+            if tracker.is_empty() { tracker = row_tracker(r) }
+            if !std.text.ascii_lower_str(tracker).contains(search) &&
+                !std.text.ascii_lower_str(r.status).contains(search) { continue }
+        }
+        if s.sort == 1 { keyed.push((i,move name)) }
+        else if s.sort == 9 {
+            if tracker.is_empty() { tracker = row_tracker(r) }
+            keyed.push((i,move tracker))
+        } else { ids.push(i) }
+    }
+    if !keyed.is_empty() {
+        keyed.sort_by { a, b => if s.reverse { b.1.cmp(a.1) } else { a.1.cmp(b.1) } }
+        ids = Vec.with_capacity<u64>(keyed.len())
+        for item in keyed { ids.push(item.0) }
+        return ids
     }
     ids.sort_by { a, b =>
         let left = if s.reverse { b } else { a }
@@ -145,7 +162,6 @@ priv fn visible(s: Desktop) -> Vec<u64> {
         let x = s.rows[left]
         let y = s.rows[right]
         match s.sort {
-            1 => std.text.ascii_lower_str(title(x)).cmp(std.text.ascii_lower_str(title(y))),
             2 => y.total.cmp(x.total),
             3 => y.rate.cmp(x.rate),
             4 => group(x).cmp(group(y)),
@@ -153,7 +169,6 @@ priv fn visible(s: Desktop) -> Vec<u64> {
             6 => y.upload.cmp(x.upload),
             7 => y.peers.cmp(x.peers),
             8 => row_eta_secs(x).cmp(row_eta_secs(y)),
-            9 => row_tracker(x).cmp(row_tracker(y)),
             10 => row_ratio(y).cmp(row_ratio(x)),
             _ => if x.added == y.added { right.cmp(left) } else { y.added.cmp(x.added) },
         }
@@ -267,4 +282,54 @@ test "state color follows the transfer state, not the momentary rate" {
     assert state_color(Update { key: 1, stage: .Seeding, status: "Seeding" }) == GREEN
     assert state_color(Update { key: 1, stage: .Stalled, status: "Stalled" }) == AMBER
     assert state_color(Update { key: 1, stage: .Failed, status: "Tracker timeout" }) == AMBER
+}
+
+// On this 200-row fixture, allow two strings per long title (basename and
+// lowercase key) plus room for growing the result and sort buffers.
+@budget(max_heap_allocs: 432, max_buffer_copies: 0)
+priv fn budgeted_titles(s: Desktop) -> Vec<u64> { visible(s) }
+
+// Numeric keys and short tracker hosts only need the collection buffers.
+@budget(max_heap_allocs: 32, max_buffer_copies: 0)
+priv fn budgeted_short_keys(s: Desktop) -> Vec<u64> { visible(s) }
+
+test "library sorting computes text keys once and name matches skip tracker lookups" {
+    let s = Desktop {}
+    for i in 0..200 {
+        s.rows.push(Update {
+            key: i, name: "/Downloads/Long transfer filename number ${i*73%200}.torrent",
+            tracker: "https://tracker${i%10}.example.org:443/announce"
+        })
+    }
+    assert budgeted_short_keys(s)[0] == 199
+    s.sort = 1
+    let by_name = budgeted_titles(s)
+    assert by_name.len() == 200 && by_name[0] == 0
+    s.sort = 9
+    s.reverse = true
+    let by_host = budgeted_short_keys(s)
+    assert by_host.len() == 200
+    for i in 0..200 { assert by_host[i]%10 == 9-i/20 }
+
+    // A tracker lookup would now allocate a non-inline host for every match.
+    for row in mut s.rows { row.tracker = "https://long-tracker-hostname.example.org/announce" }
+    s.sort = 1
+    s.reverse = false
+    s.query = "TRANSFER"
+    assert budgeted_titles(s) == by_name
+}
+
+test "search combines name, tracker and status matches with filtering and reverse sort" {
+    let s = Desktop { query: "test", sort: 1, reverse: true, rows: [
+        Update { key: 1, name: "/z/alpha", status: "Testing" },
+        Update { key: 2, name: "/a/Beta", tracker: "udp://test.example:80" },
+        Update { key: 3, name: "test.iso", tracker: "https://test.example/announce" },
+        Update { key: 4, name: "unrelated" }
+    ] }
+    assert visible(s) == [2,1,0]
+    s.tracker_filter = "test.example"
+    assert visible(s) == [2,1]
+    s.sort = 9
+    s.query = "beta"
+    assert visible(s) == [1]
 }

@@ -284,3 +284,19 @@ test "upload reservations follow live limits across completion and stop" {
         assert (try wait_budget(3,true,16384,0)).is_err()
     }
 }
+
+// The first per-transfer reservation creates the map entry outside this budget.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_reservation(mut b: Budget, up: bool, local: u64) -> u64 {
+    reserve(mut b,1,up,16384,local,0,12)
+}
+
+test "repeated bandwidth reservations reuse per-transfer slots" {
+    let b = Budget { prefs: Preferences { down: 128, up: 128 } }
+    for up in [false,true] {
+        assert reserve(mut b,1,up,16384,128,0,12) == 0
+        assert budgeted_reservation(mut b,up,128) == 125000000
+        assert budgeted_reservation(mut b,up,0) == 0
+        assert budgeted_reservation(mut b,up,0) == 125000000
+    }
+}

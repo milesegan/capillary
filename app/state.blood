@@ -345,15 +345,16 @@ priv fn apply(mut s: Desktop, move update: Update) {
     for row in mut s.rows {
         if row.key == update.key {
             if is_stopping(row) && !is_ended(update) { return }
+            if update.stage is .Downloading && row.stage is .Downloading && update.done < row.done { return }
+            // All rejection checks must precede moving fields from the current row.
             update.preview = row.preview
-            update.destination = row.destination.clone()
+            update.destination = std.mem.take(mut row.destination)
             if update.stage is .Complete && s.prefs.notifications { s.notices.push(title(update)) }
             if update.stage is .Complete && s.prefs.seed && row.omitted.is_empty() {
                 update.stage = .Seeding
                 update.status = "Seeding"
             }
-            if update.stage is .Downloading && row.stage is .Downloading && update.done < row.done { return }
-            if update.file_done.is_empty() { update.file_done = row.file_done.clone() }
+            if update.file_done.is_empty() { update.file_done = std.mem.take(mut row.file_done) }
             update.sent = row.sent
             if is_seeding(update) || !is_ended(update) {
                 update.upload = row.upload
@@ -362,20 +363,20 @@ priv fn apply(mut s: Desktop, move update: Update) {
             }
             update.ratio = row.ratio
             update.added = row.added
-            update.priority = row.priority.clone()
-            update.omitted = row.omitted.clone()
-            update.source = row.source.clone()
+            update.priority = std.mem.take(mut row.priority)
+            update.omitted = std.mem.take(mut row.omitted)
+            update.source = std.mem.take(mut row.source)
             update.down_limit = row.down_limit
             update.up_limit = row.up_limit
-            update.history = row.history.clone()
-            update.upload_history = row.upload_history.clone()
-            update.token = row.token.clone()
-            update.link = row.link.clone()
+            update.history = std.mem.take(mut row.history)
+            update.upload_history = std.mem.take(mut row.upload_history)
+            update.token = std.mem.take(mut row.token)
+            update.link = std.mem.take(mut row.link)
             if update.total == 0 && row.total > 0 {
                 update.total = row.total
                 update.done = row.done
             }
-            if update.name.is_empty() { update.name = row.name.clone() }
+            if update.name.is_empty() { update.name = std.mem.take(mut row.name) }
             row = move update
             break
         }
@@ -1307,4 +1308,33 @@ test "late metadata on quit stays queued for restore without dispatching a job" 
         let .Ok(job) = jobs.try_recv() else { assert false; return }
         assert job.magnet.info == info && !job.magnet.preview && jobs.try_recv().is_err()
     }
+}
+
+// Completion notifications may allocate. Ordinary progress should only
+// transfer ownership of the fields that belong to the desktop.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_progress(mut s: Desktop, move update: Update) {
+    apply(mut s,move update)
+}
+
+test "progress retains desktop buffers and ignores stale updates" {
+    let row = Update {
+        key: 7, stage: .Downloading, done: 10, total: 100,
+        name: "A long filename for a transfer.iso", destination: "/Downloads/Completed transfers",
+        token: "0123456789abcdef0123456789abcdef", source: "/Downloads/Source file.torrent",
+        link: "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+        history: Vec.filled<u64>(64,2), upload_history: Vec.filled<u64>(64,3),
+        file_done: Vec.filled<u64>(200,0), priority: [2,3], omitted: [4]
+    }
+    let s = Desktop { rows: [row.clone()] }
+    for done in [5u64,20u64] {
+        budgeted_progress(mut s,Update { key: 7, stage: .Downloading, done, total: 100 })
+        let r = s.rows[0]
+        assert r.done == std.num.max(done,10) && r.name == row.name && r.destination == row.destination
+        assert r.source == row.source && r.link == row.link && r.token == row.token
+        assert r.priority == row.priority && r.omitted == row.omitted && r.file_done == row.file_done
+        assert r.history == row.history && r.upload_history == row.upload_history
+    }
+    budgeted_progress(mut s,Update { key: 7, stage: .Downloading, done: 30, total: 100, name: "new", file_done: [30] })
+    assert s.rows[0].name == "new" && s.rows[0].file_done == [30]
 }

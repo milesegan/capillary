@@ -515,6 +515,25 @@ priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], 
     }
 }
 
+// These scans run under the swarm lock. Keep the budget off production
+// functions so the compiler can still inline them.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_peer_scan(mut b: Book, bits: Vec<u8>) -> Option<u64> {
+    register_peer(mut b,bits,true)
+    let piece = choose_piece(mut b,bits)
+    register_peer(mut b,bits,false)
+    piece
+}
+
+test "peer registration and piece selection reuse the swarm buffers" {
+    let b = test_book(4096)
+    b.rarity[4095] = 0
+    let bits = Vec.filled<u8>(512,255)
+    assert budgeted_peer_scan(mut b,bits) == .Some(4095)
+    assert b.online == 0 && b.rarity[0] == 1 && b.rarity[4095] == 0
+    assert budgeted_peer_scan(mut b,Vec.filled<u8>(512,0)).is_none()
+}
+
 test "rarest eligible piece first and no duplicate assignments" {
     let b = Book { state: [MISSING,MISSING,MISSING], demand: [1,1,1], rarity: [2,1,1], goal: 9 }
     assert assign(mut b, [192]) == .Some(1)

@@ -376,19 +376,26 @@ priv fn ask_all(mut b: Book, mut holds: Vec<Hold>, t: Transfer, room: u64, now: 
     n
 }
 
+// Construct the wire message outside the budget. Receiving even the last
+// block should reuse the piece buffer allocated when the request opened.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn budgeted_accept_block(mut b: Book, mut holds: Vec<Hold>, msg: Vec<u8>, source: u64) -> Accepted fails { std.Malformed } {
+    accept_block(mut b,mut holds,msg,source)?
+}
+
 test "blocks may arrive in any order but unrequested data is rejected" {
     let t = Transfer { key: 1, path: "", size: 40000, total: 40000 }
     let b = test_book(1)
     let holds: Vec<Hold> = []
     let first = next_ask(mut b,mut holds,[],t,1,0)
     assert first is .Some(ask) && ask.offset == 0 && ask.size == BLOCK
-    assert (try accept_block(mut b,mut holds,test_block(0,2,7232,3),1)).is_err()
+    assert (try budgeted_accept_block(mut b,mut holds,test_block(0,2,7232,3),1)).is_err()
     assert ask_all(mut b,mut holds,t,1,0) == 2
-    assert (try accept_block(mut b,mut holds,test_block(0,2,7231,3),1)).is_err()
-    assert accept_block(mut b,mut holds,test_block(0,2,7232,3),1)?.whole.is_none()
-    assert (try accept_block(mut b,mut holds,test_block(0,2,7232,3),1)).is_err()
-    let _ = accept_block(mut b,mut holds,test_block(0,1,BLOCK,2),1)?
-    let end = accept_block(mut b,mut holds,test_block(0,0,BLOCK,1),1)?
+    assert (try budgeted_accept_block(mut b,mut holds,test_block(0,2,7231,3),1)).is_err()
+    assert budgeted_accept_block(mut b,mut holds,test_block(0,2,7232,3),1)?.whole.is_none()
+    assert (try budgeted_accept_block(mut b,mut holds,test_block(0,2,7232,3),1)).is_err()
+    let _ = budgeted_accept_block(mut b,mut holds,test_block(0,1,BLOCK,2),1)?
+    let end = budgeted_accept_block(mut b,mut holds,test_block(0,0,BLOCK,1),1)?
     let .Some(part) = move end.whole else { assert false; return }
     assert part.bytes[0] == 1 && part.bytes[BLOCK] == 2 && part.bytes[39999] == 3 && part.sources is .One { .. }
     assert holds.is_empty() && b.parts.is_empty() && b.state[0] == .Verifying { alone: false }
