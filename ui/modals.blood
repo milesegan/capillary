@@ -111,20 +111,21 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             setting(mut v, s.words.schedule_end, "end", "${p.end}")
             setting(mut v, s.words.scheduled_download, "alt_down", "${p.alt_down}")
             setting(mut v, s.words.scheduled_upload, "alt_up", "${p.alt_up}")
-            v.text("bw-help", s.words.schedule_help, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text_box("bw-help", s.words.schedule_help, .Fill, .Hug, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else if s.settings_tab == 2 {
             toggle_row(mut v, "tg-dht", s.words.dht_discovery, s.words.dht_help, p.dht, BLUE, "dht")
             toggle_row(mut v, "tg-mse", s.words.require_mse, s.words.mse_help, p.encrypted, BLUE, "mse")
             rule(mut v, "n-sep", BORDER)
             setting(mut v, s.words.listening_port, "port", "${p.port}")
             setting(mut v, s.words.router, "gateway", p.gateway)
-            v.text("net-note", s.words.router_help, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text_box("net-note", s.words.router_help, .Fill, .Hug, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         } else {
             v.row("ap-language", ui.Box { align: .Center }) { mut v =>
                 form_label(mut v, "language-label", s.words.language, .Hug)
                 space(mut v)
-                let languages = [s.words.system.clone(), "English", "Deutsch"]
-                segmented_control(mut v, "languages", languages.len(), SegmentStyle {}) { i =>
+                let languages: Vec<str> = [s.words.system.clone()]
+                for language in LANGUAGES { languages.push(language_name(language)) }
+                segmented_control(mut v, "languages", languages.len(), SegmentStyle { pad: ITEM_GAP }) { i =>
                     Segment { label: languages[i].clone(), selected: p.language == i, action: .SetLanguage(i) }
                 }
             }
@@ -147,7 +148,7 @@ priv fn settings(s: Desktop, mut v: ui.View<Action>) needs { Palette } {
             }
             toggle_row(mut v, "tg-menu", s.words.menu_bar, s.words.menu_bar_help, p.menu_bar, BLUE, "menu-bar")
             rule(mut v, "ap-sep", BORDER)
-            v.text("ap-tip", s.words.column_tip, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
+            v.text_box("ap-tip", s.words.column_tip, .Fill, .Hug, v.style(font(11.0, ui.FACE_REGULAR, INK3)))
         }
     }
 }
@@ -446,7 +447,7 @@ test "Appearance switches languages in place and persists each choice" {
             let card = ui.key("root").child("settings-modal").child("m-center").child("m-mid").child("m-card")
             let choices = card.child("set-body").child("ap-language").child("languages")
             let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
-            for index in [2u64, 1, 0] {
+            for index in [2u64, 3, 4, 5, 6, 1, 0] {
                 let .Some(rect) = scene.rect_of(choices.index(index)) else { assert false; return }
                 let x = rect.x + 4.0
                 let y = rect.y + 4.0
@@ -459,8 +460,13 @@ test "Appearance switches languages in place and persists each choice" {
                     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw)
                 }
                 assert s.overlay is .Settings && get_prefs(s.file).language == index
-                let label = scene.a11y.speak(card.child("set-head").child("save"))
-                assert label.starts_with(if index == 2 { "Fertig" } else { "Done" })
+                // Access.speak substitutes '?' for non-ASCII bytes. Check the actual UTF-8 label.
+                let .Some(node) = scene.a11y.node(card.child("set-head").child("save")) else { assert false; return }
+                let start = node.label_at.to_u64()
+                let bytes = scene.a11y.curr.name_bytes()
+                let label = std.text.from_utf8_slice(bytes[start..start + node.label_len.to_u64()])?
+                let expected = ["Done", "Done", "Fertig", "Terminé", "Listo", "完成", "完了"]
+                assert label == expected[index]
             }
         }
     }

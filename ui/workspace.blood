@@ -91,7 +91,8 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
     }
 
     let strip_st = v.style(ui.Style { bg: .Some(rgb(STRIP)) })
-    let filter_pad = if v.width() < 1000.0 { 7.0f32 } else { 9.0f32 }
+    let compact_filters = v.width() < 1000.0
+    let filter_pad = if compact_filters { TEXT_GAP } else { ITEM_GAP }
     let order: Vec<u64> = [0, 6, 1, 4, 2, 3, 5]
     let short = v.width() < 1100.0
     let names: Vec<str> = [
@@ -122,7 +123,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         }
         let near_x = v.width() * 0.48
         dropdown_btn(mut v, "tracker-pop", Dropdown { menu: .Tracker, label: s.words.tracker_filter.clone(), value: tr_label.clone(), near_x, near_y: 85.0 }, tr_st) { mut v =>
-            v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if v.width() < 1000.0 { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
+            v.text_box("tr-lbl", tr_label, if tr_on { .Fixed(if compact_filters { 116.0 } else { 170.0 }) } else { .Hug }, .Fixed(LINE_H), v.style(font(13.0, ui.FACE_MEDIUM, if tr_on { BLUE } else { INK2 })))
             icon(mut v, if tr_open { "chevron.up" } else { "chevron.down" }, ICON_SMALL, if tr_on { BLUE } else { INK2 })
         }
 
@@ -131,7 +132,7 @@ priv fn filter_or_bulk_bar(s: Desktop, mut v: ui.View<Action>, counts: [u64]) ne
         // Reserve room for the tracker selector at narrow widths.
         let box_st = v.style(ui.Style { radius: RADIUS_CONTROL, bg: .Some(rgb(BG)), border: .Some(rgb(BORDER_STRONG)), border_w: 1.0 })
         v.row("search-wrap", ui.Box {
-            w: .Fixed(if v.width() < 1000.0 { 184.0 } else { 220.0 }), h: .Fixed(CONTROL_H), align: .Center,
+            w: .Fixed(if compact_filters { 184.0 } else { 220.0 }), h: .Fixed(CONTROL_H), align: .Center,
             style: box_st, pad: ui.Insets { left: 9.0, right: 2.0, top: 0.0, bottom: 0.0 }
         }) { mut v =>
             icon(mut v, "magnifyingglass", ICON_TEXT, INK3)
@@ -163,14 +164,20 @@ priv struct TableColumns {
     menu: f32 = 20.0
 }
 
+priv const WIDE_ETA_W: f32 = 82.0
+
 priv fn table_columns(s: Desktop, width: f32) -> TableColumns {
-    if width < 980.0 || (s.show_tracker && width < WIDE_W) {
-        return TableColumns {
+    let cols = if width < 980.0 || (s.show_tracker && width < WIDE_W) {
+        TableColumns {
             narrow: true, gap: ITEM_GAP, progress: 80.0, size: 68.0, down: 70.0, up: 70.0,
             ratio: 52.0, eta: 62.0, tracker: 84.0, added: 54.0
         }
+    } else {
+        TableColumns { narrow: s.show_tracker && width < 1160.0 }
     }
-    TableColumns { narrow: s.show_tracker && width < 1160.0 }
+    // Two-character duration units need room for hours and minutes together.
+    if s.words.locale is .Chinese || s.words.locale is .Japanese { cols.eta = WIDE_ETA_W }
+    cols
 }
 
 // Header cells reach this far past their column on each side, so a pressed or focused
@@ -417,7 +424,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
             v.text_box("peers", peers_txt, .Fixed(cols.peers), .Fixed(LINE_H), peers_st)
 
             // ETA
-            let eta_txt = if stalled { "—" } else { eta(row) }
+            let eta_txt = if stalled { "—" } else { eta(s.words, row) }
             let eta_st = if live_down { rs.tnum_ink1_med } else { rs.tnum_ink4 }
             v.text_box("eta", eta_txt, .Fixed(cols.eta), .Fixed(LINE_H), eta_st)
 

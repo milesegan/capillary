@@ -123,36 +123,36 @@ priv fn launch_app(app: str) -> bool needs { std.sys.Process } {
     result.status == .Code(0)
 }
 
-@derive(Eq, Hash)
+@derive(Copy, Eq, Hash)
 priv enum UpdateFailure {
     Network
     RateLimited
-    Http { code: str }
+    Http { code: u64 }
     ArchiveMissing
     SumsMissing
     Checksum
-    Rejected { reason: str }
+    Rejected
     BadArchive
     TooLarge
     Replace
     RequireApp
     RequireWrite
-    Other { reason: str }
+    Other
 }
 
 priv fn update_failure(e: self_update.Error) -> UpdateFailure {
     match e {
         .Network { .. } => .Network
         .RateLimited { .. } => .RateLimited
-        .HttpStatus { status, .. } => .Http("$status")
+        .HttpStatus { status, .. } => .Http(status)
         .AssetMissing { .. } => .ArchiveMissing
         .Untrusted { why: .Missing, .. } => .SumsMissing
         .Untrusted { why: .Mismatch, .. } => .Checksum
-        .Untrusted { why: .Rejected { reason }, .. } => .Rejected(reason.clone())
+        .Untrusted { why: .Rejected { .. }, .. } => .Rejected
         .BadArchive { .. } => .BadArchive
         .TooLarge { .. } => .TooLarge
         .Io { .. } => .Replace
-        _ => .Other(std.text.show(e))
+        _ => .Other
     }
 }
 
@@ -164,13 +164,13 @@ priv fn update_message(w: Strings, failure: UpdateFailure) -> str {
         .ArchiveMissing => w.archive_missing.clone()
         .SumsMissing => w.sums_missing.clone()
         .Checksum => w.checksum_error.clone()
-        .Rejected(reason) => format_rejected(w, reason)
+        .Rejected => w.verification_error.clone()
         .BadArchive => w.bad_archive.clone()
         .TooLarge => w.too_large.clone()
         .Replace => w.replace_error.clone()
         .RequireApp => w.require_app.clone()
         .RequireWrite => w.require_write.clone()
-        .Other(reason) => format_update_failure(w, reason)
+        .Other => w.update_error.clone()
     }
 }
 
@@ -325,6 +325,14 @@ priv fn drain_updates(mut s: Desktop, events: std.sync.Channel<UpdateEvent>) -> 
     changed
 }
 
+// The CLI can show diagnostics directly without putting them on a UI channel.
+priv fn cli_update_error(e: self_update.Error) -> str {
+    if e is .Untrusted { why: .Rejected { reason }, .. } { return "Update verification failed: $reason." }
+    let failure = update_failure(e)
+    if failure is .Other { return "Update failed (${std.text.show(e)})." }
+    update_message(english(), failure)
+}
+
 priv fn update_cli(install: bool) -> u8
     needs { self_update.Fetch, self_update.Verifier, std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { std.sys.IoError } {
@@ -333,7 +341,7 @@ priv fn update_cli(install: bool) -> u8
     let found = match try self_update.check(cfg) {
         .Ok(c) => move c,
         .Err(e) => {
-            std.sys.Stdio.eprintln("  ${update_message(english(), update_failure(e))}")
+            std.sys.Stdio.eprintln("  ${cli_update_error(e)}")
             return 1
         }
     }
@@ -358,7 +366,7 @@ priv fn update_cli(install: bool) -> u8
             0
         }
         .Err(e) => {
-            std.sys.Stdio.eprintln("  ${update_message(english(), update_failure(e))}")
+            std.sys.Stdio.eprintln("  ${cli_update_error(e)}")
             1
         }
     }
@@ -622,4 +630,13 @@ test "stage_bundle unpacks real macOS tar --no-xattrs --no-mac-metadata archives
         }
         assert std.sys.Process.run_status(exec_check)?.status == .Code(0)
     }
+}
+
+test "update failures render in the current language without worker diagnostics" {
+    let failure = update_failure(.Untrusted { asset: "app", why: .Rejected("internal diagnostic") })
+    assert failure is .Rejected
+    assert update_message(english(), failure) == "Update verification failed."
+    assert update_message(japanese(), failure) == "アップデートの検証に失敗しました。"
+    let http = update_failure(.HttpStatus { host: "api.github.com", status: 404 })
+    assert update_message(spanish(), http) == "GitHub devolvió HTTP 404."
 }

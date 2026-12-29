@@ -203,6 +203,8 @@ priv struct Strings {
     archive_missing: str
     sums_missing: str
     checksum_error: str
+    verification_error: str
+    update_error: str
     bad_archive: str
     too_large: str
     replace_error: str
@@ -229,6 +231,10 @@ priv struct Strings {
     no_seed: str
     timeout: str
     now_label: str
+    time_gap: str
+    second_unit: str
+    minute_unit: str
+    hour_unit: str
     day_unit: str
     week_unit: str
     decimal: str
@@ -237,30 +243,61 @@ priv struct Strings {
 }
 
 @derive(Copy, Eq)
-priv enum Language { English, German }
+priv enum Language { English, German, French, Spanish, Chinese, Japanese }
+
+// The order is the on-disk preference. Zero follows the system.
+priv const LANGUAGES: [Language; 6] = [.English, .German, .French, .Spanish, .Chinese, .Japanese]
+
+priv fn language_name(language: Language) -> str {
+    match language {
+        .English => "English"
+        .German => "Deutsch"
+        .French => "Français"
+        .Spanish => "Español"
+        .Chinese => "简体中文"
+        .Japanese => "日本語"
+    }
+}
 
 priv fn supported_language(tag: str) -> Option<Language> {
     let code = std.text.ascii_lower_str(tag).replace("_", "-")
-    if code == "de" || code.starts_with("de-") { return .Some(.German) }
-    if code == "en" || code.starts_with("en-") { return .Some(.English) }
-    .None
+    let parts = code.split("-")
+    match parts[0] {
+        "en" => .Some(.English)
+        "de" => .Some(.German)
+        "fr" => .Some(.French)
+        "es" => .Some(.Spanish)
+        // Only Simplified Chinese is available. Explicit script takes precedence
+        // over region. Let the next preferred language handle Traditional Chinese.
+        "zh" => {
+            if parts.len() == 1 { return .Some(.Chinese) }
+            match parts[1] {
+                "hant" | "tw" | "hk" | "mo" => .None
+                "hans" => .Some(.Chinese)
+                script if script.len() == 4 => .None
+                _ => .Some(.Chinese)
+            }
+        }
+        "ja" => .Some(.Japanese)
+        _ => .None
+    }
 }
 
 priv fn strings_for(language: Language) -> Strings {
     match language {
         .English => english()
         .German => german()
+        .French => french()
+        .Spanish => spanish()
+        .Chinese => chinese()
+        .Japanese => japanese()
     }
 }
 
 // Preference indices are stored on disk. Zero follows the system.
 priv fn set_language(mut s: Desktop, index: u64) {
-    s.prefs.language = if index <= 2 { index } else { 0 }
-    let language: Language = match s.prefs.language {
-        1 => .English
-        2 => .German
-        _ => s.system_language
-    }
+    s.prefs.language = if index <= LANGUAGES.len() { index } else { 0 }
+    let language = if s.prefs.language == 0 { s.system_language } else { LANGUAGES[s.prefs.language - 1] }
     if language == s.words.locale { return }
     s.words = strings_for(language)
     if s.toast_until > 0 {
@@ -286,7 +323,11 @@ test "system language and manual overrides select complete catalogs" {
     assert supported_language("de-AT") is .Some(.German)
     assert supported_language("DE_CH") is .Some(.German)
     assert supported_language("en-GB") is .Some(.English)
-    assert supported_language("fr") is .None
+    assert supported_language("fr-CA") is .Some(.French)
+    assert supported_language("es_419") is .Some(.Spanish)
+    assert supported_language("zh-Hans-CN") is .Some(.Chinese)
+    assert supported_language("ja-JP") is .Some(.Japanese)
+    assert supported_language("it") is .None
     let s = Desktop { system_language: .German }
     set_language(mut s, 0)
     assert s.words.settings == "Einstellungen"
@@ -332,4 +373,34 @@ test "switching language drops selections hidden by status search" {
     assert visible(s).len() == 2
     set_language(mut s, 2)
     assert visible(s) == [1] && s.selected == ["name"] && s.anchor.is_empty()
+}
+
+test "language choices localize counts, transfer data and search" {
+    let s = Desktop { rows: [Update { key: 1, stage: .Downloading, member_count: 2 }] }
+    let labels = ["Downloading", "Download", "Téléchargement", "Descargando", "下载中", "ダウンロード中"]
+    for index in 1..=6u64 {
+        set_language(mut s, index)
+        assert s.words.locale == LANGUAGES[index - 1]
+        s.query = labels[index - 1].clone()
+        assert visible(s) == [0]
+    }
+    assert format_file_count(french(), 0) == "0 fichier"
+    assert format_file_count(french(), 2) == "2 fichiers"
+    assert format_remove_title(spanish(), 2) == "¿Quitar 2 transferencias?"
+    assert format_file_count(chinese(), 3) == "3 个文件"
+    assert format_transfer_count(japanese(), 3) == "3件の転送"
+    assert rate_full(french(), 1536) == "1,5 MiB/s"
+    assert rate_full(spanish(), 1536) == "1,5 MiB/s"
+    assert age_label(chinese(), 60, 180) == "2分"
+    assert age_label(japanese(), 60, 180) == "2分"
+}
+
+test "system mode skips unsupported Chinese scripts and honors explicit Simplified Chinese" {
+    assert supported_language("zh-Hant-CN") is .None
+    assert supported_language("zh_TW") is .None
+    assert supported_language("zh-HK") is .None
+    assert supported_language("zh-MO") is .None
+    assert supported_language("zh-Hans-HK") is .Some(.Chinese)
+    assert supported_language("zh-CN") is .Some(.Chinese)
+    assert supported_language("zh") is .Some(.Chinese)
 }

@@ -55,7 +55,7 @@ def main() -> int:
     build.mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix="visual-", dir=build))
     subprocess.run(
-        ["blood", "test", "ui/visual_tests.blood", "--timeout", "120"],
+        ["blood", "test", "ui/visual_tests.blood", "--timeout", "240"],
         cwd=APP,
         env=dict(os.environ, CAPILLARY_VISUAL_DIR=str(output), BLOOD_NO_VERDICT_CACHE="1"),
         check=True,

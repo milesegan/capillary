@@ -72,14 +72,23 @@ priv fn capture_visual(dir: str, screen: str, size: str, theme: str) needs { ui.
     let w: f32 = if small { 900.0 } else { 1180.0 }
     let h: f32 = if small { 600.0 } else { 740.0 }
     let s = visual_state(screen, theme, w)
-    let de = s.clone()
-    set_language(mut de, 2)
-    if screen == "toast" {
-        de.hint = format_capped(de.words, de.words.download, rate_full(de.words, 10240))
-        de.confirmation = de.hint.clone()
+    for i in 0..LANGUAGES.len() {
+        let localized = s.clone()
+        set_language(mut localized, i + 1)
+        let prefix = match localized.words.locale {
+            .English => ""
+            .German => "de-"
+            .French => "fr-"
+            .Spanish => "es-"
+            .Chinese => "zh-"
+            .Japanese => "ja-"
+        }
+        if screen == "toast" {
+            localized.hint = format_capped(localized.words, localized.words.download, rate_full(localized.words, 10240))
+            localized.confirmation = localized.hint.clone()
+        }
+        assert render_screenshot(move localized, "$dir/$prefix$screen-$size-$theme.png", w, h)
     }
-    assert render_screenshot(move de, "$dir/de-$screen-$size-$theme.png", w, h)
-    assert render_screenshot(move s, "$dir/$screen-$size-$theme.png", w, h)
 }
 
 test "render Capillary visual references" {

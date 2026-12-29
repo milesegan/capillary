@@ -24,7 +24,7 @@ Requires a Mac with Apple Silicon (M1 or later) running macOS 26 or later. Capil
 
 ## Language
 
-Capillary follows your preferred macOS language when English or German is available, with English as the fallback. Switch immediately in **Settings → Appearance → Language** (**Einstellungen → Darstellung → Sprache**).
+Capillary supports English, German, French, Spanish, Simplified Chinese and Japanese. It uses the first supported language in your macOS preferences and falls back to English. Switch immediately in **Settings → Appearance → Language**.
 
 ## Keyboard Shortcuts
 

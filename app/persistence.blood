@@ -76,12 +76,16 @@ priv fn save(mut s: Desktop) needs { std.sys.Fs } {
     }
 }
 
-priv fn save_prefs(mut s: Desktop) needs { std.sys.Fs } {
-    if s.file.is_empty() || s.locked { return }
+priv fn sync_view_prefs(mut s: Desktop) {
     s.prefs.sort = s.sort
     s.prefs.reverse = s.reverse
     s.prefs.inspect = s.inspect
     s.prefs.tab = s.tab
+}
+
+priv fn save_prefs(mut s: Desktop) needs { std.sys.Fs } {
+    if s.file.is_empty() || s.locked { return }
+    sync_view_prefs(mut s)
     if (try write_private("${s.file}.prefs", std.json.encode(s.prefs))).is_err() { s.hint = s.words.prefs_error.clone() }
 }
 

@@ -81,8 +81,8 @@ priv fn age_label(words: Strings, added: u64, now: u64) -> str {
     if added == 0 || now == 0 || added > now { return "—" }
     let diff = now - added
     if diff < 60 { return words.now_label.clone() }
-    if diff < 3600 { return "${diff / 60}m" }
-    if diff < 86400 { return "${diff / 3600}h" }
+    if diff < 3600 { return "${diff / 60}${words.minute_unit}" }
+    if diff < 86400 { return "${diff / 3600}${words.hour_unit}" }
     if diff < 604800 { return "${diff / 86400}${words.day_unit}" }
     "${diff / 604800}${words.week_unit}"
 }
@@ -115,7 +115,7 @@ priv fn row_progress_permille(r: Update) -> u64 {
 
 priv fn row_eta_secs(r: Update) -> u64 {
     if r.rate == 0 || r.total <= r.done { return std.u64.MAX }
-    (r.total - r.done) / 1024 / r.rate
+    1 + (r.total - r.done - 1) / 1024 / r.rate
 }
 
 priv fn title(row: Update) -> str {
@@ -188,12 +188,12 @@ priv fn chosen(s: Desktop) -> Option<u64> {
     .None
 }
 
-priv fn eta(r: Update) -> str {
+priv fn eta(words: Strings, r: Update) -> str {
     if r.rate == 0 || r.total <= r.done { return "—" }
-    let n = (r.total - r.done) / 1024 / r.rate
-    if n > 3600 { return "${n / 3600}h ${n % 3600 / 60}m" }
-    if n > 60 { return "${n / 60}m ${n % 60}s" }
-    "${n + 1}s"
+    let n = row_eta_secs(r)
+    if n >= 3600 { return "${n / 3600}${words.hour_unit}${words.time_gap}${n % 3600 / 60}${words.minute_unit}" }
+    if n >= 60 { return "${n / 60}${words.minute_unit}${words.time_gap}${n % 60}${words.second_unit}" }
+    "$n${words.second_unit}"
 }
 
 // The seeding command that applies to the selection, or an empty string when none does.
@@ -334,18 +334,72 @@ test "search combines name, tracker and status matches with filtering and revers
     assert visible(s) == [1]
 }
 
-// Fold German capitals and allow either spelling of sharp S.
+// Keep the ASCII path allocation budget for large lists. Fold Latin capitals
+// and the combining forms used in filenames for the supported languages.
 priv fn search_text(value: str) -> str {
     let lower = std.text.ascii_lower_str(value)
-    // Finder filenames may use a combining diaeresis instead of precomposed letters.
-    if lower.contains("̈") {
-        lower = lower.replace("ä", "ä").replace("ö", "ö").replace("ü", "ü")
+    // macOS filenames may store dakuten and handakuten separately.
+    if lower.contains("゙") || lower.contains("゚") {
+        for pair in [
+            ("ゔ","ゔ"), ("が","が"), ("ぎ","ぎ"), ("ぐ","ぐ"), ("げ","げ"), ("ご","ご"),
+            ("ざ","ざ"), ("じ","じ"), ("ず","ず"), ("ぜ","ぜ"), ("ぞ","ぞ"),
+            ("だ","だ"), ("ぢ","ぢ"), ("づ","づ"), ("で","で"), ("ど","ど"),
+            ("ば","ば"), ("び","び"), ("ぶ","ぶ"), ("べ","べ"), ("ぼ","ぼ"),
+            ("ぱ","ぱ"), ("ぴ","ぴ"), ("ぷ","ぷ"), ("ぺ","ぺ"), ("ぽ","ぽ"), ("ゞ","ゞ"),
+            ("ヴ","ヴ"), ("ガ","ガ"), ("ギ","ギ"), ("グ","グ"), ("ゲ","ゲ"), ("ゴ","ゴ"),
+            ("ザ","ザ"), ("ジ","ジ"), ("ズ","ズ"), ("ゼ","ゼ"), ("ゾ","ゾ"),
+            ("ダ","ダ"), ("ヂ","ヂ"), ("ヅ","ヅ"), ("デ","デ"), ("ド","ド"),
+            ("バ","バ"), ("ビ","ビ"), ("ブ","ブ"), ("ベ","ベ"), ("ボ","ボ"),
+            ("パ","パ"), ("ピ","ピ"), ("プ","プ"), ("ペ","ペ"), ("ポ","ポ"), ("ヾ","ヾ"),
+            ("ヷ","ヷ"), ("ヸ","ヸ"), ("ヹ","ヹ"), ("ヺ","ヺ")
+        ] {
+            if lower.contains(pair.0) { lower = lower.replace(pair.0, pair.1) }
+        }
     }
-    if !lower.contains("Ä") && !lower.contains("Ö") && !lower.contains("Ü") && !lower.contains("ẞ") && !lower.contains("ß") { return lower }
-    lower.replace("Ä", "ä").replace("Ö", "ö").replace("Ü", "ü").replace("ẞ", "ss").replace("ß", "ss")
+    let latin = for c in lower.chars() {
+        if c >= 128 && (c <= 0x036f || c == 0x1e9e) { break true }
+    } else { false }
+    if !latin { return lower }
+    for pair in [
+        ("Ä","ä"), ("Ö","ö"), ("Ü","ü"), ("ẞ","ss"), ("ß","ss"),
+        ("É","é"), ("È","è"), ("Ê","ê"), ("Ë","ë"), ("À","à"), ("Â","â"),
+        ("Ç","ç"), ("Î","î"), ("Ï","ï"), ("Ô","ô"), ("Ù","ù"), ("Û","û"),
+        ("Ÿ","ÿ"), ("Œ","œ"), ("Æ","æ"), ("Á","á"), ("Í","í"), ("Ó","ó"),
+        ("Ú","ú"), ("Ñ","ñ"), ("ä","ä"), ("ö","ö"), ("ü","ü"), ("ï","ï"),
+        ("ë","ë"), ("ÿ","ÿ"), ("á","á"), ("é","é"), ("í","í"), ("ó","ó"),
+        ("ú","ú"), ("à","à"), ("è","è"), ("ù","ù"), ("â","â"), ("ê","ê"),
+        ("î","î"), ("ô","ô"), ("û","û"), ("ç","ç"), ("ñ","ñ")
+    ] {
+        if lower.contains(pair.0) { lower = lower.replace(pair.0, pair.1) }
+    }
+    lower
+}
+
+test "search matches French and Spanish filenames and keeps Chinese and Japanese text intact" {
+    assert search_text("ÉTÉ À PARIS") == search_text("été à Paris")
+    assert search_text("ESPAÑOL") == search_text("Español")
+    assert search_text("中文 日本語") == "中文 日本語"
 }
 
 test "German search matches decomposed filenames and sharp S" {
     assert search_text("GRÜSSE") == search_text("Grüße")
     assert search_text("ÄÖÜẞ") == search_text("äöüss")
+}
+
+test "Japanese search matches filenames with combining voicing marks" {
+    assert search_text("ダウンロード中") == search_text("ダウンロード中")
+    assert search_text("ぱんだ") == search_text("ぱんだ")
+    assert search_text("ガラス") != search_text("カラス")
+}
+
+test "localized durations use elapsed hours and round seconds up only for partial seconds" {
+    let r = Update { key: 1, rate: 1, total: 59 * 1024 }
+    assert eta(french(), r) == "59s"
+    r.total += 1
+    assert eta(spanish(), r) == "1m 0s"
+    r.total = 3600 * 1024
+    assert eta(japanese(), r) == "1時間0分"
+    assert eta(chinese(), r) == "1小时0分"
+    assert age_label(japanese(), 1, 7201) == "2時間"
+    assert age_label(chinese(), 1, 7201) == "2小时"
 }

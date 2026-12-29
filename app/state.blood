@@ -719,12 +719,30 @@ test "Capillary takes over Perfusion's saved transfers once Perfusion quits" {
     }
 }
 
+// Only the data needed to apply late transfer events and persist the session
+// crosses the shutdown channel. The window keeps its catalog and UI state.
+priv struct ShutdownSnapshot {
+    rows: Vec<Update>
+    file: str
+    directory: str
+    locked: bool
+    prefs: Preferences
+}
+
+priv fn shutdown_snapshot(mut s: Desktop) -> ShutdownSnapshot {
+    sync_view_prefs(mut s)
+    ShutdownSnapshot {
+        rows: s.rows.clone(), file: s.file.clone(), directory: s.directory.clone(),
+        locked: s.locked, prefs: s.prefs.clone()
+    }
+}
+
 priv struct DesktopChannels {
     update_reqs: std.sync.Channel<UpdateReq> = std.sync.Channel.new<UpdateReq>(0)
     update_events: std.sync.Channel<UpdateEvent> = std.sync.Channel.new<UpdateEvent>(0)
     jobs: std.sync.Channel<Job> = std.sync.Channel.new<Job>(0)
     updates: std.sync.Channel<Event> = std.sync.Channel.new<Event>(0)
-    shutdown: std.sync.Channel<Desktop> = std.sync.Channel.new<Desktop>(1)
+    shutdown: std.sync.Channel<ShutdownSnapshot> = std.sync.Channel.new<ShutdownSnapshot>(1)
     finished: std.sync.Channel<bool> = std.sync.Channel.new<bool>(1)
 }
 
@@ -742,7 +760,7 @@ priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: 
     seeds: std.sync.Channel<SeedSocket>, pool_io: WorkerChannels, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
     needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     defer channels.finished.close()
-    let snapshot = Desktop {}
+    let snapshot: Option<ShutdownSnapshot> = .None
     scope {
         let sharing = fork { share_loop(library, channels.updates, seeds) }
         let workers = fork { pool(pool_io, channels.updates, dir, live, seeds) }
@@ -757,7 +775,7 @@ priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: 
                 }
             }
         }
-        snapshot = channels.shutdown.recv() ?? Desktop { locked: true }
+        if (try channels.shutdown.recv()) is .Ok(data) { snapshot = .Some(data) }
         channels.update_reqs.close()
         channels.update_events.close()
         // Stop discovery, peer sessions and the listener together. A slow
@@ -772,10 +790,16 @@ priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: 
         std.tasks.Task.cancel(move workers)
         std.tasks.Task.cancel(move updater)
     }
-    save_prefs(mut snapshot)
     channels.updates.close()
-    let _ = drain(mut snapshot, channels.updates, channels.jobs, live)
-    save(mut snapshot)
+    let .Some(data) = move snapshot else { return }
+    let ShutdownSnapshot { rows, file, directory, locked, prefs } = move data
+    let final_state = Desktop {
+        quitting: true, rows: move rows, file: move file, directory: move directory, locked,
+        sort: prefs.sort, reverse: prefs.reverse, inspect: prefs.inspect, tab: prefs.tab, prefs: move prefs
+    }
+    save_prefs(mut final_state)
+    let _ = drain(mut final_state, channels.updates, channels.jobs, live)
+    save(mut final_state)
 }
 
 priv fn desktop_window(s: Desktop, mut shell: ui.app.Shell<u64, Action>) {
@@ -934,7 +958,7 @@ priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.Windo
             s.quitting = true
             let started = std.sys.Clock.now()
             // One producer sends exactly once into an empty, buffered channel.
-            let _ = channels.shutdown.try_send(s.clone())
+            let _ = channels.shutdown.try_send(shutdown_snapshot(mut s))
             channels.shutdown.close()
             runner.set_idle_wait_ms(33)
             while !channels.finished.is_closed() && runner.open_count() > 0 {

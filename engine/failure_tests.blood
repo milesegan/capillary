@@ -171,7 +171,7 @@ test "quitting ends a peer lookup without trying the remaining routers" {
         defer release_channels(move pool_io)
         let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
         defer std.sync.Shared.release_mutex(move live)
-        let s = Desktop { file: file.clone(), rows: [row.clone()] }
+        let s = Desktop { file: file.clone(), rows: [row.clone()], inspect: true, tab: 2 }
         let seeds = std.sync.Channel.new<SeedSocket>(1)
         defer drain_seeds(move seeds)
         // Port 0 keeps the listener closed.
@@ -181,13 +181,15 @@ test "quitting ends a peer lookup without trying the remaining routers" {
             let background = fork { run_workers("", "", channels, library, seeds, pool_io, live) }
             let asked = calls.recv_timeout(3000000000)
             let _ = channels.updates.try_send(.Uploaded { key: 1, bytes: 123, at: 1 })
-            let _ = channels.shutdown.try_send(s.clone())
+            let _ = channels.shutdown.try_send(shutdown_snapshot(mut s))
             channels.shutdown.close()
             std.tasks.Task.join_ok(move background)
             assert asked is .Ok(true)
             assert channels.finished.is_closed()
             let saved = std.json.decode<Vec<SavedRow>>(std.sys.Fs.read_text(s.file)?)?
             assert saved.len() == 1 && saved[0].sent == 123
+            let prefs = get_prefs(s.file)
+            assert prefs.inspect && prefs.tab == 2
         }
         assert !(calls.try_recv() is .Ok(_))
     }
@@ -213,7 +215,6 @@ test "quit interrupts a silent port mapping request and still removes the mappin
         scope {
             let background = fork { run_workers("", "", channels, library, seeds, pool_io, live) }
             let sent = try ready(mut p,3)
-            let _ = channels.shutdown.try_send(Desktop { locked: true, quitting: true })
             channels.shutdown.close()
             let started = std.sys.Clock.now()
             std.tasks.Task.join_ok(move background)
