@@ -764,7 +764,7 @@ priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: 
         let workers = fork { pool(pool_io, channels.updates, dir, live, seeds) }
         let updater = fork {
             provide { std.sys.Env.Empty, http.DnsLookup } {
-                provide { http.ClientFetch(http.ClientFetchConfig.default()) } {
+                provide { tls.Unaudited, self_update.Progress.Silent, http.ClientFetch(http.ClientFetchConfig.default()) } {
                     provide { self_update.Fetch.Anonymous } {
                         provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
                             update_worker(channels.update_reqs, channels.update_events, support)

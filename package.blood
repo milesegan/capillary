@@ -7,19 +7,18 @@ Package {
     }
     entry: "capillary.main"
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http.tls", "tls"], caps: [.Fs] }
-        Grant { via: ["http.tls", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["http", "tls.io"], caps: [.Fs, .Net] }
     ]
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "motion", source: .Blood }
         Dep {
             name: "self_update"
             source: .Git {
                 url: "https://github.com/milesegan/blood-self-update.git"
-                rev: "718c024e2a23a327ae67abb56c362d187d9ab864"
+                rev: "ad64cf677de60bfdd9208064c0c1d2ece209f306"
                 path: "self_update"
             }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
@@ -30,5 +29,5 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     test_deps: [Dep { name: "verify", source: .Blood }]
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
 }
