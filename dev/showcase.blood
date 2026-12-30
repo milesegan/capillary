@@ -341,8 +341,8 @@ priv fn showcase_state(view: str) -> Desktop {
         s.overlay = .About
     } else if view == "update" {
         s.updater.phase = .Available
-        let notes = "What's new in Capillary 0.6.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
-        s.updater.release = .Some(Release { version: "0.6.0", notes: move notes })
+        let notes = "What's new in Capillary 0.7.0:\n\n• Signed, notarized macOS app bundle with automatic updates\n• Faster peer discovery and tracker fallback\n• Improved multi-file selection and clearer transfer progress"
+        s.updater.release = .Some(Release { version: "0.7.0", notes: move notes })
         s.overlay = .Release
     } else if view == "review" {
         s.overlay = .Review { files: move meta, draft: Update {
