@@ -229,6 +229,8 @@ priv fn spanish() -> Strings {
         saving: "Guardando archivos"
         save_failed: "Error al guardar · revisa el destino"
         disk_error: "Error de disco"
+        files_missing: "Faltan archivos"
+        folder_missing: "No se encuentra la carpeta de descarga. Vuelve a conectar el disco o restaura la carpeta."
         no_seed: "No hay semillas compatibles"
         timeout: "El tracker no responde"
         now_label: "ahora"

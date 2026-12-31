@@ -1,0 +1,352 @@
+namespace capillary
+
+// Explores every order in which a user, a worker, the disk and a check for missing
+// files can act on one transfer. The window's side is the app's own code. Only the
+// worker, the disk and the message queue are modeled.
+
+priv const MODEL_LINK: str = "magnet:?xt=urn:btih:"
+priv const MODEL_TOKEN: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const MODEL_INFO: str = "d6:lengthi3e4:name3:abc12:piece lengthi4e6:pieces20:abcdefghijklmnopqrste"
+
+@derive(Copy, Eq, Hash)
+priv enum MailKind { Downloading, Complete, Disk, Io, Lost, Halted, Presence { moved: bool, missing: bool } }
+
+@derive(Copy, Eq, Hash)
+priv struct Mail {
+    key: u64
+    kind: MailKind
+}
+
+@derive(Copy, Eq, Hash)
+priv struct Held {
+    key: u64
+    running: bool
+}
+
+// The parts of a row that matter here.
+@derive(Copy, Eq, Hash)
+priv struct ModelRow {
+    key: u64
+    stage: Stage
+    lost: Option<Stage> = .None
+    moved: bool = false
+}
+
+@derive(Eq, Hash)
+priv struct Scene {
+    row: Option<ModelRow>
+    live: Vec<Held> = []
+    jobs: Vec<u64> = []
+    workers: Vec<u64> = []
+    mail: Vec<Mail> = []
+    // A check that has its list but has not looked yet.
+    check: Option<ModelRow> = .None
+    files: bool = false
+    // The resume record lists the file as created.
+    record: bool = false
+    // Where the file is, or was when it was deleted.
+    moved: bool = false
+    // Deleted files that could be put back.
+    away: bool = false
+    ever_deleted: bool = false
+    // The download finished, and the user has not resumed it since.
+    finished: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum SceneAct { Pause, Resume, Seed, Unseed, Remove, Move, Delete, PutBack, Start, Report, Fault, Finish, Stop, Ask, Look, Deliver }
+
+// Mistakes that the checker has to catch.
+@derive(Copy, Eq)
+priv enum PresenceBug { None, IgnoreMoves, ForgetWorker }
+
+@derive(Copy)
+priv struct PresenceModel { bug: PresenceBug = .None }
+
+priv fn model_folder(moved: bool) -> str { if moved { "/m" } else { "/d" } }
+
+priv layer FileLook.Model(files: bool, record: bool, moved: bool): FileLook {
+    fn exists(path: str) -> bool {
+        if path.ends_with(".resume") { return record }
+        files && path == "${model_folder(moved)}/abc"
+    }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with(".resume") && record { return std.bytes.of_str(std.json.encode(FileIdentities { ids: ["1"] })) }
+        if path.ends_with(".info") { return std.bytes.of_str(MODEL_INFO) }
+        fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+}
+
+priv fn model_update(r: ModelRow) -> Update {
+    Update {
+        key: r.key, stage: r.stage, token: MODEL_TOKEN.clone(), link: "$MODEL_LINK${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(MODEL_INFO)))}",
+        name: "${model_folder(r.moved)}/abc", destination: model_folder(r.moved), done: 1, total: 3,
+        detail: if r.lost is .Some(was) { .Missing { was } } else { .None }
+    }
+}
+
+priv fn model_event(mail: Mail, bug: PresenceBug, row: Option<ModelRow>) -> Event {
+    let key = mail.key
+    let name = if row is .Some(r) { "${model_folder(r.moved)}/abc" } else { "" }
+    match mail.kind {
+        .Downloading => .Progress { row: Update { key, stage: .Downloading, name: move name, done: 1, total: 3 } }
+        .Complete => .Progress { row: Update { key, stage: .Complete, name: move name, done: 3, total: 3 } }
+        .Disk => .Progress { row: Update { key, stage: .Failed, detail: .Disk } }
+        .Io => .Progress { row: Update { key, stage: .Failed, detail: .Io } }
+        .Lost => .Progress { row: Update { key, stage: .Failed, detail: .Missing { was: .Paused } } }
+        .Halted => .Halted { key }
+        .Presence { moved, missing } => .Presence { key, path: if bug is .IgnoreMoves { move name } else { "${model_folder(moved)}/abc" }, missing }
+    }
+}
+
+// What one check would report about this scene.
+priv fn model_look(s: Scene, asked: ModelRow) -> Vec<Mail> {
+    let checks = std.sync.Channel.new<PresenceCheck>(1)
+    defer std.sync.Channel.release(move checks)
+    let updates = std.sync.Channel.new<Event>(0)
+    defer std.sync.Channel.release(move updates)
+    let known = Map.new<str,ExpectedFiles>()
+    let request = presence_check(Desktop { file: "/list", rows: [model_update(asked)] })
+    provide { FileLook.Model(s.files,s.record,s.moved) } { check_files(request,mut known,checks,updates) }
+    let found: Vec<Mail> = []
+    while updates.try_recv() is .Ok(event) {
+        if event is .Presence { key, missing, .. } { found.push(Mail { key, kind: .Presence { moved: asked.moved, missing } }) }
+    }
+    found
+}
+
+// Keys only grow, so keep their order but not their values. Otherwise the
+// scenes would never repeat.
+priv fn renumber(mut s: Scene) {
+    let keys: Vec<u64> = []
+    if s.row is .Some(r) { keys.push(r.key) }
+    if s.check is .Some(r) { keys.push(r.key) }
+    for held in s.live { keys.push(held.key) }
+    for key in s.workers { keys.push(key) }
+    for mail in s.mail { keys.push(mail.key) }
+    keys.sort()
+    let rank = Map.new<u64,u64>()
+    for key in keys { if !rank.contains(key) { rank.insert(key,rank.len()+1) } }
+    if s.row is .Some(r) { let next = r; next.key = rank.get(r.key) ?? 0; s.row = .Some(next) }
+    if s.check is .Some(r) { let next = r; next.key = rank.get(r.key) ?? 0; s.check = .Some(next) }
+    for held in mut s.live { held.key = rank.get(held.key) ?? 0 }
+    for i in 0..s.jobs.len() { s.jobs[i] = rank.get(s.jobs[i]) ?? 0 }
+    for i in 0..s.workers.len() { s.workers[i] = rank.get(s.workers[i]) ?? 0 }
+    for mail in mut s.mail { mail.key = rank.get(mail.key) ?? 0 }
+}
+
+priv fn commit_model(mut s: Scene, key: u64) -> bool {
+    for i in 0..s.live.len() { if s.live[i].key == key { let _ = s.live.try_remove(i); return true } }
+    false
+}
+
+// The worker lets go: with its outcome if it still owns the transfer, or else halted.
+priv fn end_worker(mut s: Scene, key: u64, outcome: MailKind) -> bool {
+    let owned = commit_model(mut s,key)
+    s.mail.push(Mail { key, kind: if owned { outcome } else { .Halted } })
+    for i in 0..s.workers.len() { if s.workers[i] == key { let _ = s.workers.try_remove(i); break } }
+    owned
+}
+
+// Runs the app's own code for what the user does and for arriving messages.
+priv fn window_step(m: PresenceModel, s: Scene, a: SceneAct) -> Option<Scene> {
+    let .Some(row) = s.row else {
+        if a is .Deliver && !s.mail.is_empty() { let n = s.clone(); let _ = n.mail.try_remove(0); return .Some(n) }
+        return .None
+    }
+    let n = s.clone()
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let updates = std.sync.Channel.new<Event>(0)
+    defer std.sync.Channel.release(move updates)
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+    defer std.sync.Shared.release_mutex(move live)
+    std.sync.Shared.with_mutex(live) { mut entries =>
+        for held in s.live { entries.insert(held.key,if held.running { .Running } else { .Queued }) }
+    }
+    let d = Desktop { file: "/list", directory: "/d", serial: row.key, rows: [model_update(row)] }
+    let r = d.rows[0].clone()
+    provide { std.sys.MemFs } {
+        let resume = "${cache_path(d,MODEL_TOKEN)}.resume"
+        let path = "${model_folder(s.moved)}/abc"
+        std.sys.Fs.make_dir_all("/d") ?? ()
+        std.sys.Fs.make_dir_all("/m") ?? ()
+        write_private(cache_path(d,MODEL_TOKEN),std.bytes.of_str(MODEL_INFO)) ?? ()
+        if s.files { write_private(path,std.bytes.of_str("abc")) ?? () }
+        if s.record {
+            let id = if s.files { if (try std.sys.Fs.stat(path)) is .Ok(st) { identity(st) } else { "" } } else { "deleted" }
+            write_private(resume,std.bytes.of_str(std.json.encode(FileIdentities { ids: [move id] }))) ?? ()
+        }
+        match a {
+            .Pause => { if !can_pause(r) { return .None }; pause(mut d,live,row.key) }
+            .Resume => { if !can_resume(r) { return .None }; enqueue(mut d,0,jobs,live) }
+            .Seed => { if !(r.stage is .Complete) { return .None }; start_seeding(mut d,0) }
+            .Unseed => { if !is_seeding(r) { return .None }; stop_seeding(mut d.rows[0]) }
+            .Remove => { if is_fetched(r) { let _ = d.rows.try_remove(0) } else { cancel(mut d,live,row.key) } }
+            _ => {
+                if s.mail.is_empty() { return .None }
+                let _ = updates.try_send(model_event(s.mail[0],m.bug,s.row))
+                let _ = n.mail.try_remove(0)
+                let _ = drain(mut d,updates,jobs,live)
+            }
+        }
+        // Resuming may have rewritten the record.
+        let t = Transfer { key: 0, path: path.clone(), resume: resume.clone() }
+        n.record = (try load_identities(mut t)).is_ok() && !t.files.ids[0].is_empty()
+    }
+    if d.rows.is_empty() { n.row = .None; n.check = .None } else {
+        let after = d.rows[0]
+        let stage = after.stage
+        if m.bug is .ForgetWorker && stage is .Pausing && after.detail is .Missing { .. } { stage = .Failed }
+        if a is .Resume { n.finished = false } else if is_fetched(after) { n.finished = true }
+        n.row = .Some(ModelRow { key: after.key, stage, moved: row.moved, lost: if after.detail is .Missing { was } { .Some(was) } else { .None } })
+    }
+    n.live = std.sync.Shared.with_mutex(live) { mut entries =>
+        let held: Vec<Held> = []
+        for key in entries.keys_view() { held.push(Held { key, running: (entries.get(key) ?? .Queued) is .Running }) }
+        held
+    }
+    while jobs.try_recv() is .Ok(job) { n.jobs.push(job.key) }
+    .Some(n)
+}
+
+priv fn scene_step(m: PresenceModel, s: Scene, a: SceneAct) -> Option<Scene> {
+    let n = s.clone()
+    match a {
+        .Pause | .Resume | .Seed | .Unseed | .Remove | .Deliver => {
+            let .Some(next) = window_step(m,s,a) else { return .None }
+            n = move next
+        }
+        .Move => {
+            // Offered for finished transfers that don't seed. Once is enough.
+            let .Some(row) = s.row else { return .None }
+            if !(row.stage is .Complete) || !s.files || s.moved || row.moved { return .None }
+            let next = row
+            next.moved = true
+            n.row = .Some(next)
+            n.moved = true
+        }
+        .Delete => { if !s.files { return .None }; n.files = false; n.away = true; n.ever_deleted = true }
+        .PutBack => { if s.files || !s.away { return .None }; n.files = true; n.away = false }
+        .Start => {
+            if s.jobs.is_empty() { return .None }
+            let key = s.jobs[0]
+            let _ = n.jobs.try_remove(0)
+            for held in mut n.live { if held.key == key { held.running = true } }
+            n.workers.push(key)
+            // As download and setup_parts do.
+            if s.record && !s.files { let _ = end_worker(mut n,key,.Lost) }
+            else if !s.record && s.files { let _ = end_worker(mut n,key,.Io) }
+            else { n.record = true; n.files = true }
+        }
+        .Report => {
+            if s.workers.is_empty() || (s.mail.any { mail => mail.kind is .Downloading }) { return .None }
+            n.mail.push(Mail { key: s.workers[0], kind: .Downloading })
+        }
+        .Fault => { if s.workers.is_empty() || s.files { return .None }; let _ = end_worker(mut n,s.workers[0],.Disk) }
+        .Finish => {
+            if s.workers.is_empty() || !s.files { return .None }
+            if end_worker(mut n,s.workers[0],.Complete) { n.record = false }
+        }
+        .Stop => {
+            if s.workers.is_empty() || (s.live.any { held => held.key == s.workers[0] }) { return .None }
+            let _ = end_worker(mut n,s.workers[0],.Halted)
+        }
+        .Ask => {
+            let .Some(row) = s.row else { return .None }
+            if s.check.is_some() || !expects_files(model_update(row)) || s.mail.len() >= 3 { return .None }
+            n.check = .Some(row)
+        }
+        .Look => {
+            let .Some(asked) = s.check else { return .None }
+            for mail in model_look(s,asked) { n.mail.push(mail) }
+            n.check = .None
+        }
+    }
+    // Dispatch drops jobs that were paused or removed before it hands any out.
+    n.jobs = n.jobs.filter { key => n.live.any { held => held.key == key } }
+    renumber(mut n)
+    .Some(n)
+}
+
+impl verify.Model<Scene, SceneAct> for PresenceModel {
+    fn init(_m: PresenceModel, mut out: Vec<Scene>) {
+        out.push(Scene { row: .Some(ModelRow { key: 1, stage: .Queued }), live: [Held { key: 1, running: false }], jobs: [1] })
+        // Restored from the saved list.
+        out.push(Scene { row: .Some(ModelRow { key: 1, stage: .Seeding }), files: true, finished: true })
+        out.push(Scene { row: .Some(ModelRow { key: 1, stage: .Paused }), files: true, record: true })
+    }
+    fn actions(m: PresenceModel, s: Scene, mut out: Vec<SceneAct>) {
+        let all: Vec<SceneAct> = [.Pause, .Resume, .Seed, .Unseed, .Remove, .Move, .Delete, .PutBack, .Start, .Report, .Fault, .Finish, .Stop, .Ask, .Look, .Deliver]
+        for a in all { if scene_step(m,s,a).is_some() { out.push(a) } }
+    }
+    fn step(m: PresenceModel, s: Scene, a: SceneAct) -> Option<Scene> { scene_step(m,s,a) }
+    fn check(m: PresenceModel, s: Scene, mut broken: Vec<verify.FailureId>) {
+        if s.workers.len() > 1 { broken.push(verify.FailureId.invariant("two workers share the files",.Custom("worker"))) }
+        let .Some(row) = s.row else { return }
+        if row.lost.is_some() && !s.ever_deleted { broken.push(verify.FailureId.invariant("false alarm",.Custom("alarm"))) }
+        // Losing its files must not turn a finished transfer into an unfinished one.
+        if s.finished && !is_fetched(model_update(row)) && !(row.lost is .Some(.Complete) || row.lost is .Some(.Seeding)) {
+            broken.push(verify.FailureId.invariant("finished transfer forgotten",.Custom("finished")))
+        }
+        if !s.mail.is_empty() { return }
+        // With every message handled, the list and the workers agree.
+        let r = model_update(row)
+        let held = s.live.any { held => held.key == row.key }
+        if held != can_pause(r) || (is_stopping(r) && !s.workers.contains(row.key)) {
+            broken.push(verify.FailureId.invariant("stuck",.Custom("stuck")))
+        }
+        if s.check.is_some() || !s.workers.is_empty() || !expects_files(r) { return }
+        // One more check is always enough to show what is on disk.
+        let n = s.clone()
+        n.mail = model_look(s,row)
+        if !n.mail.is_empty() {
+            let .Some(next) = window_step(m,n,.Deliver) else { return }
+            n = move next
+        }
+        let .Some(shown) = n.row else { return }
+        let finished = is_fetched(r) || row.lost is .Some(.Complete) || row.lost is .Some(.Seeding)
+        let gone = !s.files && (finished || s.record)
+        if shown.lost.is_some() != gone { broken.push(verify.FailureId.invariant("wrong after a check",.Custom("settle"))) }
+    }
+}
+
+impl verify.Named<SceneAct> for PresenceModel {
+    fn action_name(_m: PresenceModel, a: SceneAct) -> str {
+        match a {
+            .Pause => "pause", .Resume => "resume", .Seed => "seed", .Unseed => "unseed", .Remove => "remove", .Move => "move"
+            .Delete => "delete", .PutBack => "put back", .Start => "start", .Report => "report", .Fault => "fault", .Finish => "finish"
+            .Stop => "stop", .Ask => "ask", .Look => "look", .Deliver => "deliver"
+        }
+    }
+}
+
+priv fn presence_proof(bug: PresenceBug) -> verify.Explored<Scene, SceneAct, verify.Exact<PresenceModel, Scene>> {
+    verify.spec<PresenceModel, Scene, SceneAct>(PresenceModel { bug }).try_explore(.{ name: "presence", max_states: .Some(60000) })
+}
+
+test "missing files are reported correctly in every order of events" {
+    let found = presence_proof(.None)
+    found.verdict.assert_proved()
+    // The proof is only worth something if it got to the hard cases.
+    let stopping = false
+    let repaired = false
+    let restarted = false
+    for i in 0..found.space.states_len() {
+        let .Some(s) = found.space.get_cloned(i) else { continue }
+        let .Some(row) = s.row else { continue }
+        if row.stage is .Pausing && row.lost.is_some() && s.record { stopping = true }
+        // Resuming a finished transfer whose files came back adopts them.
+        if row.stage is .Queued && s.ever_deleted && s.files && s.record { repaired = true }
+        // Resuming without them forgets the deleted file, so it can start over.
+        if row.stage is .Queued && s.away && !s.files && !s.record { restarted = true }
+    }
+    assert stopping && repaired && restarted
+}
+
+test "the presence model catches a check that ignores moves and a worker that is forgotten" {
+    verify.assert_all_break([
+        verify.breaks("ignores moves",presence_proof(.IgnoreMoves).verdict,op: .Some("false alarm")),
+        verify.breaks("forgets the worker",presence_proof(.ForgetWorker).verdict,op: .Some("stuck"))
+    ])
+}

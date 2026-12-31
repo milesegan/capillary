@@ -228,6 +228,8 @@ pub struct Strings {
     saving: str
     save_failed: str
     disk_error: str
+    files_missing: str
+    folder_missing: str
     no_seed: str
     timeout: str
     now_label: str

@@ -1,0 +1,364 @@
+namespace capillary
+
+// Notices when someone deletes a transfer's files behind its back, or when they
+// come back, as they do with a reconnected drive or a folder put back from the Trash.
+
+priv const PRESENCE_SECONDS: u64 = 5
+
+priv struct PresenceCheck {
+    file: str
+    rows: Vec<Update>
+}
+
+// What a torrent expects on disk. Reading it takes hashing, so do that once.
+priv struct ExpectedFiles {
+    leaf: str
+    members: Vec<Member>
+}
+
+// Transfers that should have files. Queued ones may not have created any yet.
+priv fn expects_files(r: Update) -> bool {
+    if r.detail is .Delete { return false }
+    match r.stage {
+        .Complete | .Seeding => r.name.starts_with("/")
+        .Searching | .Checking | .Downloading | .Stalled | .Paused | .Failed => true
+        .Queued | .Saving | .Pausing | .Cancelling => false
+    }
+}
+
+priv fn presence_check(s: Desktop) -> PresenceCheck {
+    let rows: Vec<Update> = []
+    for r in s.rows {
+        if !expects_files(r) { continue }
+        rows.push(Update { key: r.key, token: r.token.clone(), link: r.link.clone(), name: r.name.clone(), stage: r.stage,
+            detail: r.detail.clone(), destination: destination(s, r), omitted: r.omitted.clone() })
+    }
+    PresenceCheck { file: s.file.clone(), rows: move rows }
+}
+
+// Finished files only have their final names. Anything else goes by the resume
+// record, which lists the files created so far.
+priv fn files_missing(s: Desktop, r: Update, expected: ExpectedFiles) -> bool needs { FileLook } fails { std.sys.IoError } {
+    let was = if r.detail is .Missing { was } { was } else { r.stage }
+    let t = Transfer { key: r.key, path: r.name.clone(), members: expected.members.clone(), omitted: r.omitted.clone() }
+    if was is .Complete || was is .Seeding {
+        if !FileLook.exists(t.path)? { return true }
+        for i in 0..t.members.len() {
+            if stored_member(t,i) && !FileLook.exists(file_path(t,i))? { return true }
+        }
+        return false
+    }
+    t.path = std.path.join(r.destination,expected.leaf)
+    t.resume = "${cache_path(s,r.token)}.resume"
+    // Without a record, nothing was created yet or everything is finished.
+    if !FileLook.exists(t.resume)? { return false }
+    read_identities(mut t,std.text.from_utf8_slice(FileLook.read(t.resume)?) ?? "")?
+    parts_missing(t)?
+}
+
+priv fn expected_files(s: Desktop, r: Update) -> Option<ExpectedFiles> needs { FileLook } {
+    let path = cache_path(s,r.token)
+    let .Ok(m) = try with_metadata(r,FileLook.read(path) ?? [],FileLook.read("$path.layers") ?? []) else { return .None }
+    let .Ok(plan) = try describe(m.info,m.layers) else { return .None }
+    let .Ok(leaf) = try output_path(m,m.info,"") else { return .None }
+    .Some(ExpectedFiles { leaf: move leaf, members: move plan.members })
+}
+
+// Runs off the main thread, since a sleeping or remote disk can take a while to answer.
+priv fn watch_files(checks: std.sync.Channel<PresenceCheck>, updates: std.sync.Channel<Event>) needs { FileLook } {
+    let known = Map.new<str,ExpectedFiles>()
+    while (try checks.recv()) is .Ok(check) { check_files(check,mut known,checks,updates) }
+}
+
+// Reports only changes, and nothing about a disk that can't be read. Forgets what removed transfers expected.
+priv fn check_files(check: PresenceCheck, mut known: Map<str,ExpectedFiles>, checks: std.sync.Channel<PresenceCheck>, updates: std.sync.Channel<Event>) needs { FileLook } {
+    let s = Desktop { file: check.file.clone() }
+    let kept = Map.new<str,ExpectedFiles>()
+    for r in check.rows {
+        if checks.is_closed() { return }
+        let found = known.remove(r.token)
+        if found.is_none() { found = expected_files(s,r) }
+        let .Some(expected) = move found else { continue }
+        let missing = files_missing(s,r,expected) ?? (r.detail is .Missing { .. })
+        if missing != (r.detail is .Missing { .. }) {
+            let _ = updates.try_send(.Presence { key: r.key, path: r.name.clone(), missing })
+        }
+        kept.insert(r.token.clone(),move expected)
+    }
+    known = move kept
+}
+
+priv fn note_presence(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, i: u64, missing: bool) {
+    let stage = s.rows[i].stage
+    if !missing {
+        if stage is .Failed && s.rows[i].detail is .Missing { was } {
+            s.rows[i].stage = was
+            s.rows[i].detail = .None
+            s.rows[i].last_upload = 0
+        }
+        return
+    }
+    if !expects_files(s.rows[i]) || s.rows[i].detail is .Missing { .. } { return }
+    if can_pause(s.rows[i]) {
+        // Its worker still has the files open. It becomes an error once the worker stops.
+        pause(mut s, live, s.rows[i].key)
+        if !is_paused(s.rows[i]) { return }
+    }
+    s.rows[i].detail = .Missing { was: if stage is .Complete || stage is .Seeding { stage } else { .Paused } }
+    if s.rows[i].stage is .Pausing { return }
+    s.rows[i].stage = .Failed
+    s.rows[i].upload = 0
+    s.rows[i].peers = 0
+}
+
+@derive(Copy)
+priv enum RepairError { NoFolder, BadMetadata }
+
+// Resuming downloads what is missing and keeps what is left.
+priv fn repair_files(s: Desktop, r: Update, m: Magnet) needs { std.sys.Fs } fails { RepairError, std.sys.IoError } {
+    let folder = destination(s,r)
+    if !std.sys.Fs.exists(folder)? || std.sys.Fs.stat(folder)?.kind != .Dir { fail RepairError.NoFolder }
+    let .Ok(plan) = try describe(m.info,m.layers) else { fail RepairError.BadMetadata }
+    let .Ok(path) = try output_path(m,m.info,folder) else { fail RepairError.BadMetadata }
+    let t = Transfer { key: r.key, path: move path, resume: "${cache_path(s,r.token)}.resume", total: plan.total,
+        members: move plan.members, omitted: m.omitted.clone() }
+    repair_record(mut t)?
+}
+
+// One round of checks, with its results applied as the window does.
+priv fn check_now(mut s: Desktop, live: std.sync.Shared<Mutex<Map<u64, Claim>>>) needs { std.sys.Fs } {
+    let checks = std.sync.Channel.new<PresenceCheck>(1)
+    defer std.sync.Channel.release(move checks)
+    let updates = std.sync.Channel.new<Event>(0)
+    defer std.sync.Channel.release(move updates)
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let known = Map.new<str,ExpectedFiles>()
+    provide { FileLook.Disk } { check_files(presence_check(s),mut known,checks,updates) }
+    let _ = drain(mut s,updates,jobs,live)
+}
+
+test "a finished transfer reports deleted files and recovers when they return" {
+    provide { TestHost, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("capillary-gone-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let data = fixture_data()
+        let info = fixture_info(data,true)
+        let total = data.len()
+        let s = Desktop { file: "$dir/list", directory: dir.clone(), rows: [Update { key: 1, stage: .Seeding, name: "$dir/Fixture",
+            token: "0123456789abcdef0123456789abcdef", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}", done: total, total }] }
+        write_private(cache_path(s,s.rows[0].token),info)?
+        write_private("$dir/data",data)?
+        let fd = std.sys.Fs.open("$dir/data",.ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.create_dir_mode("$dir/Fixture",448)?
+        assert materialize(fd,"$dir/Fixture",layout(info)?.members)?
+        check_now(mut s,live)
+        assert is_seeding(s.rows[0])
+        // The whole folder, as when its drive is disconnected.
+        std.sys.Fs.rename("$dir/Fixture","$dir/away")?
+        check_now(mut s,live)
+        assert is_failed(s.rows[0]) && status_text(s.words,s.rows[0]) == "Files missing"
+        assert s.rows[0].done == total && can_resume(s.rows[0])
+        std.sys.Fs.rename("$dir/away","$dir/Fixture")?
+        check_now(mut s,live)
+        assert is_seeding(s.rows[0]) && s.rows[0].detail is .None
+        // A single file. A skipped one doesn't count.
+        s.rows[0].stage = .Complete
+        std.sys.Fs.rename("$dir/Fixture/last.bin","$dir/last")?
+        s.rows[0].omitted = [3]
+        check_now(mut s,live)
+        assert s.rows[0].stage is .Complete
+        s.rows[0].omitted.clear()
+        check_now(mut s,live)
+        assert s.rows[0].detail is .Missing { was: .Complete }
+    }
+}
+
+test "a check that started before a move or a resume is ignored" {
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+    defer std.sync.Shared.release_mutex(move live)
+    let updates = std.sync.Channel.new<Event>(0)
+    defer std.sync.Channel.release(move updates)
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = Desktop { rows: [Update { key: 1, stage: .Complete, name: "/new/file" }, Update { key: 3, stage: .Queued, name: "/a" }] }
+    for key in [1u64,2u64,3u64] { let _ = updates.try_send(.Presence { key, path: if key == 1 { "/old/file" } else { "/a" }, missing: true }) }
+    provide { std.sys.MemFs } { let _ = drain(mut s,updates,jobs,live) }
+    assert s.rows[0].stage is .Complete && s.rows[1].stage is .Queued
+}
+
+test "an active download stops before it reports missing files" {
+    let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+    defer std.sync.Shared.release_mutex(move live)
+    std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, .Running) }
+    let updates = std.sync.Channel.new<Event>(0)
+    defer std.sync.Channel.release(move updates)
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = Desktop { rows: [Update { key: 1, stage: .Downloading, name: "/a", done: 5, total: 9 }] }
+    provide { std.sys.MemFs } {
+        let _ = updates.try_send(.Presence { key: 1, path: "/a", missing: true })
+        let _ = drain(mut s,updates,jobs,live)
+        // Two workers must never share the files, so it can't resume yet.
+        assert is_stopping(s.rows[0]) && !can_resume(s.rows[0])
+        let _ = updates.try_send(.Progress { row: Update { key: 1, stage: .Downloading, done: 6, total: 9 } })
+        let _ = updates.try_send(.Halted { key: 1 })
+        let _ = drain(mut s,updates,jobs,live)
+    }
+    assert is_failed(s.rows[0]) && s.rows[0].detail is .Missing { was: .Paused } && s.rows[0].done == 5
+}
+
+test "an unfinished transfer reports deleted files and resuming starts them over" {
+    provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
+        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("capillary-lost-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        let updates = std.sync.Channel.new<Event>(0)
+        defer std.sync.Channel.release(move updates)
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let seeds = std.sync.Channel.new<SeedSocket>(32)
+        defer drain_seeds(move seeds)
+        for multi in [true,false] {
+            let info = fixture_info(fixture_data(),multi)
+            let folder = "$dir/$multi"
+            std.sys.Fs.create_dir_mode(folder,448)?
+            let s = Desktop { file: "$folder/list", directory: folder.clone(), rows: [Update { key: 1, stage: .Paused, name: "item", done: 5, total: 9,
+                token: "0123456789abcdef0123456789abcdef", link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}" }] }
+            let cache = cache_path(s,s.rows[0].token)
+            write_private(cache,info)?
+            let m = cached(s,s.rows[0])?
+            m.dht = false
+            m.trackers.clear()
+            // Nothing was created yet, so nothing can be missing.
+            check_now(mut s,live)
+            assert is_paused(s.rows[0])
+            assert download(m,"",folder,1,cache,updates,seeds)? == 1
+            let root = output_path(m,info,folder)?
+            check_now(mut s,live)
+            assert is_paused(s.rows[0])
+            let gone = if multi { root.clone() } else { "$root.part" }
+            std.sys.Fs.rename(gone,"$folder/away")?
+            // A worker that starts before the check must not quietly start over.
+            while updates.try_recv() is .Ok(_) {}
+            assert download(m,"",folder,1,cache,updates,seeds)? == 1
+            let .Ok(.Progress { row: failed }) = updates.try_recv() else { assert false; return }
+            assert failed.detail is .Missing { .. } && !std.sys.Fs.exists(gone)?
+            check_now(mut s,live)
+            assert is_failed(s.rows[0]) && s.rows[0].detail is .Missing { was: .Paused }
+            enqueue(mut s,0,jobs,live)
+            assert s.rows[0].stage is .Queued && s.hint.is_empty()
+            assert download(m,"",folder,2,cache,updates,seeds)? == 1
+            assert std.sys.Fs.exists(gone)?
+            s.rows[0].stage = .Paused
+            check_now(mut s,live)
+            assert is_paused(s.rows[0]) && discard_partial(s,s.rows[0])
+            assert !std.sys.Fs.exists(gone)? || multi
+        }
+    }
+}
+
+test "resuming a finished transfer keeps the files that are left" {
+    provide { MacRename, TestHost, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("capillary-repair-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let data = fixture_data()
+        let info = fixture_info(data,true)
+        let plan = layout(info)?
+        let root = "$dir/Fixture"
+        write_private("$dir/data",data)?
+        let fd = std.sys.Fs.open("$dir/data",.ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.create_dir_mode(root,448)?
+        assert materialize(fd,root,plan.members)?
+        std.sys.Fs.remove("$root/last.bin")?
+        std.sys.write_text("$root/notes.txt","mine")?
+        let row = Update { key: 1, stage: .Failed, detail: .Missing { was: .Complete }, token: "0123456789abcdef0123456789abcdef",
+            link: "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}" }
+        let s = Desktop { file: "$dir/list", directory: dir.clone() }
+        write_private(cache_path(s,row.token),info)?
+        let m = cached(s,row)?
+        repair_files(s,row,m)?
+        let t = Transfer { key: 1, path: root.clone(), resume: "${cache_path(s,row.token)}.resume", size: 32768, total: plan.total, members: move plan.members }
+        set_offsets(mut t)
+        setup_parts(mut t)?
+        let b = playbook(t,m,4)
+        scan_saved(mut b,t,binary(info,"pieces")?)?
+        // Only the pieces that reach into the deleted file are left to download.
+        assert b.done == 65536 && std.sys.Fs.exists("$root/last.bin.part")?
+        write_piece(t,65536,data[65536..data.len()])?
+        finish_file(t,3)?
+        assert publish(t)? && std.sys.Fs.read("$root/last.bin")? == data.slice(69006,100003)
+        // Cancelling a repair only removes what the repair created.
+        remove_parts(t)?
+        assert std.sys.Fs.read("$root/first.bin")? == data.slice(0,7) && std.sys.Fs.read_text("$root/notes.txt")? == "mine"
+        // Without the download folder, resuming must not create or forget anything.
+        s.directory = "$dir/unmounted"
+        s.rows.push(row.clone())
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
+        defer std.sync.Shared.release_mutex(move live)
+        enqueue(mut s,0,jobs,live)
+        assert s.rows[0].detail is .Missing { was: .Complete } && s.hint == s.words.folder_missing && jobs.try_recv().is_err()
+        // Each cause gets its own message.
+        s.directory = dir.clone()
+        std.sys.Fs.remove(cache_path(s,row.token))?
+        enqueue(mut s,0,jobs,live)
+        assert s.rows[0].detail is .Missing { was: .Complete } && s.hint == s.words.invalid_metadata && jobs.try_recv().is_err()
+    }
+}
+
+test "a skipped file that is selected again does not count as missing" {
+    provide { MacRename, TestHost, TransferControl.Unrestricted } {
+        let tmp = std.r#test.TempDir.with_prefix("capillary-skip-")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let t = Transfer { key: 1, path: "$dir/set", resume: "$dir/state", members: [Member { relative: "a", length: 5 }, Member { relative: "b", length: 4 }] }
+        set_offsets(mut t)
+        setup_parts(mut t)?
+        t.omitted = [1]
+        setup_parts(mut t)?
+        t.omitted.clear()
+        load_identities(mut t)?
+        provide { FileLook.Disk } {
+            assert !parts_missing(t)?
+            std.sys.Fs.remove("$dir/set/a.part")?
+            assert parts_missing(t)?
+        }
+    }
+}
+
+// A disk that is there but doesn't answer, such as one without permission.
+priv layer FileLook.Unreadable: FileLook needs { std.sys.Fs } {
+    fn exists(path: str) -> bool fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } { std.sys.Fs.read(path)? }
+}
+
+test "a disk that can't be read neither reports files missing nor brings them back" {
+    provide { std.sys.MemFs } {
+        let info = fixture_info(fixture_data(),false)
+        let link = "magnet:?xt=urn:btih:${std.enc.hex_str(std.crypto.sha1(info))}"
+        let checks = std.sync.Channel.new<PresenceCheck>(1)
+        defer std.sync.Channel.release(move checks)
+        let updates = std.sync.Channel.new<Event>(0)
+        defer std.sync.Channel.release(move updates)
+        let s = Desktop { file: "list", rows: [
+            Update { key: 1, token: "a", link: link.clone(), stage: .Complete, name: "/gone" },
+            Update { key: 2, token: "b", link: link.clone(), stage: .Failed, detail: .Missing { was: .Complete }, name: "/gone" }] }
+        for token in ["a","b"] { write_private(cache_path(s,token),info)? }
+        let known = Map.new<str,ExpectedFiles>()
+        provide { FileLook.Unreadable } { check_files(presence_check(s),mut known,checks,updates) }
+        assert known.len() == 2 && updates.try_recv().is_err()
+        provide { FileLook.Disk } { check_files(presence_check(s),mut known,checks,updates) }
+        assert updates.try_recv() is .Ok(.Presence { key: 1, missing: true, .. }) && updates.try_recv().is_err()
+    }
+}

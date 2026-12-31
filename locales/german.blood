@@ -229,6 +229,8 @@ priv fn german() -> Strings {
         saving: "Dateien werden gesichert"
         save_failed: "Sichern fehlgeschlagen · Ziel prüfen"
         disk_error: "Datenträgerfehler"
+        files_missing: "Dateien fehlen"
+        folder_missing: "Download-Ordner nicht gefunden. Laufwerk wieder verbinden oder Ordner wiederherstellen."
         no_seed: "Kein kompatibler Seeder"
         timeout: "Tracker-Zeitüberschreitung"
         now_label: "jetzt"

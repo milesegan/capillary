@@ -229,6 +229,8 @@ priv fn chinese() -> Strings {
         saving: "正在保存文件"
         save_failed: "保存失败 · 请检查目标位置"
         disk_error: "磁盘错误"
+        files_missing: "文件缺失"
+        folder_missing: "找不到下载文件夹。请重新连接磁盘或恢复该文件夹。"
         no_seed: "无兼容的做种者"
         timeout: "Tracker 超时"
         now_label: "刚刚"

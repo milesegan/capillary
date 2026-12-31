@@ -229,6 +229,8 @@ priv fn english() -> Strings {
         saving: "Saving files"
         save_failed: "Save failed · check destination"
         disk_error: "Disk error"
+        files_missing: "Files missing"
+        folder_missing: "Download folder not found. Reconnect its drive or restore the folder."
         no_seed: "No compatible seed"
         timeout: "Tracker timeout"
         now_label: "now"

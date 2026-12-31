@@ -295,6 +295,17 @@ priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, upd
         t.total = plan.total
         t.members = move plan.members
         t.omitted = m.omitted.clone()
+        if std.sys.Fs.exists(resume)? {
+            load_identities(mut t)?
+            // The app asks before starting over. A command line download just does.
+            if key == 0 { repair_record(mut t)? } else if (provide { FileLook.Disk } { parts_missing(t)? }) {
+                if !TransferControl.commit() { return 3 }
+                // Without a total, the list keeps the progress it had.
+                t.total = 0
+                report(updates, t, .Failed, .Missing { was: .Paused })
+                return 1
+            }
+        }
         setup_parts(mut t)?
         // Avoid copying the whole file list into every racing metadata probe.
         t.members.clear()

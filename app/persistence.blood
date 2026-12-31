@@ -20,15 +20,18 @@ priv fn remove_cache_token(s: Desktop, token: str) needs { std.sys.Fs } {
 }
 
 priv fn cached(s: Desktop, r: Update) -> Magnet needs { std.sys.Fs } fails { std.Malformed } {
-    let m = parse(r.link)?
     let path = cache_path(s, r.token)
-    if (try std.sys.Fs.read(path)) is .Ok(data) {
-        if m.v2.is_empty() && matches_hash(data, m.hash) {
-            m.info = data.clone()
-        } else if !m.v2.is_empty() && std.enc.hex_str(std.crypto.sha256(data)) == m.v2 {
-            m.info = data.clone()
-            m.layers = std.sys.Fs.read("$path.layers") ?? []
-        }
+    with_metadata(r, std.sys.Fs.read(path) ?? [], std.sys.Fs.read("$path.layers") ?? [])?
+}
+
+// Only trusts saved metadata that matches the link's hash.
+priv fn with_metadata(r: Update, move info: Vec<u8>, move layers: Vec<u8>) -> Magnet fails { std.Malformed } {
+    let m = parse(r.link)?
+    if m.v2.is_empty() {
+        if matches_hash(info, m.hash) { m.info = move info }
+    } else if std.enc.hex_str(std.crypto.sha256(info)) == m.v2 {
+        m.info = move info
+        m.layers = move layers
     }
     if !r.source.is_empty() && m.info.is_empty() { fail std.Malformed { at: 0 } }
     m.private_swarm = (number(m.info, "private") ?? 0) == 1

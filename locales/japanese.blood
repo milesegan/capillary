@@ -229,6 +229,8 @@ priv fn japanese() -> Strings {
         saving: "ファイルを保存中"
         save_failed: "保存失敗 · 保存先を確認"
         disk_error: "ディスクエラー"
+        files_missing: "ファイル欠落"
+        folder_missing: "ダウンロードフォルダが見つかりません。ドライブを再接続するか、フォルダを復元してください。"
         no_seed: "互換性のあるシーダーがいません"
         timeout: "トラッカーがタイムアウトしました"
         now_label: "たった今"

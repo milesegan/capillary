@@ -35,6 +35,7 @@ Run `./capillary --help` for the options. Existing output paths are never overwr
 
 - **App state:** Stored in `~/Library/Application Support/Capillary/` (moved there on first launch from Perfusion, the app's earlier name).
 - **Partial data:** Downloads write directly to `.part` files in the destination folder and rename each file as soon as its pieces verify. Removing an unfinished transfer deletes its partial files; completed files always remain on disk.
+- **Missing files:** Every few seconds the app checks that each transfer’s files are still there. If any are gone, the transfer stops and shows “Files missing”. When they return, for example with a reconnected drive, a finished transfer carries on and an unfinished one is paused. Resume downloads the missing files again and keeps the rest.
 - **BitTorrent support:** v1, v2, and hybrid torrents (hybrid uses v1), UDP and HTTP(S) trackers, IPv4 and compact IPv6 peers, read-only DHT, PEX, pipelined piece requests with priority and rarest-first selection, TCP and outgoing uTP, and optional legacy MSE encryption (does not provide anonymity). NAT-PMP port mapping is optional. Incoming uTP, partial v2 proof requests and torrents with symlinks are not supported.
 
 ## Checks
@@ -55,7 +56,7 @@ git config core.hooksPath .githooks
 
 Tests never open a socket. Provide `TestHost` instead of `std.sys.Host`, and add `TestNet` for code that needs a network: its connections live in memory. Both are in [dev/fixture.blood](../dev/fixture.blood).
 
-For code that handles outside input or many orders of events, add a property test: it checks a rule against many generated cases. See [engine/property_tests.blood](../engine/property_tests.blood).
+For code that handles outside input or many orders of events, add a property test: it checks a rule against many generated cases. See [engine/property_tests.blood](../engine/property_tests.blood). When a few parties can act in any order, explore every order instead, as [app/presence_tests.blood](../app/presence_tests.blood) does with the app’s own code.
 
 Tests exercise the production engine end to end. The [loopback fixtures](#local-loopback-fixtures) run it over real sockets. Public swarms, NAT-PMP routers and other clients need separate testing.
 

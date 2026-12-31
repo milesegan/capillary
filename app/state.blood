@@ -56,6 +56,8 @@ priv enum Event {
     ListenFailed { port: u16 }
     CleanupFailed { path: str, resume: str }
     Verification { name: str, failed: bool }
+    // Files of a transfer were deleted or came back. The path tells whether it moved since.
+    Presence { key: u64, path: str, missing: bool }
 }
 
 @derive(Copy)
@@ -536,6 +538,14 @@ priv fn enqueue(mut s: Desktop, index: u64, jobs: std.sync.Channel<Job>, live: s
         s.rows[index].detail = .Metadata
         return
     }
+    if s.rows[index].detail is .Missing { .. } {
+        let problem = try { repair_files(s, s.rows[index], m)?; "" } catch {
+            RepairError.NoFolder => s.words.folder_missing.clone()
+            RepairError.BadMetadata => s.words.invalid_metadata.clone()
+            std.sys.IoError { .. } => s.words.io_error.clone()
+        }
+        if !problem.is_empty() { toast(mut s, problem); return }
+    }
     s.rows[index].stage = .Queued
     s.rows[index].detail = .None
     s.rows[index].rate = 0
@@ -650,9 +660,14 @@ priv fn drain(mut s: Desktop, updates: std.sync.Channel<Event>, jobs: std.sync.C
                 let .Some(i) = row_index(s, key) else { continue }
                 if s.rows[i].stage is .Cancelling { forget(mut s, i) }
                 else if s.rows[i].stage is .Pausing {
+                    if s.rows[i].detail is .Missing { .. } { s.rows[i].stage = .Failed; continue }
                     s.rows[i].stage = .Paused
                     s.rows[i].detail = .None
                 }
+            }
+            .Presence { key, path, missing } => {
+                let .Some(i) = row_index(s, key) else { continue }
+                if s.rows[i].name == path { note_presence(mut s, live, i, missing) }
             }
             .Resolved { key, name, total } => {
                 let .Some(i) = row_index(s, key) else { continue }
@@ -742,62 +757,72 @@ priv struct DesktopChannels {
     updates: std.sync.Channel<Event> = std.sync.Channel.new<Event>(0)
     shutdown: std.sync.Channel<ShutdownSnapshot> = std.sync.Channel.new<ShutdownSnapshot>(1)
     finished: std.sync.Channel<bool> = std.sync.Channel.new<bool>(1)
+    // One round at a time. A slow disk skips rounds instead of queueing them.
+    checks: std.sync.Channel<PresenceCheck> = std.sync.Channel.new<PresenceCheck>(1)
 }
 
 priv fn release_desktop(move channels: DesktopChannels) {
-    let DesktopChannels { update_reqs, update_events, jobs, updates, shutdown, finished } = move channels
+    let DesktopChannels { update_reqs, update_events, jobs, updates, shutdown, finished, checks } = move channels
     std.sync.Channel.release(move update_reqs)
     std.sync.Channel.release(move update_events)
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move updates)
     std.sync.Channel.release(move shutdown)
     std.sync.Channel.release(move finished)
+    std.sync.Channel.release(move checks)
 }
 
 priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: Mutex<Library>,
     seeds: std.sync.Channel<SeedSocket>, pool_io: WorkerChannels, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
     needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     defer channels.finished.close()
-    let snapshot: Option<ShutdownSnapshot> = .None
+    // A disk that has stopped answering can hold this up for minutes. Its own scope
+    // lets the list be saved first.
     scope {
-        let sharing = fork { share_loop(library, channels.updates, seeds) }
-        let workers = fork { pool(pool_io, channels.updates, dir, live, seeds) }
-        let updater = fork {
-            provide { std.sys.Env.Empty, http.DnsLookup } {
-                provide { tls.Unaudited, self_update.Progress.Silent, http.ClientFetch(http.ClientFetchConfig.default()) } {
-                    provide { self_update.Fetch.Anonymous } {
-                        provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
-                            update_worker(channels.update_reqs, channels.update_events, support)
+        let presence = fork { provide { FileLook.Disk } { watch_files(channels.checks, channels.updates) } }
+        let snapshot: Option<ShutdownSnapshot> = .None
+        scope {
+            let sharing = fork { share_loop(library, channels.updates, seeds) }
+            let workers = fork { pool(pool_io, channels.updates, dir, live, seeds) }
+            let updater = fork {
+                provide { std.sys.Env.Empty, http.DnsLookup } {
+                    provide { tls.Unaudited, self_update.Progress.Silent, http.ClientFetch(http.ClientFetchConfig.default()) } {
+                        provide { self_update.Fetch.Anonymous } {
+                            provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
+                                update_worker(channels.update_reqs, channels.update_events, support)
+                            }
                         }
                     }
                 }
             }
+            if (try channels.shutdown.recv()) is .Ok(data) { snapshot = .Some(data) }
+            channels.checks.close()
+            channels.update_reqs.close()
+            channels.update_events.close()
+            // Stop discovery, peer sessions and the listener together. A slow
+            // gateway must not hold up the signal to the other workers.
+            seeds.close()
+            library.with { mut state => state.quitting = true }
+            channels.jobs.close()
+            std.sync.Shared.with_mutex(live) { mut entries => entries.clear() }
+            pool_io.ready.close()
+            pool_io.grow.close()
+            std.tasks.Task.cancel(move sharing)
+            std.tasks.Task.cancel(move workers)
+            std.tasks.Task.cancel(move updater)
         }
-        if (try channels.shutdown.recv()) is .Ok(data) { snapshot = .Some(data) }
-        channels.update_reqs.close()
-        channels.update_events.close()
-        // Stop discovery, peer sessions and the listener together. A slow
-        // gateway must not hold up the signal to the other workers.
-        seeds.close()
-        library.with { mut state => state.quitting = true }
-        channels.jobs.close()
-        std.sync.Shared.with_mutex(live) { mut entries => entries.clear() }
-        pool_io.ready.close()
-        pool_io.grow.close()
-        std.tasks.Task.cancel(move sharing)
-        std.tasks.Task.cancel(move workers)
-        std.tasks.Task.cancel(move updater)
+        std.tasks.Task.cancel(move presence)
+        channels.updates.close()
+        let .Some(data) = move snapshot else { return }
+        let ShutdownSnapshot { rows, file, directory, locked, prefs } = move data
+        let final_state = Desktop {
+            quitting: true, rows: move rows, file: move file, directory: move directory, locked,
+            sort: prefs.sort, reverse: prefs.reverse, inspect: prefs.inspect, tab: prefs.tab, prefs: move prefs
+        }
+        save_prefs(mut final_state)
+        let _ = drain(mut final_state, channels.updates, channels.jobs, live)
+        save(mut final_state)
     }
-    channels.updates.close()
-    let .Some(data) = move snapshot else { return }
-    let ShutdownSnapshot { rows, file, directory, locked, prefs } = move data
-    let final_state = Desktop {
-        quitting: true, rows: move rows, file: move file, directory: move directory, locked,
-        sort: prefs.sort, reverse: prefs.reverse, inspect: prefs.inspect, tab: prefs.tab, prefs: move prefs
-    }
-    save_prefs(mut final_state)
-    let _ = drain(mut final_state, channels.updates, channels.jobs, live)
-    save(mut final_state)
 }
 
 priv fn desktop_window(s: Desktop, mut shell: ui.app.Shell<u64, Action>) {
@@ -840,6 +865,7 @@ priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.Windo
     }
     let item: u64 = 0
     let tick: u64 = 0
+    let next_check: u64 = 0
     s.reduce_motion = mac_reduce_motion()
     let runner = ui.app.Runner.open<u64, Action>()
     defer runner.close()
@@ -920,6 +946,10 @@ priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.Windo
                     update_mac(mut s, item)
                     tick = now
                     sample_rates(mut s)
+                    if now >= next_check {
+                        next_check = now + PRESENCE_SECONDS
+                        let _ = channels.checks.try_send(presence_check(s))
+                    }
                     let total_down: u64 = 0
                     let total_up: u64 = 0
                     for r in s.rows { total_down += r.rate; total_up += r.upload }

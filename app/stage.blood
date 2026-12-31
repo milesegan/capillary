@@ -2,7 +2,7 @@ namespace capillary
 
 // Where a transfer is in its life. Everything that depends on it asks here;
 // the status text is only for people to read.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Hash, std.Json)
 priv enum Stage {
     // Waiting for a download slot.
     Queued
@@ -93,12 +93,14 @@ priv struct SavedRow {
 }
 
 priv fn save_row(r: Update, words: Strings = english()) -> SavedRow {
+    let resting = if r.stage is .Failed && r.detail is .Missing { was } { was } else { r.stage }
     SavedRow {
         token: r.token.clone(), link: r.link.clone(), preview: r.preview, key: r.key, name: r.name.clone(), status: status_text(words, r),
         member_count: r.member_count,
-        detail: if (is_failed(r) || r.stage is .Paused) && !(r.detail is .None) { .Some(r.detail.clone()) } else { .None },
-        paused: is_paused(r), stopping: r.stage is .Pausing, cancelling: r.stage is .Cancelling,
-        finished: is_ended(r), failed: is_failed(r), seeding: is_seeding(r),
+        detail: saved_detail(r),
+        // Older versions ignore these two on a failed transfer.
+        paused: is_paused(r) || resting is .Paused, stopping: r.stage is .Pausing, cancelling: r.stage is .Cancelling,
+        finished: is_ended(r), failed: is_failed(r), seeding: is_seeding(r) || resting is .Seeding,
         file_done: r.file_done.clone(), done: r.done, total: r.total, ratio: r.ratio, sent: r.sent,
         tracker: r.tracker.clone(), peer: r.peer.clone(), endpoints: r.endpoints.clone(), availability: r.availability, interval: r.interval,
         history: r.history.clone(), destination: r.destination.clone(), priority: r.priority.clone(), omitted: r.omitted.clone(),
@@ -159,15 +161,32 @@ priv enum Detail {
     Io
     SaveFailed
     Disk
+    // Its files are gone from disk. It returns to the earlier stage if they come back.
+    Missing { was: Stage }
     NoSeed
     Timeout
     Legacy { description: str }
 }
 
+priv const FILES_MISSING: str = "Files missing"
+
+// Versions up to 0.6 refuse a list with a detail they do not know, so save a
+// newer one as its description.
+priv fn saved_detail(r: Update) -> Option<Detail> {
+    if !(is_failed(r) || r.stage is .Paused) || r.detail is .None { return .None }
+    if r.detail is .Missing { .. } { return .Some(.Legacy(FILES_MISSING.clone())) }
+    .Some(r.detail.clone())
+}
+
 // Older lists stored descriptions only. Keep unfamiliar diagnostics intact.
 priv fn restored_detail(r: SavedRow, stage: Stage) -> Detail {
     if !(stage is .Failed || stage is .Paused) { return .None }
-    if r.detail is .Some(detail) { return detail.clone() }
+    if r.detail is .Some(detail) {
+        if detail is .Legacy(text) && text == FILES_MISSING {
+            return .Missing { was: if r.seeding { .Seeding } else if r.paused { .Paused } else { .Complete } }
+        }
+        return detail.clone()
+    }
     if stage is .Paused {
         if r.status == "Choose files, then resume" { return .Choose }
         if r.status == "Could not delete partial files" { return .Delete }
@@ -199,6 +218,7 @@ priv fn status_text(w: Strings, r: Update) -> str {
         .Io => w.io_error.clone()
         .SaveFailed => w.save_failed.clone()
         .Disk => w.disk_error.clone()
+        .Missing { .. } => w.files_missing.clone()
         .NoSeed => w.no_seed.clone()
         .Timeout => w.timeout.clone()
         .Legacy(description) => description.clone()
@@ -237,4 +257,15 @@ test "status details and member counts survive restart independently of the disp
     assert status_text(w, load_row(old)) == old.status
     old.status = ""
     assert status_text(w, load_row(old)) == w.error
+}
+
+test "missing files are saved in a form older versions read and keep the earlier stage" {
+    let stages: Vec<Stage> = [.Complete, .Seeding, .Paused]
+    for was in stages {
+        let text = std.json.encode(save_row(Update { key: 1, stage: .Failed, detail: .Missing { was }, member_count: 2 }))
+        assert !text.contains("\"Missing\"")
+        let back = load_row(std.json.decode<SavedRow>(text)?)
+        assert is_failed(back) && back.detail is .Missing { was: kept } && kept == was
+        assert status_text(english(), back) == "Files missing · 2 files"
+    }
 }

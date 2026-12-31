@@ -229,6 +229,8 @@ priv fn french() -> Strings {
         saving: "Enregistrement des fichiers"
         save_failed: "Échec de l’enregistrement · vérifiez la destination"
         disk_error: "Erreur de disque"
+        files_missing: "Fichiers manquants"
+        folder_missing: "Dossier de téléchargement introuvable. Reconnectez son disque ou restaurez le dossier."
         no_seed: "Aucune source compatible"
         timeout: "Délai du tracker dépassé"
         now_label: "à l’instant"
