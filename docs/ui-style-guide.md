@@ -90,7 +90,7 @@ Pass tokens through `rgb` or `rgba`. The font helpers take them directly. Every 
 | `*_SOFT` | Background of a badge or selection tinted with that color |
 
 - Take a transfer's color from `state_color` for its progress bar, chart and inspector rate, so the row and inspector agree. A zero rate outside the table uses `INK2`. The status dot also goes quiet when no data moves.
-- Show row state only in the dot, progress bar and badge. The edge rail marks selection. Percentages, ratios and peer counts stay in ink colors.
+- Show row state only in the dot, the progress bar, and the badge or status line. An unselected title brightens only while data moves, so an error never outranks a working transfer. The edge rail marks selection. Percentages, ratios and peer counts stay in ink colors.
 - Keep Remove buttons neutral until the confirmation dialog.
 - Give a toast an `AMBER` dot for a problem and a neutral one for a confirmation. Report confirmations through `notify`.
 - Back up color with a label, icon or other cue.

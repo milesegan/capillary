@@ -323,7 +323,7 @@ priv fn transfer_row(s: Desktop, mut v: ui.View<Action>, row: Update, pos: u64, 
     let bg_st = if sel { rs.row_sel } else if pos % 2 == 1 { rs.row_alt } else { rs.row_plain }
     let rail_st = if sel { rs.rail_sel } else { rs.rail_clear }
     let dot_st = if quiet { rs.dot_quiet } else if is_failed(row) || stalled { rs.dot_amber } else if live_down { rs.dot_rose } else if is_seeding(row) || live_up { rs.dot_green } else { rs.dot_muted }
-    let name_st = if sel { rs.name_sel } else if live_down || live_up || is_failed(row) || stalled { rs.name_active } else { rs.name_idle }
+    let name_st = if sel { rs.name_sel } else if live_down || live_up { rs.name_active } else { rs.name_idle }
 
     let can_toggle = !is_stopping(row) && !(row.stage is .Complete)
     let is_play = is_paused(row) || is_failed(row)
