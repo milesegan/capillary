@@ -305,7 +305,7 @@ priv fn dispatch(mut q: Queue, mut b: Budget, now: u64, jobs: std.sync.Channel<J
 // Each growth request adds one scoped worker. Closing the channels unwinds
 // the scopes and cancels outstanding network operations on shutdown.
 priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Event>, dir: str, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    needs { tls.Tls, MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     if (try pool_io.grow.recv()).is_err() || pool_io.grow.is_closed() { return }
     scope {
         let task = fork { worker(pool_io, updates, dir, live, seeds) }
@@ -315,7 +315,7 @@ priv fn pool(pool_io: WorkerChannels, updates: std.sync.Channel<Event>, dir: str
 }
 
 priv fn worker(pool_io: WorkerChannels, updates: std.sync.Channel<Event>, dir: str, live: std.sync.Shared<Mutex<Map<u64, Claim>>>, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    needs { tls.Tls, MacRename, Traffic, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     while !pool_io.ready.is_closed() {
         let .Ok(job) = try pool_io.ready.recv() else { break }
         defer { let _ = pool_io.done.try_send(if job.magnet.preview { .None } else { .Some(job.key) }) }
@@ -774,7 +774,7 @@ priv fn release_desktop(move channels: DesktopChannels) {
 
 priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: Mutex<Library>,
     seeds: std.sync.Channel<SeedSocket>, pool_io: WorkerChannels, live: std.sync.Shared<Mutex<Map<u64, Claim>>>)
-    needs { MacRename, Traffic, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
+    needs { tls.Tls, MacRename, Traffic, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     defer channels.finished.close()
     // A disk that has stopped answering can hold this up for minutes. Its own scope
     // lets the list be saved first.
@@ -786,7 +786,7 @@ priv fn run_workers(dir: str, support: str, channels: DesktopChannels, library: 
             let workers = fork { pool(pool_io, channels.updates, dir, live, seeds) }
             let updater = fork {
                 provide { std.sys.Env.Empty, http.DnsLookup } {
-                    provide { tls.Unaudited, self_update.Progress.Silent, http.ClientFetch(http.ClientFetchConfig.default()) } {
+                    provide { self_update.Progress.Silent, http.ClientFetch(http.ClientFetchConfig.default()) } {
                         provide { self_update.Fetch.Anonymous } {
                             provide { self_update.Verifier.SumsFile("SHA256SUMS.txt") } {
                                 update_worker(channels.update_reqs, channels.update_events, support)
@@ -831,7 +831,7 @@ priv fn desktop_window(s: Desktop, mut shell: ui.app.Shell<u64, Action>) {
     shell.on_quit(.Quit)
 }
 
-priv fn desktop(dir: str, support: str) -> u8 needs { MacRename, Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
+priv fn desktop(dir: str, support: str) -> u8 needs { tls.Tls, MacRename, Cocoa, ui.WindowHost, std.tasks.Tasks, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError } {
     let words = strings_for(preferred_language())
     if !adopt_support(std.path.join(std.path.parent(support) ?? ".", "Perfusion"), support)? {
         show_alert(words.quit_old, words.migrate)
@@ -1148,7 +1148,7 @@ test "a magnet resolves past a full download queue and waits for a payload slot"
 
 test "scoped worker pool grows and shuts down while idle" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited } {
         let seeds = std.sync.Channel.new<SeedSocket>(32)
         defer drain_seeds(move seeds)
         let pool_io = WorkerChannels {}

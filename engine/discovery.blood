@@ -42,7 +42,7 @@ priv fn tracker_response(b: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr> 
 }
 
 priv fn web_announce(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr>
-    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } fails { std.Malformed } {
+    needs { tls.Tls, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } fails { std.Malformed } {
     let url = host.clone()
     url.push(if host.contains("?") { "&info_hash=" } else { "?info_hash=" })
     std.enc.push_percent_bytes(mut url, m.hash, .Component)
@@ -50,7 +50,7 @@ priv fn web_announce(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<s
     std.enc.push_percent_bytes(mut url, id, .Component)
     url.push("&port=${m.port}&uploaded=${m.sent}&downloaded=0&left=${if m.complete { 0u64 } else { 1u64 }}&compact=1&event=started&numwant=$TRACKER_PEERS")
     let config = http.ClientFetchConfig { allow_http: true, allow_private_ips: host.starts_with("http://127.0.0.1:") }
-    provide { http.DnsLookup, tls.Unaudited, http.ClientFetch(config) } {
+    provide { http.DnsLookup, http.ClientFetch(config) } {
         let req = http.RequestOptions { max_response_bytes: .Some(1048576), timeout: .Some(http.ClientTimeout { connect_ms: 5000, total_ms: 12000 }) }
         let .Ok(response) = try http.Client.get(url, req) else { fail std.Malformed { at: 0 } }
         if response.status != 200 { fail std.Malformed { at: 0 } }
@@ -121,7 +121,7 @@ priv fn lookup_peers(m: Magnet, max_queries: u64 = 32, enough: u64 = 12) -> Vec<
 }
 
 priv fn discover(host: str, m: Magnet, id: [u8], mut interval: u64) -> Vec<std.sys.SocketAddr>
-    needs { TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } {
+    needs { tls.Tls, TransferControl, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Dns, std.sys.Random, std.sys.TlsRoots } {
     if TransferControl.stopped() { return [] }
     if host == "DHT" { return if m.complete { lookup_peers(m,32,100) } else { lookup_peers(m) } }
     if host.starts_with("http") { return web_announce(host, m, id, mut interval) ?? [] }

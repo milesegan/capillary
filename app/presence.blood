@@ -214,7 +214,7 @@ test "an active download stops before it reports missing files" {
 
 test "an unfinished transfer reports deleted files and resuming starts them over" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-lost-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)

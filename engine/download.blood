@@ -81,7 +81,7 @@ priv fn win_probe(mut r: Contest, cursor: u64) -> Option<(u64,Vec<u64>)> {
 }
 
 priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Event>, directory: str, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     while !TransferControl.stopped() {
         if !Traffic.try_peer() {
             if (race.with { mut r => !(r.race is .Open) || r.next >= peers.len() }) { return }
@@ -123,7 +123,7 @@ priv fn lane(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id
 priv const PROBES: u64 = 16
 
 priv fn lanes(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, id: [u8], base: Transfer, updates: std.sync.Channel<Event>, directory: str, seeds: std.sync.Channel<SeedSocket>, count: u64)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if count <= 1 || !Traffic.try_lane(false) { lane(race,m,peers,id,base,updates,directory,seeds); return }
     scope {
         let task = fork {
@@ -136,7 +136,7 @@ priv fn lanes(race: Mutex<Contest>, m: Magnet, peers: Vec<std.sys.SocketAddr>, i
 }
 
 priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Event>, directory: str, seeds: std.sync.Channel<SeedSocket>) -> (bool, u64)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let race = Mutex.new(Contest { next: cursor })
     let base = t.clone()
     let count = if peers.len() <= 4 { 1u64 } else if m.parallel < 4 { std.num.max(1,m.parallel) } else { PROBES }
@@ -151,7 +151,7 @@ priv fn compete(m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8]
 }
 
 priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Event>, directory: str, race: Mutex<Contest>, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
     let state = Session { v2: m.v2.clone(), private_swarm: m.private_swarm }
     let fd = reach(addr,id,mut state.udp)?
     errdefer std.sys.Net.close_quiet(move fd)
@@ -161,7 +161,7 @@ priv fn fetch(addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr
 }
 
 priv fn fetch_session(fd: std.os.Fd, mut state: Session, addr: std.sys.SocketAddr, m: Magnet, peers: Vec<std.sys.SocketAddr>, cursor: u64, id: [u8], mut t: Transfer, updates: std.sync.Channel<Event>, directory: str, race: Mutex<Contest>, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { PeerError, std.Malformed, std.sys.IoError } {
     let p = watch(fd)?
     defer release(mut p)
     if m.encrypted {
@@ -273,7 +273,7 @@ priv fn output_path(m: Magnet, info: [u8], directory: str) -> str fails { std.Ma
 }
 
 priv fn download(m: Magnet, path: str, directory: str, key: u64, cache: str, updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>) -> u8
-    needs { MacRename, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+    needs { tls.Tls, MacRename, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.TlsRoots, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let id = std.bytes.Bytes.new()
     id.push_str("-CP0100-")
     id.push_bytes(std.sys.Random.bytes(12)?)

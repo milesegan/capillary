@@ -333,7 +333,7 @@ priv fn http_fixture(web: std.os.Fd, port: u16) needs { std.sys.Net, std.sys.Pol
 
 test "desktop resolves a queued magnet, downloads from cached metadata and seeds the published file" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-resolve-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
@@ -425,7 +425,7 @@ test "desktop resolves a queued magnet, downloads from cached metadata and seeds
 
 test "the seeder serves plain, encrypted and uTP peers" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-mse-seed-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
@@ -624,7 +624,7 @@ priv fn request_prefix(fd: std.os.Fd, mut p: std.sys.Poller, mut state: Session,
 
 test "a download helper falls back to a uTP-only source while another peer is online" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-utp-helper-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)

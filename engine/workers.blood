@@ -85,7 +85,7 @@ priv fn has_work(b: Book, now: u64, size: u64) -> bool {
 // results even after the target settles. Never wait for another idle slot.
 priv fn follow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
     updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !TransferControl.stopped() {
         let (stop,ready) = book.with { mut b =>
             let finished = ended(b) || b.running == 0
@@ -113,7 +113,7 @@ priv fn follow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: 
 // The winning metadata lane already owns the first worker and its permit.
 priv fn grow_swarm(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8],
     updates: std.sync.Channel<Event>, race: Mutex<Contest>, workers: u64, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     let initial = std.num.clamp(m.parallel,1,4)
     if initial < 4 && workers >= initial { return }
     while !TransferControl.stopped() {
@@ -264,7 +264,7 @@ test "cancelling a peer handshake returns the last global permit" {
     defer std.sync.Shared.release_mutex(move live)
     std.sync.Shared.with_mutex(live) { mut entries => entries.insert(1, .Running) }
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Meter(shared.share()), TransferControl.Tracked(live.share(),1) } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Meter(shared.share()), TransferControl.Tracked(live.share(),1) } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)

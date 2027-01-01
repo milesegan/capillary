@@ -28,7 +28,7 @@ test "a silent peer is not dialed again with encryption" {
 
 test "a peer that hangs up is offered encryption once" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0),std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move server)
         let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(server)?)
@@ -91,7 +91,7 @@ test "a file we cannot read does not count against the peer that asked for it" {
 // Try one peer that already knows the torrent. Returns whether the attempt
 // ended in a disk error.
 priv fn attempt(cache: str, greet: bool) -> bool
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, std.tasks.Tasks, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
     fails { PeerError, std.sys.IoError } {
     let info = fixture_info(fixture_data(),false)
     let hash: Vec<u8> = []
@@ -138,7 +138,7 @@ priv fn attempt(cache: str, greet: bool) -> bool
 
 test "only our own files cause a disk error" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         // The metadata cache is in a folder that does not exist.
         assert attempt("/nonexistent-capillary/cache",true)?
         assert !attempt("/nonexistent-capillary/cache",false)?
@@ -158,7 +158,7 @@ test "quitting ends a peer lookup without trying the remaining routers" {
     let calls = std.sync.Channel.new<bool>(0)
     defer std.sync.Channel.release(move calls)
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, std.sim.SimNet, PatientPoll,
-        SlowNames(calls), MacRename, std.tasks.PoolTasks, Traffic.Unlimited } {
+        SlowNames(calls), tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-quit-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let file = "${std.r#test.TempDir.path(tmp)}/list"
@@ -197,7 +197,7 @@ test "quitting ends a peer lookup without trying the remaining routers" {
 
 test "quit interrupts a silent port mapping request and still removes the mapping" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let router = std.sys.bind_udp(std.sys.SocketAddr.parse("192.168.1.1:5351")?)?
         defer std.sys.Net.close_quiet(move router)
         let p = watch(router)?
@@ -236,7 +236,7 @@ test "quit before tracker discovery skips DNS" {
     let live = std.sync.Shared.new_mutex<Map<u64, Claim>>(Map.new())
     defer std.sync.Shared.release_mutex(move live)
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, std.sim.SimNet, PatientPoll,
-        SlowNames(calls), TransferControl.Tracked(live.share(),1) } {
+        SlowNames(calls), tls.Unaudited, TransferControl.Tracked(live.share(),1) } {
         let m = Magnet { hash: Vec.filled<u8>(20,0), trackers: [] }
         let interval: u64 = 0
         let peers = discover("tracker.example:6969",m,"-TFTEST-000000000004",mut interval)

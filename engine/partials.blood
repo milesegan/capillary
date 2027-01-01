@@ -298,7 +298,7 @@ priv fn clear_resume(t: Transfer) needs { std.sys.Fs } fails { std.sys.IoError }
 
 test "offline downloads create the selected tree before discovery and cancellation removes it" {
     provide { std.sim.SimTapeStore(), std.sim.SimClockStore(), std.sim.SimNetStore(), TestHost, TestNet,
-        MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
+        tls.Unaudited, MacRename, std.tasks.PoolTasks, Traffic.Unlimited, TransferControl.Unrestricted } {
         let tmp = std.r#test.TempDir.with_prefix("capillary-offline-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)

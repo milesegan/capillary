@@ -492,7 +492,7 @@ priv fn extra_peer(addr: std.sys.SocketAddr, encrypted: bool, m: Magnet, id: [u8
 }
 
 priv fn helper(m: Magnet, id: [u8], book: Mutex<Book>, t: Transfer, info: [u8], hashes: [u8], updates: std.sync.Channel<Event>, seeds: std.sync.Channel<SeedSocket>)
-    needs { MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    needs { tls.Tls, MacRename, std.sys.Dns, std.sys.TlsRoots, std.sys.Random, Traffic, TransferControl, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     while !TransferControl.stopped() {
         if (book.with { mut b => b.scaling.growth is .Settled && b.online >= b.scaling.target && worker_room(b) <= b.running-1 }) { return }
         let (candidate,source): (Option<std.sys.SocketAddr>,Option<str>) = book.with { mut b =>
