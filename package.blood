@@ -1,6 +1,6 @@
 Package {
     name: "capillary"
-    version: "0.6.0"
+    version: "0.6.1"
     ffi: Ffi {
         symbols: ["objc_*", "sel_registerName", "class_addMethod", "CFStringGetCString", "cap_*", "renamex_np", "getrlimit", "setrlimit"]
         macos: Link { frameworks: ["AppKit", "Foundation", "CoreFoundation"] }
